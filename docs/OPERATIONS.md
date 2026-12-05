@@ -68,6 +68,18 @@ cmd = 'bash "$QUARTET_DIR/agents/lib/job-fail-streak.sh" --svc <project>-<design
 timeout_sec = 10
 ```
 
+A failure that stays up after medic proposes its repair is re-classified on
+every scan, spending tokens each time. To record a cooldown once the repair is
+proposed (or is already open, or the daily cap is hit):
+
+```toml
+[medic]
+freeze_proposed_repairs = true # default: false
+```
+
+Scan incident ids roll at UTC midnight, so a persistent failure is looked at
+again the next day.
+
 Failed drift checks become `infra` incidents, or `restart` incidents when the
 unit is permitted; they are not silently treated as code regressions. Starter
 checks live in `agents/medic/check-examples/`.
