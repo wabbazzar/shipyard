@@ -320,6 +320,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `shoulder` | (opt-in only — flagged only once a project has enabled shoulder mode) the capture hook not wired into the authoring harness's native config, the delivery env or watcher unit/plist missing or stale; fix with `install.sh --wire-shoulder` |
 | `memory` | (opt-in only) invalid ledger/config, unavailable embedding backend, absent/stale/corrupt derived index for active rules, or a degraded/stale/invalid latest exact-diff receipt; fix with the emitted validate/query/review action |
 | `lifecycle` | a ticket sitting in a folder its own `Status:` line contradicts — delegated to `scripts/ticket-lifecycle.sh --check` (a flat project with no lifecycle layout is not a finding) |
+| `hygiene` | `CLAUDE.md` or `AGENTS.md` lacks the current worktree hygiene section (`agents/lib/hygiene-section.md`); a git worktree whose directory is gone, or whose branch is already in trunk and which has sat clean and untouched for a day; any leftover stash. Work in progress in the main tree is not a finding |
 
 It is strictly read-only (no writes, cache rebuilds, receipt touches, model or
 network calls, or scheduler mutation) and finishes in
@@ -338,7 +339,7 @@ any other status breaks the streak. Exit 2 = bad arguments.
 Doctor is read-only, so a missing skill symlink (class `skill`) otherwise waits for
 a manual reinstall. Recreating a symlink is a deterministic, reversible
 filesystem op — not a code change — so `--relink` repairs exactly that drift
-class and nothing else:
+class, plus the `hygiene` rules section, and nothing else:
 
 ```bash
 install.sh --relink --project <project_dir> [--dry-run]
@@ -347,7 +348,9 @@ install.sh --relink --project <project_dir> [--dry-run]
 It recreates only the installer-owned skill symlinks that resolve wrong
 (missing, broken, or pointing outside `$QUARTET_DIR/skills`), leaves correct
 ones untouched, and **never** clobbers a real file/dir an operator placed
-there. It touches nothing else — no scheduler, config, or gate file — and
+there. In `CLAUDE.md` and `AGENTS.md` it writes or replaces only the block
+under the `## Worktree hygiene` heading (a full install does the same); the
+rest of both files is the project's. It touches nothing else — no scheduler, config, or gate file — and
 exits 0 even when nothing needed fixing. `--dry-run` prints the plan without
 writing.
 

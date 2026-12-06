@@ -23,7 +23,8 @@
 #                copy the effective Git name/email into repository-local
 #                policy, enable `.githooks`, and verify the pending identity.
 #                Email is never printed.
-#   --relink     Repair mode: recreate the skill symlinks and missing skill
+#   --relink     Repair mode (also writes the worktree hygiene rules section
+#                into CLAUDE.md and AGENTS.md): recreate the skill symlinks and missing skill
 #                bridge --doctor flags as drift. Deterministic filesystem op —
 #                touches nothing else (no scheduler/config/gate), never clobbers
 #                a real file/dir. Honors --dry-run. Exit 0.
@@ -959,6 +960,53 @@ run_doctor() {
     esac
   fi
 
+  # (m) worktree hygiene. The rules section must be in both rules files, and
+  #     the two leftovers that outlive a session are reported: a worktree whose
+  #     directory is gone or whose branch is already in trunk, and any stash.
+  #     A dirty tree is NOT a finding here: it is the normal state of work in
+  #     progress and the build pre-flight already reports it per run.
+  local hy_file hy_state
+  if [ -f "$HYGIENE_SECTION_SRC" ]; then
+    while IFS= read -r hy_file; do
+      hy_state="$(hygiene_section_py state "$PROJECT_DIR/$hy_file" 2>/dev/null)"
+      [ "$hy_state" = "current" ] \
+        || emit "hygiene: $hy_file worktree hygiene section ${hy_state:-unreadable} (run install.sh --relink)"
+    done < <(hygiene_rules_files)
+  fi
+  if git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    local hy_trunk hy_main hy_path="" hy_head="" hy_branch="" hy_prunable=0 hy_line hy_stashes hy_now
+    hy_trunk="$(jq -r '.branch // empty' <<<"$CFG_JSON")"
+    [ -n "$hy_trunk" ] || hy_trunk="$(git -C "$PROJECT_DIR" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
+    hy_main="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null)"
+    hy_now="$(date +%s)"
+    hygiene_worktree() {
+      [ -n "$hy_path" ] && [ "$hy_path" != "$hy_main" ] || return 0
+      if [ "$hy_prunable" = "1" ]; then
+        emit "hygiene: worktree $hy_path is prunable (directory gone; run git worktree prune)"
+        return 0
+      fi
+      [ -n "$hy_trunk" ] && [ -n "$hy_head" ] || return 0
+      git -C "$PROJECT_DIR" merge-base --is-ancestor "$hy_head" "$hy_trunk" 2>/dev/null || return 0
+      [ -z "$(git -C "$hy_path" status --porcelain 2>/dev/null)" ] || return 0
+      # A worktree cut from trunk moments ago has no commits of its own yet.
+      local hy_touched
+      hy_touched="$(stat -c %Y "$hy_path" 2>/dev/null || stat -f %m "$hy_path" 2>/dev/null || echo "$hy_now")"
+      [ $(( hy_now - hy_touched )) -ge 86400 ] || return 0
+      emit "hygiene: worktree $hy_path is stale (${hy_branch:-detached} is already in $hy_trunk; remove it)"
+    }
+    while IFS= read -r hy_line; do
+      case "$hy_line" in
+        "worktree "*) hygiene_worktree; hy_path="${hy_line#worktree }"; hy_head=""; hy_branch=""; hy_prunable=0 ;;
+        "HEAD "*)     hy_head="${hy_line#HEAD }" ;;
+        "branch "*)   hy_branch="${hy_line#branch refs/heads/}" ;;
+        prunable*)    hy_prunable=1 ;;
+      esac
+    done < <(git -C "$PROJECT_DIR" worktree list --porcelain 2>/dev/null)
+    hygiene_worktree
+    hy_stashes="$(git -C "$PROJECT_DIR" stash list 2>/dev/null | grep -c . || true)"
+    [ "${hy_stashes:-0}" -gt 0 ] && emit "hygiene: $hy_stashes stash(es) left behind (apply or drop them)"
+  fi
+
   if [ "$findings" -eq 0 ]; then
     echo "doctor: $PROJECT_NAME crew install clean" >&2
     return 0
@@ -1074,6 +1122,76 @@ write_skill_bridge() {
   return 0
 }
 
+# hygiene_section_state <file> — "current" when <file> carries the worktree
+# hygiene section exactly as agents/lib/hygiene-section.md has it, "outdated"
+# when it has a section under that heading with other text, else "missing".
+# write_hygiene_section <file> — make it current: replace the block under the
+# "## Worktree hygiene" heading (up to the next heading of the same or higher
+# level), or append it. Nothing else in a project-owned rules file is touched.
+HYGIENE_SECTION_SRC="$QUARTET_DIR/agents/lib/hygiene-section.md"
+hygiene_section_py() {
+  python3 - "$1" "$2" "$HYGIENE_SECTION_SRC" <<'PY'
+import re, sys
+from pathlib import Path
+
+action, target, source = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+section = source.read_text().strip("\n") + "\n"
+text = target.read_text() if target.exists() else ""
+lines = text.splitlines(keepends=True)
+start = next((i for i, line in enumerate(lines)
+              if re.match(r"##\s+Worktree hygiene\b", line)), None)
+end = None
+if start is not None:
+    end = next((i for i in range(start + 1, len(lines))
+                if re.match(r"#{1,6}\s", lines[i])), len(lines))
+    current = "".join(lines[start:end]).strip("\n") + "\n"
+    # Text a project added after the section (before the next heading) is its
+    # own; the section is current as long as it is intact at the top.
+    state = "current" if current.startswith(section) else "outdated"
+else:
+    state = "missing"
+if action == "state":
+    print(state)
+    sys.exit(0)
+if state == "current":
+    print("current")
+    sys.exit(0)
+if start is not None:
+    tail = "".join(lines[end:])
+    new = "".join(lines[:start]) + section + ("\n" + tail if tail else "")
+else:
+    head = text if not text or text.endswith("\n") else text + "\n"
+    new = head + ("\n" if head and not head.endswith("\n\n") else "") + section
+target.write_text(new)
+print("replaced" if start is not None else ("created" if not text else "appended"))
+PY
+}
+hygiene_rules_files() {
+  # CLAUDE.md and AGENTS.md, once each (one is often a symlink to the other).
+  local f real seen=" "
+  for f in CLAUDE.md AGENTS.md; do
+    real="$(readlink -f "$PROJECT_DIR/$f" 2>/dev/null || printf '%s' "$PROJECT_DIR/$f")"
+    case "$seen" in *" $real "*) continue ;; esac
+    seen="$seen$real "
+    printf '%s\n' "$f"
+  done
+}
+write_hygiene_sections() {
+  local f state changed=1
+  [ -f "$HYGIENE_SECTION_SRC" ] || { echo "  skip hygiene section: $HYGIENE_SECTION_SRC missing"; return 1; }
+  while IFS= read -r f; do
+    state="$(hygiene_section_py state "$PROJECT_DIR/$f")"
+    if [ "$state" = "current" ]; then
+      echo "  $f: worktree hygiene section current"
+    elif [ "$DRY_RUN" = "1" ]; then
+      echo "  would write worktree hygiene section: $f ($state)"; changed=0
+    else
+      echo "  $f: worktree hygiene section $(hygiene_section_py write "$PROJECT_DIR/$f")"; changed=0
+    fi
+  done < <(hygiene_rules_files)
+  return "$changed"
+}
+
 # run_relink — repair installer-owned skill links in both the Claude/Hermes and
 # Codex discovery roots that --doctor (check e) flags as drift, then create a
 # missing skill bridge (check f). These deterministic, reversible filesystem ops
@@ -1114,6 +1232,11 @@ run_relink() {
     done
   done
   if write_skill_bridge; then
+    fixed=$((fixed + 1))
+  else
+    kept=$((kept + 1))
+  fi
+  if write_hygiene_sections; then
     fixed=$((fixed + 1))
   else
     kept=$((kept + 1))
@@ -1780,6 +1903,15 @@ fi
 # Claude auto-discovers .claude/skills; Codex and Hermes read this bridge from
 # the project root. The helper is intentionally universal and non-clobbering.
 write_skill_bridge || true
+
+# ---------- step 4.65: worktree hygiene rules -------------------------------
+# Every assistant working in the project reads CLAUDE.md or AGENTS.md. Both get
+# the same mandatory section so a dirty tree, a forgotten worktree or a stash
+# is against the project's own rules, whichever harness is driving. Only the
+# block under that heading is managed; the rest of each file is the project's.
+echo ""
+echo "==> worktree hygiene rules"
+write_hygiene_sections || true
 
 # ---------- step 4.7: shoulder-mode wiring (opt-in) -------------------------
 # OFF unless `--wire-shoulder` or `[shoulder] auto_wire = true`. When off this
