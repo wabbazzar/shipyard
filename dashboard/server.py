@@ -661,10 +661,14 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self,
     ) -> tuple[EventReader, tuple[tuple[str, int, int, int, int], ...]]:
         before: tuple[tuple[str, int, int, int, int], ...] = ()
-        replacement = EventReader(self.event_dir)
+        with self.reader_lock:
+            current = self.reader
+        # Start from the live index: the stream is append-only, so a refresh
+        # normally reads only the new tail instead of every file in the window.
+        replacement = current.successor()
         for _ in range(3):
             before = self._event_signature()
-            replacement = EventReader(self.event_dir)
+            replacement = current.successor()
             replacement.refresh()
             after = self._event_signature()
             if before == after:
@@ -909,7 +913,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     else DeliveryLifecycleEvents([], [])
                 )
             except StaleReferenceError:
-                cached_payload = self.dashboard._operator_documents.get(window)
+                # Same age bound as above: an old document is not an answer.
+                cached_payload = self.dashboard.reusable_operator_document(window)
                 if cached_payload is None:
                     raise
         if cached_payload is not None:

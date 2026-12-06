@@ -1057,6 +1057,35 @@ class ServerTest(unittest.TestCase):
                 server.monotonic = real_monotonic
                 release.set()
 
+    def test_appended_event_reaches_operator_without_reindexing_the_window(self) -> None:
+        from dashboard import reader as reader_module
+
+        status, _, _initial = self.json_request("GET", "/api/operator?window=7d")
+        self.assertEqual(status, 200)
+        indexed_rows = self.running.server.reader.row_count
+
+        with self.today.open("ab") as output:
+            output.write(encode(row("dashboard.appended", seconds_ago=0, status="ok")))
+        with mock.patch.object(
+            reader_module, "_decode_event", wraps=reader_module._decode_event
+        ) as decode:
+            self.json_request("GET", "/api/health")
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                if self.running.server.reader.row_count == indexed_rows + 1:
+                    break
+                time.sleep(0.01)
+            index_decodes = decode.call_count
+        self.assertEqual(self.running.server.reader.row_count, indexed_rows + 1)
+        self.assertEqual(
+            index_decodes, 1, "the refresh re-read rows that were already indexed"
+        )
+        status, _, fresh = self.json_request("GET", "/api/operator?window=7d")
+        self.assertEqual(status, 200)
+        self.assertTrue(
+            any(item.get("fields", {}).get("event") == "dashboard.appended" for item in fresh["evidence"])
+        )
+
     def test_operator_uses_last_good_document_during_rotation_and_truncation(self) -> None:
         status, _, initial = self.json_request("GET", "/api/operator?window=7d")
         self.assertEqual(status, 200)
