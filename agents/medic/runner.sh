@@ -863,6 +863,39 @@ echo "[medic] detect: $INCIDENTS_DETECTED candidate(s)" >> "$LOG_FILE"
 # Persist current incident set for debugging / dashboard.
 echo "$CANDIDATES" | jq '.' > "$INCIDENTS_FILE"
 
+# ---------- revalidate open incident-repair proposals -----------------------
+# [medic] resolve_recovered_repairs (default false = today's behaviour). A
+# repair proposal says "<unit> is failing". Once that unit's own result file
+# records a finished, PASSING run that is newer than the proposal, the proposal
+# is stale and must not reach the dispatch. Positive evidence only: a unit that
+# is merely absent from this scan (cooldown, ops.json lag) proves nothing, so
+# keys with no result file (probes, checks, freshness) are left alone.
+if [ "$MODE" = "scan" ] && [ "$DRY_RUN" -eq 0 ] && \
+   [ "$(jq_from_json "$CFG_JSON" -r '.medic.resolve_recovered_repairs // false')" = "true" ]; then
+  REVAL_DESIGN_SVC="$PROJECT_NAME-$(role_display design "$CFG_JSON")"
+  REVAL_RESULT="$RESULT_DIR/$REVAL_DESIGN_SVC-result.json"
+  if [ -s "$REVAL_RESULT" ]; then
+    while IFS= read -r reval_key; do
+      [ -n "$reval_key" ] || continue
+      reval_unit="${reval_key#incident-repair:}"
+      reval_file="$RESULT_DIR/$reval_unit-result.json"
+      [ -s "$reval_file" ] || continue
+      reval_pass_ts="$(jq -r 'select(.pass == true and (.incomplete != true)) | .timestamp // empty' \
+        "$reval_file" 2>/dev/null || true)"
+      [ -n "$reval_pass_ts" ] || continue
+      while IFS= read -r reval_id; do
+        [ -n "$reval_id" ] || continue
+        echo "[medic] proposal $reval_id resolved: $reval_unit passed at $reval_pass_ts" >> "$LOG_FILE"
+        [ -x "$LOG_EVENT" ] && QUARTET_ROLE=design "$LOG_EVENT" "$REVAL_DESIGN_SVC" \
+          design.proposal.resolved project="$PROJECT_NAME" proposal_id="$reval_id" \
+          reason="unit_recovered" unit="$reval_unit" passed_at="$reval_pass_ts" tokens=0 || true
+      done < <(mentat_resolve_recovered "$REVAL_RESULT" "$reval_key" "$reval_pass_ts" \
+        "$PROJECT_DIR/data/decisions.jsonl")
+    done < <(jq -r '[.proposals[]? | select(.status == "open" and .type == "incident-repair")
+                     | .dedup_key // empty] | unique | .[]' "$REVAL_RESULT" 2>/dev/null)
+  fi
+fi
+
 # ---------- short-circuit when nothing to triage ----------------------------
 if [ "$INCIDENTS_DETECTED" -eq 0 ]; then
   jq -n --arg ts "$(now_iso)" --arg mode "$MODE" '{
@@ -1227,10 +1260,18 @@ while [ "$i" -lt "$N_CLASS" ]; do
       fi
       # Dedup key: one open incident-repair per failing unit/source, not per
       # LLM-worded title (titles differ every run, so title dedup never fired).
-      DEDUP_KEY="incident-repair:$(jq -r --arg iid "$iid" --arg src "$source" '
+      # A post-run incident carries no evidence.unit (it names the ROLE that
+      # failed) and the classifier's `source` is model-worded. Falling back to
+      # that keyed the same red unit twice - "incident-repair:release" from
+      # post-run, "incident-repair:<project>-<display>" from the next scan -
+      # so every failure opened two proposals. Resolve the role to its unit.
+      DEDUP_FALLBACK="$source"
+      [ "$MODE" = "post-run" ] && \
+        DEDUP_FALLBACK="$PROJECT_NAME-$(role_display "$INCIDENT_SOURCE" "$CFG_JSON")"
+      DEDUP_KEY="incident-repair:$(jq -r --arg iid "$iid" --arg src "$DEDUP_FALLBACK" '
         [.[] | select(.incident_id==$iid)] | (first // {}) |
         (.evidence.unit.name // .evidence.check.name // .evidence.probe.name // $src)
-      ' "$INCIDENTS_FILE" 2>/dev/null || echo "$source")"
+      ' "$INCIDENTS_FILE" 2>/dev/null || echo "$DEDUP_FALLBACK")"
       REPAIR_PROPOSAL="$(jq -cn \
         --arg title "$summary" \
         --arg rationale "${HYPO:-$summary}" \
@@ -1245,8 +1286,12 @@ while [ "$i" -lt "$N_CLASS" ]; do
       # Deterministic merge (dedup by title OR dedup_key against proposals
       # the owner has not decided yet). Empty id => already open => no
       # re-page, no double count.
+      # [medic] repair_decision_hold_hours (default 0 = today's behaviour):
+      # hours a verdict keeps covering the same unit, so a still-red unit does
+      # not re-open the repair the owner just approved or denied.
       PROPOSAL_ID="$(mentat_merge_proposal "$MENTAT_RESULT" "$PROJECT_NAME" \
-        "$(now_iso)" "$REPAIR_PROPOSAL" "$PROJECT_DIR/data/decisions.jsonl")"
+        "$(now_iso)" "$REPAIR_PROPOSAL" "$PROJECT_DIR/data/decisions.jsonl" \
+        "$(jq_from_json "$CFG_JSON" -r '.medic.repair_decision_hold_hours // 0')")"
       if [ -z "$PROPOSAL_ID" ]; then
         echo "[medic] incident-repair already open for '$summary' — dedup" >> "$LOG_FILE"
         push_action "$(jq -n --arg iid "$iid" \
