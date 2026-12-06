@@ -215,6 +215,9 @@ DAILY_CAP="$(echo "$CFG_JSON" | jq -r '.medic.daily_escalation_cap // 5')"
 POLL_INTERVAL="$(echo "$CFG_JSON" | jq -r '.medic.poll_interval_sec // 600')"
 WEEKLY_LIMIT_CLASSIFICATION="$(echo "$CFG_JSON" | jq -r \
   '.medic.weekly_limit_classification // false')"
+# Opt-in: cooldown after a regression is handled. Unset = current behavior.
+FREEZE_PROPOSED_REPAIRS="$(echo "$CFG_JSON" | jq -r \
+  '.medic.freeze_proposed_repairs // false')"
 RESTART_SYSTEMD="$(echo "$CFG_JSON" | jq -r '
   if .medic.restart_systemd == null then true else .medic.restart_systemd end
 ')"
@@ -1024,6 +1027,17 @@ emit_incident_detail() {
     restart_action="$act_taken" summary="$sm"
 }
 
+# A failed unit stays failed after its repair is proposed. Without a cooldown
+# every scan tick pays to classify the same incident again.
+freeze_handled_repair() {
+  # freeze_handled_repair <incident_id>
+  [ "$FREEZE_PROPOSED_REPAIRS" = "true" ] || return 0
+  local until_ts
+  until_ts="$(utc_after_seconds 86400)"
+  state_set ".cooldowns[\"$1\"] = {\"frozen_until\":\"$until_ts\",\"reason\":\"repair_proposed\"}"
+  emit medic.incident.frozen "$1" frozen_until="$until_ts" reason="repair_proposed"
+}
+
 # Iterate classified incidents.
 i=0
 while [ "$i" -lt "$N_CLASS" ]; do
@@ -1198,6 +1212,7 @@ while [ "$i" -lt "$N_CLASS" ]; do
           "Daily incident-repair cap ($DAILY_CAP) reached. Notify-only: $summary"
         push_action "$(jq -n --arg iid "$iid" \
           '{incident_id:$iid, action:"propose_repair", outcome:"cap_hit"}')"
+        freeze_handled_repair "$iid"
         emit_incident_detail "$iid" "$probe_name" "$http_status" "$summary"
         i=$((i+1)); continue
       fi
@@ -1247,10 +1262,13 @@ while [ "$i" -lt "$N_CLASS" ]; do
       # re-page, no double count.
       PROPOSAL_ID="$(mentat_merge_proposal "$MENTAT_RESULT" "$PROJECT_NAME" \
         "$(now_iso)" "$REPAIR_PROPOSAL" "$PROJECT_DIR/data/decisions.jsonl")"
+      MERGE_RC=$?
       if [ -z "$PROPOSAL_ID" ]; then
         echo "[medic] incident-repair already open for '$summary' — dedup" >> "$LOG_FILE"
         push_action "$(jq -n --arg iid "$iid" \
           '{incident_id:$iid, action:"propose_repair", outcome:"duplicate"}')"
+        # A failed write also yields no id; leave that one retryable.
+        [ "$MERGE_RC" -eq 0 ] && freeze_handled_repair "$iid"
         i=$((i+1)); continue
       fi
 
@@ -1269,6 +1287,7 @@ while [ "$i" -lt "$N_CLASS" ]; do
       state_set ".daily_escalations[\"$DAY\"] = $DAILY_USED"
 
       emit medic.incident.repair_proposed "$iid" proposal_id="$PROPOSAL_ID" severity="high"
+      freeze_handled_repair "$iid"
       push_action "$(jq -n --arg iid "$iid" --arg pid "$PROPOSAL_ID" \
         '{incident_id:$iid, action:"propose_repair", outcome:"proposed", proposal_id:$pid}')"
       ;;
