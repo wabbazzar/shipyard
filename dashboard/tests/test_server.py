@@ -1009,6 +1009,83 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(failed_coverage["records_total"], 3)
         self.assertEqual(checksum(self.today), failed_checksum)
 
+    def test_operator_recomposes_an_aged_document_while_the_index_keeps_refreshing(self) -> None:
+        status, _, initial = self.json_request("GET", "/api/operator?window=7d")
+        self.assertEqual(status, 200)
+        entered = threading.Event()
+        release = threading.Event()
+        original_refresh = EventReader.refresh
+
+        def held_refresh(reader: EventReader) -> EventReader:
+            entered.set()
+            self.assertTrue(release.wait(2), "test did not release the held index refresh")
+            return original_refresh(reader)
+
+        with self.today.open("ab") as output:
+            output.write(encode(row("dashboard.busy-directory", seconds_ago=0, status="ok")))
+        server = self.running.server
+        real_monotonic = server.monotonic
+        with mock.patch.object(EventReader, "refresh", autospec=True, side_effect=held_refresh):
+            try:
+                status, _, reused = self.json_request("GET", "/api/operator?window=7d")
+                self.assertTrue(entered.wait(1), "changed source did not start a rebuild")
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    reused["metadata"]["generated_at"], initial["metadata"]["generated_at"]
+                )
+                self.assertIn("event_index_refreshing", reused["metadata"]["limitations"])
+
+                server.monotonic = lambda: (
+                    real_monotonic() + server_module.OPERATOR_DOCUMENT_REUSE_SECONDS + 1
+                )
+                status, _, recomposed = self.json_request("GET", "/api/operator?window=7d")
+                self.assertEqual(status, 200)
+                self.assertNotEqual(
+                    recomposed["metadata"]["generated_at"], initial["metadata"]["generated_at"],
+                    "an aged document was served again while the index refresh stayed in flight",
+                )
+                self.assertIn("event_index_refreshing", recomposed["metadata"]["limitations"])
+
+                status, _, reused_again = self.json_request("GET", "/api/operator?window=7d")
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    reused_again["metadata"]["generated_at"],
+                    recomposed["metadata"]["generated_at"],
+                    "a recent document was not reused during the refresh",
+                )
+            finally:
+                server.monotonic = real_monotonic
+                release.set()
+
+    def test_appended_event_reaches_operator_without_reindexing_the_window(self) -> None:
+        from dashboard import reader as reader_module
+
+        status, _, _initial = self.json_request("GET", "/api/operator?window=7d")
+        self.assertEqual(status, 200)
+        indexed_rows = self.running.server.reader.row_count
+
+        with self.today.open("ab") as output:
+            output.write(encode(row("dashboard.appended", seconds_ago=0, status="ok")))
+        with mock.patch.object(
+            reader_module, "_decode_event", wraps=reader_module._decode_event
+        ) as decode:
+            self.json_request("GET", "/api/health")
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                if self.running.server.reader.row_count == indexed_rows + 1:
+                    break
+                time.sleep(0.01)
+            index_decodes = decode.call_count
+        self.assertEqual(self.running.server.reader.row_count, indexed_rows + 1)
+        self.assertEqual(
+            index_decodes, 1, "the refresh re-read rows that were already indexed"
+        )
+        status, _, fresh = self.json_request("GET", "/api/operator?window=7d")
+        self.assertEqual(status, 200)
+        self.assertTrue(
+            any(item.get("fields", {}).get("event") == "dashboard.appended" for item in fresh["evidence"])
+        )
+
     def test_operator_uses_last_good_document_during_rotation_and_truncation(self) -> None:
         status, _, initial = self.json_request("GET", "/api/operator?window=7d")
         self.assertEqual(status, 200)

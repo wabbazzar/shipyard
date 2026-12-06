@@ -406,5 +406,161 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(checksums(self.root), before)
 
 
+class IncrementalRefreshTest(unittest.TestCase):
+    """A refresh reads only appended bytes, and yields what a rebuild would."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.day1 = self.root / "2026-07-30.jsonl"
+        self.day2 = self.root / "2026-07-31.jsonl"
+        append_rows(self.day1, [event(NOW - timedelta(days=1, minutes=i), "job.end", n=i) for i in range(50)])
+        append_rows(self.day2, [event(NOW - timedelta(minutes=10 + i), "job.end", n=i) for i in range(50)])
+        self.live = EventReader(self.root, clock=lambda: NOW).refresh()
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def snapshot(self, reader: EventReader) -> tuple[object, ...]:
+        return (
+            [
+                (reader.filename(ref), ref.byte_offset, ref.byte_length, ref.timestamp_us, ref.event, ref.status)
+                for ref in reader.references
+            ],
+            [(item.name, item.size) for item in reader.files],
+            sorted((problem.file, problem.byte_offset) for problem in reader.problems),
+            sorted(reader.incomplete_tails),
+            reader.latest_timestamp,
+        )
+
+    def assert_matches_rebuild(self, reader: EventReader) -> None:
+        rebuilt = EventReader(self.root, clock=lambda: NOW).refresh()
+        self.assertEqual(self.snapshot(reader), self.snapshot(rebuilt))
+        for ref in reader.references[:5] + reader.references[-5:]:
+            self.assertEqual(reader.read_event(ref)["event"], ref.event)
+
+    def decoded_rows(self, reader: EventReader) -> int:
+        from unittest import mock
+        from dashboard import reader as reader_module
+
+        with mock.patch.object(reader_module, "_decode_event", wraps=reader_module._decode_event) as decode:
+            reader.refresh()
+        return decode.call_count
+
+    def test_append_decodes_only_the_new_rows_and_keeps_old_references_valid(self) -> None:
+        before = list(self.live.references)
+        generation = self.live._generation
+        append_rows(self.day2, [event(NOW - timedelta(seconds=i), "job.start", n=i) for i in range(3)])
+
+        self.assertEqual(self.decoded_rows(self.live), 3)
+        self.assertEqual(self.live.row_count, 103)
+        self.assertEqual(self.live._generation, generation)
+        self.assert_matches_rebuild(self.live)
+        for ref in before[:3]:
+            self.assertEqual(self.live.read_event(ref)["event"], "job.end")
+
+    def test_unchanged_directory_decodes_nothing(self) -> None:
+        self.assertEqual(self.decoded_rows(self.live), 0)
+        self.assert_matches_rebuild(self.live)
+
+    def test_appended_rows_older_than_existing_ones_are_merged_in_order(self) -> None:
+        append_rows(
+            self.day2,
+            [
+                event(NOW - timedelta(minutes=30), "late.row"),
+                event(NOW - timedelta(days=2), "very.late.row"),
+                event(NOW, "newest.row"),
+            ],
+        )
+        self.live.refresh()
+        self.assert_matches_rebuild(self.live)
+        self.assertEqual(self.live.references[0].event, "newest.row")
+
+    def test_partial_final_row_is_indexed_once_it_completes(self) -> None:
+        with self.day2.open("ab") as stream:
+            stream.write(b'{"ts":"2026-07-31T11:59:00Z","event":"half')
+        self.live.refresh()
+        self.assertEqual(self.live.row_count, 100)
+        self.assertEqual(len(self.live.incomplete_tails), 1)
+        self.assert_matches_rebuild(self.live)
+
+        with self.day2.open("ab") as stream:
+            stream.write(b'.done","svc":"a","project":"a","role":"build"}\n')
+        self.assertEqual(self.decoded_rows(self.live), 1)
+        self.assertEqual(self.live.incomplete_tails, [])
+        self.assertEqual(self.live.references[0].event, "half.done")
+        self.assert_matches_rebuild(self.live)
+
+    def test_malformed_appended_row_is_reported_once_across_refreshes(self) -> None:
+        with self.day2.open("ab") as stream:
+            stream.write(b"not json\n")
+        self.live.refresh()
+        append_rows(self.day2, [event(NOW, "after.bad")])
+        self.live.refresh()
+        self.assertEqual(self.live.error_count, 1)
+        self.assert_matches_rebuild(self.live)
+
+    def test_next_day_file_is_added_without_rereading_earlier_days(self) -> None:
+        tomorrow = NOW + timedelta(days=1)
+        append_rows(self.root / "2026-08-01.jsonl", [event(tomorrow, "day.three")])
+        reader = EventReader(self.root, clock=lambda: tomorrow)
+        reader.refresh()
+        append_rows(self.root / "2026-08-01.jsonl", [event(tomorrow, "day.three.more")])
+        self.assertEqual(self.decoded_rows(reader), 1)
+
+        self.assertEqual(self.decoded_rows(self.live), 2)
+        self.assertEqual([item.name for item in self.live.files][-1], "2026-08-01.jsonl")
+        self.assert_matches_rebuild(self.live)
+
+    def test_file_rewritten_in_place_and_grown_is_rebuilt_under_a_new_generation(self) -> None:
+        stale = self.live.references[0]
+        generation = self.live._generation
+        rows = [event(NOW - timedelta(minutes=i), "rewritten", n=i) for i in range(80)]
+        with self.day2.open("r+b") as stream:  # same inode, different bytes, larger
+            stream.truncate(0)
+            for item in rows:
+                stream.write(json.dumps(item, separators=(",", ":"), sort_keys=True).encode() + b"\n")
+        self.assertGreater(self.day2.stat().st_size, self.live.files[1].size)
+
+        self.live.refresh()
+        self.assertEqual(self.live._generation, generation + 1)
+        self.assert_matches_rebuild(self.live)
+        with self.assertRaises(StaleReferenceError):
+            self.live.read_event(stale)
+
+    def test_truncated_or_replaced_file_is_rebuilt(self) -> None:
+        self.day2.write_bytes(b"")
+        self.live.refresh()
+        self.assertEqual(self.live.row_count, 50)
+        self.assert_matches_rebuild(self.live)
+
+        replacement = self.root / "replacement.tmp"
+        append_rows(replacement, [event(NOW, "rotated.in")])
+        replacement.replace(self.day1)
+        self.live.refresh()
+        self.assert_matches_rebuild(self.live)
+
+    def test_file_sorting_before_indexed_ones_or_removed_forces_a_rebuild(self) -> None:
+        append_rows(self.root / "2026-07-29.jsonl", [event(NOW - timedelta(days=2), "older.file")])
+        self.live.refresh()
+        self.assert_matches_rebuild(self.live)
+
+        self.day1.unlink()
+        self.live.refresh()
+        self.assert_matches_rebuild(self.live)
+
+    def test_successor_extends_without_changing_the_reader_it_came_from(self) -> None:
+        original = self.snapshot(self.live)
+        append_rows(self.day2, [event(NOW, "only.in.successor")])
+        successor = self.live.successor()
+        successor.refresh()
+
+        self.assertEqual(self.snapshot(self.live), original)
+        self.assertEqual(successor.row_count, 101)
+        self.assert_matches_rebuild(successor)
+        # A reference handed out by the old reader still resolves in the new one.
+        self.assertEqual(successor.read_event(self.live.references[0])["event"], "job.end")
+
+
 if __name__ == "__main__":
     unittest.main()

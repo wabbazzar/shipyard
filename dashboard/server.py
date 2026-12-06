@@ -56,6 +56,8 @@ DEFAULT_PORT = 8765
 DEFAULT_POLL_INTERVAL = 0.5
 DEFAULT_HEARTBEAT_INTERVAL = 15.0
 DEFAULT_MAX_STREAM_CLIENTS = 8
+# Longest a cached operator document is reused while the event index refreshes.
+OPERATOR_DOCUMENT_REUSE_SECONDS = 300
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -558,6 +560,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         # At most one bounded operator document per validated window. This is
         # enough to survive lazy-reference rotation without retaining raw rows.
         self._operator_documents: dict[str, dict[str, Any]] = {}
+        self._operator_document_times: dict[str, float] = {}
         with self.reader_lock:
             self._refresh_index_locked()
         self.poll_interval = poll_interval
@@ -658,10 +661,14 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self,
     ) -> tuple[EventReader, tuple[tuple[str, int, int, int, int], ...]]:
         before: tuple[tuple[str, int, int, int, int], ...] = ()
-        replacement = EventReader(self.event_dir)
+        with self.reader_lock:
+            current = self.reader
+        # Start from the live index: the stream is append-only, so a refresh
+        # normally reads only the new tail instead of every file in the window.
+        replacement = current.successor()
         for _ in range(3):
             before = self._event_signature()
-            replacement = EventReader(self.event_dir)
+            replacement = current.successor()
             replacement.refresh()
             after = self._event_signature()
             if before == after:
@@ -711,6 +718,22 @@ class DashboardHTTPServer(ThreadingHTTPServer):
             with self.reader_lock:
                 self._index_refresh_in_flight = False
                 self._index_refresh_failed_signature = observed_signature
+
+    def reusable_operator_document(self, window: str) -> Optional[dict[str, Any]]:
+        """Return the cached document only while it is recent enough to reuse.
+
+        A busy event directory changes between most requests, so nearly every
+        request finds an index refresh in flight. Reusing the cached document
+        without an age bound would then serve the same document indefinitely.
+        """
+        with self.reader_lock:
+            payload = self._operator_documents.get(window)
+            composed_at = self._operator_document_times.get(window)
+        if payload is None or composed_at is None:
+            return None
+        if self.monotonic() - composed_at >= OPERATOR_DOCUMENT_REUSE_SECONDS:
+            return None
+        return payload
 
     def index_refresh_limitation(self) -> Optional[str]:
         with self.reader_lock:
@@ -869,7 +892,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         with self.dashboard.reader_lock:
             index_refresh_limitation = self.dashboard.index_refresh_limitation()
             if index_refresh_limitation is not None:
-                cached_payload = self.dashboard._operator_documents.get(window)
+                cached_payload = self.dashboard.reusable_operator_document(window)
         if cached_payload is not None:
             self._json(200, _with_event_index_limitation(cached_payload, index_refresh_limitation))
             return
@@ -890,7 +913,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     else DeliveryLifecycleEvents([], [])
                 )
             except StaleReferenceError:
-                cached_payload = self.dashboard._operator_documents.get(window)
+                # Same age bound as above: an old document is not an answer.
+                cached_payload = self.dashboard.reusable_operator_document(window)
                 if cached_payload is None:
                     raise
         if cached_payload is not None:
@@ -923,6 +947,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         with self.dashboard.reader_lock:
             if self.dashboard.reader is reader:
                 self.dashboard._operator_documents[window] = payload
+                self.dashboard._operator_document_times[window] = self.dashboard.monotonic()
         self._json(200, _with_event_index_limitation(payload, index_refresh_limitation))
 
     def _static(self, request_path: str) -> None:
