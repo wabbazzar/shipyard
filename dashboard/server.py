@@ -758,6 +758,10 @@ class DashboardHTTPServer(ThreadingHTTPServer):
                 return "event_index_refresh_failed"
             return None
 
+    def start_background_refresh(self) -> threading.Thread:
+        """Keep every operator window's inspection snapshot loaded without requests."""
+        return self.operator_cache.keep_warm(self.stop_event)
+
     def server_close(self) -> None:
         self.stop_event.set()
         super().server_close()
@@ -1193,6 +1197,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             server.server_close()
             parser.error(f"could not write port file: {exc}")
     try:
+        server.start_background_refresh()
         server.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:
         pass

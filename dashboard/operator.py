@@ -211,7 +211,7 @@ class InspectionCache:
                 "inspection_refresh_failed" if failed else "inspection_refreshing",
             )
 
-    def _start_refresh_locked(self, window: str, now: float) -> None:
+    def _start_refresh_locked(self, window: str, now: float) -> threading.Thread:
         self._in_flight = window
         self._last_attempt[window] = now
         worker = threading.Thread(
@@ -221,6 +221,50 @@ class InspectionCache:
             daemon=True,
         )
         worker.start()
+        return worker
+
+    def tick(self) -> Optional[threading.Thread]:
+        """Start the most overdue reload, if any window is due; return its thread.
+
+        ``get`` only reloads the window being asked for, when it is asked. A
+        window nobody polled, or one polled less often than the TTL, aged out
+        and was served stale. ``keep_warm`` calls this on a timer so every
+        window is reloaded in the second half of its TTL without any request.
+        """
+        now = self.monotonic()
+        with self._lock:
+            if self._in_flight is not None:
+                return None
+            due: list[tuple[float, str]] = []
+            for window in WINDOW_DAYS:
+                entry = self._entries.get(window)
+                last_attempt = self._last_attempt.get(window)
+                if window in self._errors and last_attempt is not None:
+                    # A failing loader is retried once per TTL, not in a loop.
+                    if now - last_attempt < self.ttl_seconds:
+                        continue
+                if entry is None:
+                    due.append((float("-inf"), window))
+                elif (now - entry.loaded_at) * 2 >= self.ttl_seconds:
+                    due.append((entry.loaded_at, window))
+            if not due:
+                return None
+            # Oldest snapshot first; never-loaded windows before any of them.
+            window = min(due, key=lambda item: item[0])[1]
+            return self._start_refresh_locked(window, now)
+
+    def keep_warm(self, stop: threading.Event, poll_seconds: float = 1.0) -> threading.Thread:
+        """Reload every window on schedule until ``stop`` is set."""
+
+        def run() -> None:
+            while not stop.wait(poll_seconds):
+                worker = self.tick()
+                if worker is not None:
+                    worker.join()
+
+        keeper = threading.Thread(target=run, name="shipyard-operator-keeper", daemon=True)
+        keeper.start()
+        return keeper
 
     def _refresh(self, window: str) -> None:
         try:
@@ -3072,25 +3116,43 @@ def make_expensive_loader(repo_root: Path) -> Callable[[str], dict[str, Any]]:
 
     def load(window: str) -> dict[str, Any]:
         days = WINDOW_DAYS[window]
-        inspect_result = subprocess.run(
-            [
-                "bash",
-                str(repo_root / "skills" / "shipyard" / "shipyard.sh"),
-                "inspect",
-                "--python-executable",
-                sys.executable,
-                "--json",
-                "--days",
-                str(days),
-            ],
-            cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=120,
-            check=False,
+        # The two commands are independent and each takes most of a minute.
+        # Run them side by side so reloading all windows in turn fits well
+        # inside one TTL.
+        relationship_box: dict[str, Any] = {}
+
+        def run_relationships() -> None:
+            try:
+                relationship_box["result"] = subprocess.run(
+                    [
+                        sys.executable,
+                        str(repo_root / "scripts" / "delegation-report.py"),
+                        "--operator-json",
+                        "--days",
+                        str(days),
+                    ],
+                    cwd=repo_root,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            except Exception as exc:  # re-raised on the loading thread below
+                relationship_box["error"] = exc
+
+        relationship_thread = threading.Thread(
+            target=run_relationships, name=f"shipyard-relationships-{window}", daemon=True
         )
+        relationship_thread.start()
+        try:
+            inspect_result = _run_inspect(repo_root, days)
+        finally:
+            relationship_thread.join()
+        if "error" in relationship_box:
+            raise relationship_box["error"]
+        relationship_result = relationship_box["result"]
         if inspect_result.returncode == 3:
             inspection = None
         elif inspect_result.returncode == 0:
@@ -3099,16 +3161,6 @@ def make_expensive_loader(repo_root: Path) -> Callable[[str], dict[str, Any]]:
                 raise OperatorDataError("inspection output is not an object")
         else:
             raise OperatorDataError("inspection command failed")
-        relationship_result = subprocess.run(
-            [sys.executable, str(repo_root / "scripts" / "delegation-report.py"), "--operator-json", "--days", str(days)],
-            cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=120,
-            check=False,
-        )
         if relationship_result.returncode != 0:
             raise OperatorDataError("relationship command failed")
         relationships = json.loads(relationship_result.stdout)
@@ -3117,3 +3169,25 @@ def make_expensive_loader(repo_root: Path) -> Callable[[str], dict[str, Any]]:
         return {"inspection": inspection, "relationships": relationships}
 
     return load
+
+
+def _run_inspect(repo_root: Path, days: int) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(
+        [
+            "bash",
+            str(repo_root / "skills" / "shipyard" / "shipyard.sh"),
+            "inspect",
+            "--python-executable",
+            sys.executable,
+            "--json",
+            "--days",
+            str(days),
+        ],
+        cwd=repo_root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=120,
+        check=False,
+    )

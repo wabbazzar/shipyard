@@ -2186,6 +2186,78 @@ class InspectionCacheTest(unittest.TestCase):
         self.assertEqual(calls[1], 150.0)
         self.assertLessEqual(len(calls), 1 + 1500 // 150)
 
+    def test_every_window_stays_fresh_through_many_ttls_with_no_requests(self) -> None:
+        now = [0.0]
+        calls: list[tuple[str, float]] = []
+
+        def loader(window: str) -> dict[str, object]:
+            calls.append((window, now[0]))
+            now[0] += 50.0  # a load takes most of a minute
+            return {"inspection": {"n": len(calls)}, "relationships": None}
+
+        cache = InspectionCache(loader, ttl_seconds=300, monotonic=lambda: now[0])
+        worst = {window: 0.0 for window in ("24h", "7d", "30d")}
+        end = 300.0 * 8
+        while now[0] < end:  # the keeper's loop, with the clock under test control
+            worker = cache.tick()
+            if worker is not None:
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+            else:
+                now[0] += 1.0
+            with cache._lock:
+                for window, entry in cache._entries.items():
+                    worst[window] = max(worst[window], now[0] - entry.loaded_at)
+        # No get() was made at all: nothing here depended on request traffic.
+        self.assertEqual({window for window, _ in calls}, {"24h", "7d", "30d"})
+        for window in ("24h", "7d", "30d"):
+            loads = [at for name, at in calls if name == window]
+            self.assertGreaterEqual(len(loads), 8, f"{window} stopped reloading: {loads}")
+            self.assertLess(worst[window], 300, f"{window} aged past the TTL")
+            result = cache.get(window)
+            self.assertEqual(result.state, "fresh", window)
+
+    def test_keeper_retries_a_failing_window_once_per_ttl_and_keeps_the_others_fresh(self) -> None:
+        now = [0.0]
+        calls: list[str] = []
+
+        def loader(window: str) -> dict[str, object]:
+            calls.append(window)
+            if window == "7d":
+                raise RuntimeError("loader failed")
+            return {"inspection": {}, "relationships": None}
+
+        cache = InspectionCache(loader, ttl_seconds=300, monotonic=lambda: now[0])
+        while now[0] < 1500.0:
+            worker = cache.tick()
+            if worker is not None:
+                worker.join(2)
+            now[0] += 1.0
+        self.assertLessEqual(calls.count("7d"), 6)
+        self.assertGreaterEqual(calls.count("7d"), 4)
+        self.assertEqual(cache.get("24h").state, "fresh")
+        self.assertEqual(cache.get("30d").state, "fresh")
+        self.assertEqual(cache.get("7d").state, "unavailable")
+
+    def test_keep_warm_thread_loads_every_window_and_stops(self) -> None:
+        loaded: list[str] = []
+
+        def loader(window: str) -> dict[str, object]:
+            loaded.append(window)
+            return {"inspection": {}, "relationships": None}
+
+        stop = threading.Event()
+        cache = InspectionCache(loader, ttl_seconds=300)
+        keeper = cache.keep_warm(stop, poll_seconds=0.005)
+        for _ in range(400):
+            if len(loaded) >= 3:
+                break
+            time.sleep(0.005)
+        stop.set()
+        keeper.join(2)
+        self.assertFalse(keeper.is_alive())
+        self.assertEqual(sorted(loaded), ["24h", "30d", "7d"])
+
     def test_expired_last_good_is_stale_while_failed_refresh_preserves_it(self) -> None:
         now = [0.0]
         release = threading.Event()

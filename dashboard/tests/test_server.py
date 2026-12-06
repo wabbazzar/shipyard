@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import queue
@@ -1078,6 +1080,43 @@ class ServerTest(unittest.TestCase):
             )
             self.assertNotIn("event_index_refreshing", current["metadata"]["limitations"])
             previous = current
+
+    def test_background_refresh_loads_every_window_before_any_operator_request(self) -> None:
+        loaded: list[str] = []
+
+        def loader(window: str) -> dict[str, object]:
+            loaded.append(window)
+            return {"inspection": None, "relationships": None}
+
+        replacement = RunningServer(
+            self.root, poll_interval=0.01, heartbeat_interval=0.04, operator_loader=loader
+        )
+        try:
+            keeper = replacement.server.start_background_refresh()
+            for _ in range(600):
+                if len(loaded) >= 3:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(sorted(loaded), ["24h", "30d", "7d"])
+        finally:
+            replacement.close()
+        keeper.join(3)
+        self.assertFalse(keeper.is_alive(), "the keeper must stop when the server closes")
+
+    def test_main_starts_the_background_refresh(self) -> None:
+        started: list[bool] = []
+
+        class Probe(server_module.DashboardHTTPServer):
+            def start_background_refresh(self):  # type: ignore[override]
+                started.append(True)
+                raise KeyboardInterrupt
+
+        with mock.patch.object(server_module, "DashboardHTTPServer", Probe):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    server_module.main(["--port", "0", "--events-dir", str(self.root)]), 0
+                )
+        self.assertEqual(started, [True])
 
     def test_appended_event_reaches_operator_without_reindexing_the_window(self) -> None:
         from dashboard import reader as reader_module

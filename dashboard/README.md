@@ -88,9 +88,10 @@ its document is composed from current events. Only while a full rebuild is in
 flight is the last operator document reused, for at most
 `OPERATOR_DOCUMENT_REUSE_SECONDS` (300).
 
-`metadata.inspection_state` is `fresh` in steady state: the inspection
-snapshot (about a minute to produce, 300-second TTL) is reloaded in the
-second half of its TTL, before it expires. `stale` means a reload is overdue
+`metadata.inspection_state` is `fresh` in steady state for every window: a
+background keeper reloads each window's inspection snapshot (about a minute
+to produce, 300-second TTL) in the second half of its TTL, oldest first,
+whether or not anyone requests it. `stale` means a reload is overdue
 or failed (`inspection_refreshing` / `inspection_refresh_failed` in
 `limitations`) and `unavailable` means none has completed since the server
 started; `metadata.refresh_age_seconds` is the snapshot's age.
