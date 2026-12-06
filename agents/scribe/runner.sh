@@ -171,6 +171,43 @@ if [ "$TOKENS_USED" -ge "$BUDGET_TOKENS" ]; then
   exit 0
 fi
 
+# Publish preflight. The run writes into the shared checkout and then commits
+# there, so check that the commit has somewhere honest to go BEFORE paying for
+# the model or touching anything:
+#   * checkout is not on trunk (a person or a build has a feature branch out):
+#     the refresh would be derived from, and committed onto, their branch.
+#     Skip this run; tonight's drift is re-derived on the next one.
+#   * publish=pr and local trunk is ahead of origin: a PR branch cut here would
+#     publish those unpushed commits under the scribe's name. Keep the refresh
+#     as a commit on local trunk instead (what publish=local does); it goes
+#     out with the trunk it documents.
+PUBLISH_DEFERRED=""
+if [ "$MODE" = "daily" ] && [ "$AUTO_COMMIT" = "true" ] && [ "$PUBLISH" != "local" ]; then
+  # shellcheck disable=SC1091
+  source "$QUARTET_DIR/agents/lib/detect-trunk.sh"
+  if PRE_TRUNK="$(detect_trunk "$CFG_JSON" "$PROJECT_DIR" 2>>"$LOG_FILE")"; then
+    PRE_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>>"$LOG_FILE" || true)"
+    if [ -n "$PRE_BRANCH" ] && [ "$PRE_BRANCH" != "$PRE_TRUNK" ]; then
+      echo "[$SVC] skip: checkout is on '$PRE_BRANCH', not trunk '$PRE_TRUNK'; nothing run, nothing committed" >> "$LOG_FILE"
+      [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" scribe.skipped \
+        reason=not_on_trunk branch="$PRE_BRANCH" trunk="$PRE_TRUNK" || true
+      JOB_DUR=$(( $(date +%s) - JOB_START ))
+      [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" job.end \
+        mode="$MODE" status="skipped" reason="not_on_trunk" duration_s="$JOB_DUR" \
+        branch="$PRE_BRANCH" || true
+      exit 0
+    fi
+    if [ "$PUBLISH" = "pr" ]; then
+      git fetch -q origin "$PRE_TRUNK" >>"$LOG_FILE" 2>&1 || true
+      PRE_AHEAD="$(git rev-list --count "origin/$PRE_TRUNK..HEAD" 2>>"$LOG_FILE" || echo "")"
+      if [[ "$PRE_AHEAD" =~ ^[0-9]+$ ]] && [ "$PRE_AHEAD" -gt 0 ]; then
+        PUBLISH_DEFERRED="trunk_ahead"
+        echo "[$SVC] publish=pr: local $PRE_TRUNK is $PRE_AHEAD commit(s) ahead of origin; the refresh will stay on local trunk and ship with it" >> "$LOG_FILE"
+      fi
+    fi
+  fi
+fi
+
 # Optional pre-hook: a project can run a cheap, AI-free refresh step
 # before scribe (e.g. regenerate a state snapshot scribe reads).
 if [ -n "${QUARTET_SCRIBE_PRE_HOOK:-}" ] && [ -x "${QUARTET_SCRIBE_PRE_HOOK}" ]; then
@@ -280,7 +317,8 @@ if [ "$MODE" = "daily" ] && [ "$AUTO_COMMIT" = "true" ] && \
 
 Co-Authored-By: $SVC <noreply@anthropic.com>" -- "${PATHSPECS[@]}" >> "$LOG_FILE" 2>&1; then
     COMMIT_OUTCOME="ok"
-    case "$PUBLISH" in
+    [ "$PUBLISH_DEFERRED" = "trunk_ahead" ] && COMMIT_OUTCOME="committed_local_trunk_ahead"
+    case "${PUBLISH_DEFERRED:+local}${PUBLISH_DEFERRED:-$PUBLISH}" in
       push)
         if git push origin "$(git rev-parse --abbrev-ref HEAD)" >> "$LOG_FILE" 2>&1; then
           COMMIT_OUTCOME="pushed"
