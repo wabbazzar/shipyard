@@ -119,7 +119,7 @@ TOML
   [ -n "$iid" ] && [ "$iid" != "null" ]
   [ -z "$(resolved)" ]
   # scans are minutes apart; the fixture's two run within one second
-  tmp="$(mktemp)"; jq --arg i "$iid" --arg t "$(date -u -d '1 hour ago' +%FT%TZ)" '.incident_units[$i].at = $t' \
+  tmp="$(mktemp)"; jq --arg i "$iid" --arg t "$(python3 -c 'from datetime import datetime,timedelta,timezone as z;print((datetime.now(z.utc)-timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" '.incident_units[$i].at = $t' \
     "$p/tmp/medic-state.json" >"$tmp" && mv "$tmp" "$p/tmp/medic-state.json"
 
   export CURL_CODE=200; run_medic_scan "$p"

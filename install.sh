@@ -968,6 +968,8 @@ run_doctor() {
   local hy_file hy_state
   if [ -f "$HYGIENE_SECTION_SRC" ]; then
     while IFS= read -r hy_file; do
+      # A missing AGENTS.md is already the skill-bridge finding above.
+      [ "$hy_file" = "AGENTS.md" ] && [ ! -e "$PROJECT_DIR/AGENTS.md" ] && continue
       hy_state="$(hygiene_section_py state "$PROJECT_DIR/$hy_file" 2>/dev/null)"
       [ "$hy_state" = "current" ] \
         || emit "hygiene: $hy_file worktree hygiene section ${hy_state:-unreadable} (run install.sh --relink)"

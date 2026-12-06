@@ -123,8 +123,7 @@ RESTART_NEW='{"type":"feature","severity":"med","title":"Auto-restart the app sy
 }
 
 @test "guard: a dropped restatement does not use up the slot of a real new idea" {
-  printf '\n' >>"$P/.agents/config.toml"
-  sed -i 's/max_open_proposals = 6/max_open_proposals = 2/' "$P/.agents/config.toml"
+  fixture_replace_in_place "$P/.agents/config.toml" 'max_open_proposals = 6' 'max_open_proposals = 2'
   on_file "[$RESTART_OLD]"
   model_drafts "[$RESTART_NEW, {\"type\":\"feature\",\"title\":\"Add CSV export of the itinerary\"}]"
 

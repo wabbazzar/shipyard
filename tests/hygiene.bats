@@ -81,8 +81,8 @@ PY
 
 @test "doctor flags a missing or reworded section; --relink repairs it; --dry-run writes nothing" {
   install >/dev/null 2>&1
-  sed -i 's/^## Worktree hygiene.*/## Something else/' "$P/CLAUDE.md"
-  sed -i 's/never `-A`/sometimes -A/' "$P/AGENTS.md"
+  fixture_replace_in_place "$P/CLAUDE.md" '^## Worktree hygiene.*' '## Something else'
+  fixture_replace_in_place "$P/AGENTS.md" 'never `-A`' 'sometimes -A'
   doctor
   [ "$status" -eq 1 ]
   [[ "$output" == *"DOCTOR hygiene: CLAUDE.md worktree hygiene section missing"* ]]
@@ -116,18 +116,18 @@ PY
   rm -rf "$W/gone"                                   # directory deleted, entry left
 
   git -C "$P" worktree add -q "$W/merged" -b merged-branch
-  touch -d '3 days ago' "$W/merged"                  # merged into trunk, untouched
+  fixture_set_mtime_ago 259200 "$W/merged"
 
   git -C "$P" worktree add -q "$W/fresh" -b fresh-branch   # cut from trunk just now
 
   git -C "$P" worktree add -q "$W/active" -b active-branch
   echo work >"$W/active/new.txt"
   git -C "$W/active" add new.txt && git -C "$W/active" commit -qm "unmerged work"
-  touch -d '3 days ago' "$W/active"
+  fixture_set_mtime_ago 259200 "$W/active"
 
   git -C "$P" worktree add -q "$W/dirty" -b dirty-branch
   echo edit >"$W/dirty/uncommitted.txt"
-  touch -d '3 days ago' "$W/dirty"
+  fixture_set_mtime_ago 259200 "$W/dirty"
 
   doctor
   [ "$status" -eq 1 ]
