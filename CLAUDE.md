@@ -37,6 +37,7 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           shoulder-wire.sh toml-python.sh
                           incident-classification.sh rules-memory.py
                           job-fail-streak.sh scribe-publish.sh
+                          proposal_dedup.py
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   nine shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall

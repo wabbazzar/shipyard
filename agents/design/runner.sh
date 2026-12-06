@@ -30,7 +30,9 @@
 #                proposals already open (in the result file, not yet in
 #                <project>/data/decisions.jsonl) → skip drafting +
 #                design.proposal.skipped reason=open_cap.
-# Each NEW proposal emits one design.proposal.opened event.
+# Each NEW proposal emits one design.proposal.opened event. A proposal that
+# restates one already on file ([design] proposal_similarity, default 0.5)
+# emits design.proposal.deduped instead and is not written.
 
 set -uo pipefail
 
@@ -190,6 +192,11 @@ SVC="$PROJECT_NAME-$ROLE_DISPLAY"
 RESULT_DIR_REL="$(jq_from_json "$CFG_JSON" -r '.paths.result_dir // "tmp"')"
 BUDGET_TOKENS="$(jq_from_json "$CFG_JSON" -r '.design.budget_tokens_daily // 1000000')"
 MAX_OPEN="$(jq_from_json "$CFG_JSON" -r '.design.max_open_proposals // 1')"
+# [design] proposal_similarity: how much of their wording two proposals must
+# share to count as one idea (agents/lib/proposal_dedup.py). 0 = match on the
+# exact title only.
+PROPOSAL_SIMILARITY="$(jq_from_json "$CFG_JSON" -r '.design.proposal_similarity // 0.5')"
+[[ "$PROPOSAL_SIMILARITY" =~ ^(0|1|0?\.[0-9]+)$ ]] || PROPOSAL_SIMILARITY=0.5
 [[ "$BUDGET_TOKENS" =~ ^[0-9]+$ ]] || BUDGET_TOKENS=1000000
 [[ "$MAX_OPEN" =~ ^[0-9]+$ ]] || MAX_OPEN=1
 
@@ -380,11 +387,17 @@ TOKENS="$SPAWN_TOKENS"
 
 # --- merge proposals into the result file -----------------------------------
 # Parse claude's reply (tolerant of ```json fences), assign a stable id +
-# status:"open" to each, dedup by title against proposals already in the
-# result file, keep at most $AVAILABLE new ones, and rewrite the result
-# file preserving existing proposals. Prints the NEW proposals as JSONL.
+# status:"open" to each, drop any that restates a proposal already in the
+# result file (same title, same source signal, or the same idea reworded —
+# decided proposals count too, so a denied idea does not come back in new
+# words), keep at most $AVAILABLE new ones, and rewrite the result file
+# preserving existing proposals. Prints the NEW proposals as JSONL; the dropped
+# restatements go to $DEDUPED_FILE as JSONL.
+DEDUPED_FILE="$(mktemp "${TMPDIR:-/tmp}/design-deduped.XXXXXX")"
 NEW_PROPOSALS="$(
   RESULT_FILE="$RESULT_FILE" PROJECT_NAME="$PROJECT_NAME" \
+  DEDUPED_FILE="$DEDUPED_FILE" PROPOSAL_SIMILARITY="$PROPOSAL_SIMILARITY" \
+  PROPOSAL_LIB="$QUARTET_DIR/agents/lib" \
   TS="$(now_iso)" AVAILABLE="$AVAILABLE" CLAUDE_TEXT="$RESULT_TEXT" \
   python3 - <<'PY' 2>>"$LOG_FILE"
 import os, sys, json, re, hashlib
@@ -394,6 +407,13 @@ project     = os.environ["PROJECT_NAME"]
 ts          = os.environ["TS"]
 available   = int(os.environ.get("AVAILABLE", "3"))
 raw         = os.environ.get("CLAUDE_TEXT", "")
+sys.path.insert(0, os.environ["PROPOSAL_LIB"])
+from proposal_dedup import find_duplicate
+try:
+    similarity = float(os.environ.get("PROPOSAL_SIMILARITY", "0.5"))
+except ValueError:
+    similarity = 0.5
+deduped = []
 
 # strip fenced JSON markers if the model added them
 m = re.search(r"\[.*\]", raw, re.S)
@@ -446,6 +466,10 @@ for p in proposals:
         "suggested_scope": str(p.get("suggested_scope", "")),
         "severity": sev, "status": "open", "signal_ids": sig,
     }
+    duplicate = find_duplicate(obj, existing + added, similarity)
+    if duplicate:
+        deduped.append({"title": title, "matches": duplicate[0], "reason": duplicate[1]})
+        continue
     added.append(obj)
     existing_titles.add(title)
     if len(added) >= max(0, available):
@@ -455,10 +479,25 @@ merged = existing + added
 with open(result_file, "w") as f:
     json.dump({"ts": ts, "project": project, "proposals": merged}, f, indent=2)
 
+with open(os.environ["DEDUPED_FILE"], "w") as f:
+    for row in deduped:
+        f.write(json.dumps(row) + "\n")
 for obj in added:
     sys.stdout.write(json.dumps(obj) + "\n")
 PY
 )" || NEW_PROPOSALS=""
+
+# A dropped restatement is recorded, never silent: the event names the
+# proposal it repeats so a wrong match can be traced.
+N_DEDUPED=0
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  N_DEDUPED=$(( N_DEDUPED + 1 ))
+  echo "[$SVC] dropped restated proposal '$(jq -r '.title' <<<"$line")' — $(jq -r '.reason' <<<"$line") as $(jq -r '.matches' <<<"$line")" >> "$LOG_FILE"
+  emit_event design.proposal.deduped project="$PROJECT_NAME" \
+    matches="$(jq -r '.matches' <<<"$line")" reason="$(jq -r '.reason' <<<"$line")"
+done < "$DEDUPED_FILE"
+rm -f "$DEDUPED_FILE"
 
 N_NEW=0
 if [ -n "$NEW_PROPOSALS" ]; then
