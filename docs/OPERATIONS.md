@@ -72,6 +72,24 @@ Failed drift checks become `infra` incidents, or `restart` incidents when the
 unit is permitted; they are not silently treated as code regressions. Starter
 checks live in `agents/medic/check-examples/`.
 
+A code regression becomes one `incident-repair` proposal per failing unit: the
+post-run hook and the next scan share a key, and each proposal records
+`created_at`. Two opt-in keys keep that proposal honest; unset, both are off:
+
+```toml
+[medic]
+resolve_recovered_repairs  = true   # close an undecided repair once its unit passes
+repair_decision_hold_hours = 72     # a verdict covers the same unit this long
+```
+
+`resolve_recovered_repairs` sets a proposal to `status: "resolved"` (emitting
+`design.proposal.resolved`) only when the unit's own result file records a
+finished, passing run newer than the proposal. Decided proposals, proposals
+opened after that pass, and keys with no result file (probes, checks) are never
+touched. `repair_decision_hold_hours` stops a still-failing unit from reopening
+the repair the owner just approved or denied; after the window it is raised
+again.
+
 Release can opt into its daily dependency, header, and recent-secret sweep via
 `[release.security]`. A blocking gate and `verify_gate` can require the real
 test/typecheck commands after the model verdict. The exact role behavior and
