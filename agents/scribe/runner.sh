@@ -208,6 +208,30 @@ if [ "$MODE" = "daily" ] && [ "$AUTO_COMMIT" = "true" ] && [ "$PUBLISH" != "loca
   fi
 fi
 
+# The run commits everything that differs inside content_paths. If those paths
+# already carry someone's uncommitted edits, that commit would publish their
+# unfinished work under the scribe's name, and a failed run could not be undone
+# without touching it. Leave their work alone and skip.
+if [ "$MODE" = "daily" ] && [ "$AUTO_COMMIT" = "true" ] && \
+   [ "$(jq 'length' <<<"$CONTENT_PATHS_JSON")" -gt 0 ]; then
+  PRE_PATHSPECS=()
+  while read -r p; do
+    [ -n "$p" ] && PRE_PATHSPECS+=("$p")
+  done < <(jq -r '.[]' <<<"$CONTENT_PATHS_JSON")
+  PRE_DIRTY="$(git status --porcelain -- "${PRE_PATHSPECS[@]}" 2>/dev/null | wc -l | xargs)"
+  if [ "${PRE_DIRTY:-0}" -gt 0 ]; then
+    echo "[$SVC] skip: $PRE_DIRTY uncommitted change(s) already in content_paths; nothing run, nothing committed" >> "$LOG_FILE"
+    git status --porcelain -- "${PRE_PATHSPECS[@]}" >> "$LOG_FILE" 2>&1 || true
+    [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" scribe.skipped \
+      reason=content_paths_dirty dirty="$PRE_DIRTY" || true
+    JOB_DUR=$(( $(date +%s) - JOB_START ))
+    [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" job.end \
+      mode="$MODE" status="skipped" reason="content_paths_dirty" duration_s="$JOB_DUR" \
+      dirty="$PRE_DIRTY" || true
+    exit 0
+  fi
+fi
+
 # Optional pre-hook: a project can run a cheap, AI-free refresh step
 # before scribe (e.g. regenerate a state snapshot scribe reads).
 if [ -n "${QUARTET_SCRIBE_PRE_HOOK:-}" ] && [ -x "${QUARTET_SCRIBE_PRE_HOOK}" ]; then
@@ -353,6 +377,29 @@ Co-Authored-By: $SVC <noreply@anthropic.com>" -- "${PATHSPECS[@]}" >> "$LOG_FILE
   fi
 fi
 
+# Leave the tree as clean as it was found. content_paths were clean before the
+# run (checked above), so anything still uncommitted there is this run's own
+# output that did not land: the lifecycle gate failed or the commit failed.
+# Keep it as a patch beside the result file for whoever looks into the failure,
+# and put the tree back.
+UNCOMMITTED_ARGS=()
+if [ "$MODE" = "daily" ] && [ "$AUTO_COMMIT" = "true" ] && [ "${#PATHSPECS[@]}" -gt 0 ] && \
+   [ -n "$(git status --porcelain -- "${PATHSPECS[@]}" 2>/dev/null)" ]; then
+  ASIDE="$(dirname "$RESULT_FILE")/$SVC-uncommitted.patch"
+  git add -A -- "${PATHSPECS[@]}" >> "$LOG_FILE" 2>&1 || true
+  git diff --cached --binary -- "${PATHSPECS[@]}" > "$ASIDE" 2>>"$LOG_FILE" || true
+  git reset -q -- "${PATHSPECS[@]}" >> "$LOG_FILE" 2>&1 || true
+  git checkout -q -- "${PATHSPECS[@]}" >> "$LOG_FILE" 2>&1 || true
+  git clean -fdq -- "${PATHSPECS[@]}" >> "$LOG_FILE" 2>&1 || true
+  if [ -z "$(git status --porcelain -- "${PATHSPECS[@]}" 2>/dev/null)" ]; then
+    echo "[$SVC] uncommitted run output set aside in $ASIDE; content_paths restored" >> "$LOG_FILE"
+    UNCOMMITTED_ARGS=(uncommitted="set_aside")
+  else
+    echo "[$SVC] could not restore content_paths; uncommitted output remains (copy in $ASIDE)" >> "$LOG_FILE"
+    UNCOMMITTED_ARGS=(uncommitted="left_in_tree")
+  fi
+fi
+
 # Notify only on failure — successful nightly refreshes are noise.
 if [ "$JOB_STATUS" = "fail" ] && true; then
   RUN_EPISODE="$(agent_episode "$PROJECT_NAME" "$ROLE" "$MODE" result_failure "$RESULT_FILE")"
@@ -370,6 +417,7 @@ agent_finish "$SVC" "$PROJECT_DIR" "$JOB_STATUS" "$JOB_DUR" \
   --episode "$RUN_EPISODE" --no-escalate \
   mode="$MODE" exit_code="$EXIT" tokens="$TOKENS" changed="$CHANGED" \
   "${LIFECYCLE_EVENT_ARGS[@]}" commit_outcome="$COMMIT_OUTCOME" \
+  ${UNCOMMITTED_ARGS[@]+"${UNCOMMITTED_ARGS[@]}"} \
   >> "$LOG_FILE" 2>&1
 
 echo "[$SVC] done status=$JOB_STATUS changed=$CHANGED commit=$COMMIT_OUTCOME" >> "$LOG_FILE"

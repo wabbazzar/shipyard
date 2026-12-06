@@ -28,6 +28,7 @@ TOML
   # The model edits one doc and reports a pass.
   make_stub_script claude '
 echo "refreshed" >> "$P/docs/guide.md"
+[ -n "${SCRIBE_STUB_NEW_FILE:-}" ] && echo "new page" > "$P/docs/new-page.md"
 printf "{\"pass\":true}\n" > "$P/tmp/$NAME-scribe-result.json"
 printf "%s\n" "{\"result\":\"fixture\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"'
   make_stub_script gh '
@@ -78,4 +79,41 @@ job_end() { events_json | jq -c 'select(.event=="job.end")' | tail -1; }
   [ "$(git -C "$P" ls-remote origin 'refs/heads/scribe/*' | wc -l | tr -d ' ')" = "0" ]
   [ "$(git -C "$P" ls-remote origin refs/heads/main | cut -f1)" = "$origin_before" ]
   ! grep -q 'pr create' "$SHIM_LOG/gh.argv" 2>/dev/null
+}
+
+# --- the tree is left as clean as it was found -------------------------------
+
+@test "someone's uncommitted edit in content_paths: skipped, their edit untouched and not committed" {
+  echo "half-written human edit" >>"$P/docs/guide.md"
+  before="$(git -C "$P" rev-parse HEAD)"
+
+  run run_runner scribe "$P" --mode daily
+  [ "$status" -eq 0 ]
+  [ "$(job_end | jq -r '.status')" = "skipped" ]
+  [ "$(job_end | jq -r '.reason')" = "content_paths_dirty" ]
+  [ "$(stub_calls claude)" = "0" ]
+  [ "$(git -C "$P" rev-parse HEAD)" = "$before" ]
+  grep -qx "half-written human edit" "$P/docs/guide.md"
+}
+
+@test "a run whose commit fails leaves a clean tree and keeps its output as a patch" {
+  printf '#!/bin/sh\nexit 1\n' >"$P/.git/hooks/pre-commit"; chmod +x "$P/.git/hooks/pre-commit"
+  export SCRIBE_STUB_NEW_FILE=1
+
+  run run_runner scribe "$P" --mode daily
+  [ "$status" -eq 0 ]
+  [ "$(job_end | jq -r '.status')" = "fail" ]
+  [ "$(job_end | jq -r '.commit_outcome')" = "commit_failed" ]
+  [ "$(job_end | jq -r '.uncommitted')" = "set_aside" ]
+  [ -z "$(git -C "$P" status --porcelain)" ]
+  [ ! -e "$P/docs/new-page.md" ]
+  [ "$(cat "$P/docs/guide.md")" = "v1" ]
+  grep -q '^+refreshed' "$P/tmp/$NAME-scribe-uncommitted.patch"
+  grep -q 'new-page.md' "$P/tmp/$NAME-scribe-uncommitted.patch"
+}
+
+@test "guard: a successful run reports nothing set aside" {
+  run run_runner scribe "$P" --mode daily
+  [ "$(job_end | jq -r '.uncommitted // "none"')" = "none" ]
+  [ ! -e "$P/tmp/$NAME-scribe-uncommitted.patch" ]
 }
