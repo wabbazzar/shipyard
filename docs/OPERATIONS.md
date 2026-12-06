@@ -57,6 +57,10 @@ timeout_sec = 30
 restart_unit = "myproject-deploy.timer" # optional and whitelisted
 ```
 
+A probe that misses is asked again before it counts: `retries` (default 1)
+more attempts, `retry_delay_sec` (default 3) apart, so one dropped connection
+is not an incident. Set `retries = 0` on a probe to fail on the first miss.
+
 A repeated-failure check for a crew that fails without tripping a unit
 (read-only; `skipped` runs are neutral, an `ok` run resets the streak). The
 cooldown below applies, so it notifies at most once per UTC day:
@@ -112,6 +116,13 @@ new failure still opens a new proposal. `repair_decision_hold_hours`
 stops a still-failing unit from reopening the repair the owner just approved or
 denied; a pass seen since the verdict lifts the hold, and after the window an
 unrepaired failure is raised again.
+
+Design proposals are also checked against everything already on file, decided
+or not, before they open: a proposal with the same title, the same source
+signal, or the same idea in other words (`agents/lib/proposal_dedup.py`) is
+dropped and recorded as `design.proposal.deduped` with the id it repeats.
+`[design] proposal_similarity` (default `0.5`) is the share of title wording
+two proposals must have in common; `0` matches exact titles only.
 
 Release can opt into its daily dependency, header, and recent-secret sweep via
 `[release.security]`. A blocking gate and `verify_gate` can require the real

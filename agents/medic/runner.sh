@@ -544,8 +544,23 @@ detect_scan_probes() {
       i=$((i+1)); continue
     fi
 
+    # One connection blip is not an outage: a probe that misses is asked again
+    # (retries, default 1; retry_delay_sec, default 3) and only a miss on every
+    # attempt becomes an incident. A single curl 000 used to freeze a healthy
+    # site's incident for the rest of the day.
+    local p_retries p_retry_delay attempt=0
+    p_retries="$(jq -r '.retries // 1' <<<"$probe")"
+    p_retry_delay="$(jq -r '.retry_delay_sec // 3' <<<"$probe")"
+    [[ "$p_retries" =~ ^[0-9]+$ ]] || p_retries=1
+    [[ "$p_retry_delay" =~ ^[0-9]+$ ]] || p_retry_delay=3
     local status_code
     status_code="$(probe_http_status "$p_url" "$p_timeout" "$p_resolve")"
+    while [ "$status_code" != "$p_expect" ] && [ "$attempt" -lt "$p_retries" ]; do
+      attempt=$((attempt+1))
+      echo "[medic] probe $p_name got $status_code, expected $p_expect — retry $attempt/$p_retries in ${p_retry_delay}s" >> "$LOG_FILE"
+      sleep "$p_retry_delay"
+      status_code="$(probe_http_status "$p_url" "$p_timeout" "$p_resolve")"
+    done
 
     if [ "$status_code" = "$p_expect" ]; then
       echo "[medic] probe $p_name OK ($status_code)" >> "$LOG_FILE"

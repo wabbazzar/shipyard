@@ -370,6 +370,76 @@ TOML
 }
 
 # ---------------------------------------------------------------------------
+# 8b. One connection blip is not an outage (2026-12): a live-data probe got a
+#     single curl 000 on five separate days, 25/25 healthy on re-check, and
+#     each froze an incident for 24h. A miss is retried before it counts.
+# ---------------------------------------------------------------------------
+
+# probe_fixture <name> [extra probe keys] — one probe + a curl that answers
+# from $CURL_CODES (space-separated, one per call; the last one repeats).
+probe_fixture() {
+  p="$(make_fixture_project "$1" absent-keys.toml)"
+  fix_trunk "$p"
+  cat >>"$p/.agents/config.toml" <<TOML
+
+[[medic.probes]]
+name            = "live-data"
+url             = "https://example.test/data.json"
+expect_status   = 200
+retry_delay_sec = 0
+${2:-}
+TOML
+  export CURL_COUNT="$BATS_TEST_TMPDIR/curl.count"
+  : >"$CURL_COUNT"
+  make_stub_script curl '
+echo x >>"$CURL_COUNT"
+n="$(wc -l <"$CURL_COUNT" | tr -d " ")"
+set -- $CURL_CODES
+[ "$n" -gt "$#" ] && n="$#"
+eval "printf %s \"\${$n}\""'
+  make_stub_script claude 'exit 0'
+  make_stub_script systemctl 'exit 0'
+  OPS_JSON="$BATS_TEST_TMPDIR/ops.json"
+  jq -n '{cron:[], systemd:[]}' >"$OPS_JSON"
+  export OPS_JSON
+}
+
+probe_incidents() { jq '[.[] | select(.source=="probe")] | length' "$p/tmp/medic-incidents-current.json"; }
+
+@test "probes: a single 000 followed by a healthy answer is not an incident" {
+  probe_fixture tokblip
+  export CURL_CODES="000 200"
+
+  run_medic_scan "$p"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$CURL_COUNT" | tr -d ' ')" = "2" ]
+  [ "$(probe_incidents)" = "0" ]
+  grep -q 'probe live-data OK (200)' "$p/tmp/"*-last-run.log
+}
+
+@test "probes: a miss on the retry too is still an incident" {
+  probe_fixture tokdown
+  export CURL_CODES="000 000"
+
+  run_medic_scan "$p"
+  [ "$(wc -l <"$CURL_COUNT" | tr -d ' ')" = "2" ]
+  [ "$(probe_incidents)" = "1" ]
+}
+
+@test "probes: a healthy first answer is asked once; retries = 0 never retries" {
+  probe_fixture tokonce
+  export CURL_CODES="200"
+  run_medic_scan "$p"
+  [ "$(wc -l <"$CURL_COUNT" | tr -d ' ')" = "1" ]
+
+  probe_fixture toknoretry 'retries = 0'
+  export CURL_CODES="000 200"
+  run_medic_scan "$p"
+  [ "$(wc -l <"$CURL_COUNT" | tr -d ' ')" = "1" ]
+  [ "$(probe_incidents)" = "1" ]
+}
+
+# ---------------------------------------------------------------------------
 # 9. [[medic.checks]] subprocesses see an EXPORTED QUARTET_DIR (2026-07-23).
 #    Checks run in a fresh `bash -c`, so an unexported QUARTET_DIR reaches them
 #    empty — breaking `cmd = bash "$QUARTET_DIR/install.sh" --doctor ...`.
