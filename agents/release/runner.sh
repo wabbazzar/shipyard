@@ -74,9 +74,9 @@ ROLE="release"
 export QUARTET_ROLE="$ROLE"
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/naming.sh"
-DISPLAY="$(role_display "$ROLE" "$CFG_JSON")"
-DISPLAY_TITLE="$(display_title "$DISPLAY")"
-SVC="$PROJECT_NAME-$DISPLAY"
+ROLE_DISPLAY="$(role_display "$ROLE" "$CFG_JSON")"
+DISPLAY_TITLE="$(display_title "$ROLE_DISPLAY")"
+SVC="$PROJECT_NAME-$ROLE_DISPLAY"
 
 RESULT_DIR_REL="$(jq_from_json "$CFG_JSON" -r '.paths.result_dir // "tmp"')"
 TEST_CMD="$(jq_from_json "$CFG_JSON" -r '.release.test_cmd // "npx vitest run"')"
@@ -145,7 +145,7 @@ if [ "$CHECK_CONFIG" -eq 1 ]; then
   jq -n \
     --arg agent "$ROLE" \
     --arg role "$ROLE" \
-    --arg display "$DISPLAY" \
+    --arg display "$ROLE_DISPLAY" \
     --arg dir "$PROJECT_DIR" \
     --arg trunk "$TRUNK_BRANCH" \
     --arg test_cmd "$TEST_CMD" \
@@ -430,21 +430,21 @@ if [ ! -s "$WORK_RESULT_FILE" ]; then
   if [ "$HOOK_DEADLINE_HIT" -eq 1 ]; then
     # The cap ended the run before the model reported. Say so plainly: the
     # caller needs "this ran out of time", not a check failure it can't act on.
-    jq -n --arg ts "$(now_iso)" --arg mode "$MODE" --argjson cap "$HOOK_WALL_CLOCK" --arg d "$DISPLAY" '{
+    jq -n --arg ts "$(now_iso)" --arg mode "$MODE" --argjson cap "$HOOK_WALL_CLOCK" --arg d "$ROLE_DISPLAY" '{
       pass: false, incomplete: true, mode: $mode, timestamp: $ts,
       errors: ["\($d) hook hit its \($cap)s wall-clock cap before reporting a verdict; raise [release] hook_wall_clock_sec or run --mode daily for the long gate"]
     }' > "$WORK_RESULT_FILE"
     echo "[$SVC] hook cap reached before a verdict; marked incomplete, not a failure" >> "$LOG_FILE"
     RELEASE_FINISH_OPTIONS+=(--no-escalate)
   elif grep -qEi "hit your (weekly|5-hour|daily) limit|usage limit (reached|exceeded)" <<<"$USAGE_LIMIT_MSG"; then
-    jq -n --arg ts "$(now_iso)" --arg mode "$MODE" --arg msg "$USAGE_LIMIT_MSG" --arg d "$DISPLAY" '{
+    jq -n --arg ts "$(now_iso)" --arg mode "$MODE" --arg msg "$USAGE_LIMIT_MSG" --arg d "$ROLE_DISPLAY" '{
       pass: false, incomplete: true, mode: $mode, timestamp: $ts,
       errors: ["\($d) claude run hit an account usage cap, not a code issue: \($msg)"]
     }' > "$WORK_RESULT_FILE"
     echo "[$SVC] claude run hit account usage cap ($USAGE_LIMIT_MSG); marked incomplete, not a failure" >> "$LOG_FILE"
     RELEASE_FINISH_OPTIONS+=(--no-escalate)
   else
-    jq -n --arg ts "$(now_iso)" --arg mode "$MODE" --argjson exit "$EXIT" --arg d "$DISPLAY" '{
+    jq -n --arg ts "$(now_iso)" --arg mode "$MODE" --argjson exit "$EXIT" --arg d "$ROLE_DISPLAY" '{
       pass: false, mode: $mode, timestamp: $ts,
       errors: ["\($d) claude run exited (\($exit)) without writing result.json"]
     }' > "$WORK_RESULT_FILE"
