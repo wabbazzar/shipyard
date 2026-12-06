@@ -82,13 +82,24 @@ resolve_recovered_repairs  = true   # close an undecided repair once its unit pa
 repair_decision_hold_hours = 72     # a verdict covers the same unit this long
 ```
 
-`resolve_recovered_repairs` sets a proposal to `status: "resolved"` (emitting
-`design.proposal.resolved`) only when the unit's own result file records a
-finished, passing run newer than the proposal. Decided proposals, proposals
-opened after that pass, and keys with no result file (probes, checks) are never
-touched. `repair_decision_hold_hours` stops a still-failing unit from reopening
-the repair the owner just approved or denied; after the window it is raised
-again.
+With `resolve_recovered_repairs`, every scan re-checks the whole backlog of
+open, undecided repair proposals against current evidence before anything is
+paged, and closes (emitting `design.proposal.resolved`) the ones that no longer
+hold:
+
+- `resolved` — the unit's own result file records a finished, passing run newer
+  than the proposal;
+- `duplicate` — the owner already ruled on that unit at or after the proposal
+  opened, or an earlier undecided proposal already describes the same unit.
+
+Rows written before proposals were keyed are attributed to a unit only when
+they name exactly one. A probe, freshness or drift check has no result file;
+its healthy outcome in a scan is the evidence instead. Decided proposals and
+proposals opened after the pass or the verdict are never closed this way, so a
+new failure still opens a new proposal. `repair_decision_hold_hours`
+stops a still-failing unit from reopening the repair the owner just approved or
+denied; a pass seen since the verdict lifts the hold, and after the window an
+unrepaired failure is raised again.
 
 Release can opt into its daily dependency, header, and recent-secret sweep via
 `[release.security]`. A blocking gate and `verify_gate` can require the real

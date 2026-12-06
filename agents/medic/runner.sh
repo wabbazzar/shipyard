@@ -299,6 +299,19 @@ state_set() {
 }
 
 DAY="$(today_utc)"
+
+# [medic] resolve_recovered_repairs — see "revalidate open incident-repair
+# proposals" below. A probe / freshness / drift check has no result file, so its
+# healthy outcome is recorded here: that is the only positive evidence a repair
+# proposal about it can later be closed on.
+REVALIDATE_REPAIRS="$(jq_from_json "$CFG_JSON" -r '.medic.resolve_recovered_repairs // false')"
+mark_unit_pass() {
+  # mark_unit_pass <probe|freshness|check name>
+  [ "$REVALIDATE_REPAIRS" = "true" ] && [ "$DRY_RUN" -eq 0 ] && [ -n "$1" ] || return 0
+  local tmp; tmp="$(mktemp)"
+  jq --arg n "$1" --arg t "$(now_iso)" '.unit_last_pass[$n] = $t' "$STATE_FILE" > "$tmp" \
+    && mv "$tmp" "$STATE_FILE" || rm -f "$tmp"
+}
 DAILY_USED="$(state_get ".daily_escalations[\"$DAY\"] // 0")"
 
 # ---------- bookkeeping for the run -----------------------------------------
@@ -533,6 +546,7 @@ detect_scan_probes() {
 
     if [ "$status_code" = "$p_expect" ]; then
       echo "[medic] probe $p_name OK ($status_code)" >> "$LOG_FILE"
+      mark_unit_pass "$p_name"
       i=$((i+1)); continue
     fi
 
@@ -607,6 +621,7 @@ detect_scan_freshness() {
 
     local log_path="$PROJECT_DIR/$c_log"
     local reason=""
+    local fresh_seen=0   # success marker actually present (not merely "in progress")
     if [ ! -f "$log_path" ]; then
       reason="last-run log missing ($c_log) — runner has never completed"
     else
@@ -621,11 +636,14 @@ detect_scan_freshness() {
         fi
         # else: marker absent but log written < grace_hours ago — a run is
         # likely still in progress; skip this tick.
+      else
+        fresh_seen=1
       fi
     fi
 
     if [ -z "$reason" ]; then
       echo "[medic] freshness $c_name OK" >> "$LOG_FILE"
+      [ "$fresh_seen" = "1" ] && mark_unit_pass "$c_name"
       i=$((i+1)); continue
     fi
 
@@ -713,6 +731,7 @@ detect_scan_checks() {
 
     if [ "$rc" = "0" ]; then
       echo "[medic] check $c_name OK" >> "$LOG_FILE"
+      mark_unit_pass "$c_name"
       i=$((i+1)); continue
     fi
 
@@ -864,35 +883,43 @@ echo "[medic] detect: $INCIDENTS_DETECTED candidate(s)" >> "$LOG_FILE"
 echo "$CANDIDATES" | jq '.' > "$INCIDENTS_FILE"
 
 # ---------- revalidate open incident-repair proposals -----------------------
-# [medic] resolve_recovered_repairs (default false = today's behaviour). A
-# repair proposal says "<unit> is failing". Once that unit's own result file
-# records a finished, PASSING run that is newer than the proposal, the proposal
-# is stale and must not reach the dispatch. Positive evidence only: a unit that
-# is merely absent from this scan (cooldown, ops.json lag) proves nothing, so
-# keys with no result file (probes, checks, freshness) are left alone.
+# [medic] resolve_recovered_repairs (default false = today's behaviour). Before
+# this scan asks the owner for anything, re-check every open, undecided repair
+# proposal against current evidence and close the ones that no longer hold:
+# the unit has passed since, the owner already ruled on that unit, or it is a
+# second row for the same unit. See mentat_retire_stale. Positive evidence
+# only: a unit merely absent from this scan (cooldown, ops.json lag) proves
+# nothing.
+REPAIR_HOLD_HOURS="$(jq_from_json "$CFG_JSON" -r '.medic.repair_decision_hold_hours // 0')"
 if [ "$MODE" = "scan" ] && [ "$DRY_RUN" -eq 0 ] && \
-   [ "$(jq_from_json "$CFG_JSON" -r '.medic.resolve_recovered_repairs // false')" = "true" ]; then
+   [ "$REVALIDATE_REPAIRS" = "true" ]; then
   REVAL_DESIGN_SVC="$PROJECT_NAME-$(role_display design "$CFG_JSON")"
   REVAL_RESULT="$RESULT_DIR/$REVAL_DESIGN_SVC-result.json"
   if [ -s "$REVAL_RESULT" ]; then
-    while IFS= read -r reval_key; do
-      [ -n "$reval_key" ] || continue
-      reval_unit="${reval_key#incident-repair:}"
-      reval_file="$RESULT_DIR/$reval_unit-result.json"
-      [ -s "$reval_file" ] || continue
-      reval_pass_ts="$(jq -r 'select(.pass == true and (.incomplete != true)) | .timestamp // empty' \
-        "$reval_file" 2>/dev/null || true)"
-      [ -n "$reval_pass_ts" ] || continue
-      while IFS= read -r reval_id; do
-        [ -n "$reval_id" ] || continue
-        echo "[medic] proposal $reval_id resolved: $reval_unit passed at $reval_pass_ts" >> "$LOG_FILE"
-        [ -x "$LOG_EVENT" ] && QUARTET_ROLE=design "$LOG_EVENT" "$REVAL_DESIGN_SVC" \
-          design.proposal.resolved project="$PROJECT_NAME" proposal_id="$reval_id" \
-          reason="unit_recovered" unit="$reval_unit" passed_at="$reval_pass_ts" tokens=0 || true
-      done < <(mentat_resolve_recovered "$REVAL_RESULT" "$reval_key" "$reval_pass_ts" \
-        "$PROJECT_DIR/data/decisions.jsonl")
-    done < <(jq -r '[.proposals[]? | select(.status == "open" and .type == "incident-repair")
-                     | .dedup_key // empty] | unique | .[]' "$REVAL_RESULT" 2>/dev/null)
+    REVAL_ROLE_UNITS='{}'
+    for reval_role in design build release medic scribe; do
+      REVAL_ROLE_UNITS="$(jq -c --arg r "$reval_role" \
+        --arg u "$PROJECT_NAME-$(role_display "$reval_role" "$CFG_JSON")" \
+        '. + {($r): $u}' <<<"$REVAL_ROLE_UNITS")"
+    done
+    # A row keyed on the bare source ("incident-repair:freshness") predates
+    # per-check keys; it is unambiguous only when one such check is configured.
+    for reval_kind in freshness checks probes; do
+      if [ "$(jq_from_json "$CFG_JSON" -r --arg k "$reval_kind" '(.medic[$k] // []) | length')" = "1" ]; then
+        case "$reval_kind" in checks) reval_src=check ;; probes) reval_src=probe ;; *) reval_src=freshness ;; esac
+        REVAL_ROLE_UNITS="$(jq -c --arg k "$reval_src" \
+          --arg u "$(jq_from_json "$CFG_JSON" -r --arg k "$reval_kind" '.medic[$k][0].name // ""')" \
+          'if $u == "" then . else . + {($k): $u} end' <<<"$REVAL_ROLE_UNITS")"
+      fi
+    done
+    while IFS=$'\t' read -r reval_id reval_status reval_reason reval_unit; do
+      [ -n "$reval_id" ] || continue
+      echo "[medic] proposal $reval_id -> $reval_status ($reval_reason, $reval_unit)" >> "$LOG_FILE"
+      [ -x "$LOG_EVENT" ] && QUARTET_ROLE=design "$LOG_EVENT" "$REVAL_DESIGN_SVC" \
+        design.proposal.resolved project="$PROJECT_NAME" proposal_id="$reval_id" \
+        status="$reval_status" reason="$reval_reason" unit="$reval_unit" tokens=0 || true
+    done < <(mentat_retire_stale "$REVAL_RESULT" "$RESULT_DIR" \
+      "$PROJECT_DIR/data/decisions.jsonl" "$STATE_FILE" "$REVAL_ROLE_UNITS")
   fi
 fi
 
@@ -1270,7 +1297,8 @@ while [ "$i" -lt "$N_CLASS" ]; do
         DEDUP_FALLBACK="$PROJECT_NAME-$(role_display "$INCIDENT_SOURCE" "$CFG_JSON")"
       DEDUP_KEY="incident-repair:$(jq -r --arg iid "$iid" --arg src "$DEDUP_FALLBACK" '
         [.[] | select(.incident_id==$iid)] | (first // {}) |
-        (.evidence.unit.name // .evidence.check.name // .evidence.probe.name // $src)
+        (.evidence.unit.name // .evidence.check.name // .evidence.probe.name
+         // .evidence.freshness_check.name // $src)
       ' "$INCIDENTS_FILE" 2>/dev/null || echo "$DEDUP_FALLBACK")"
       REPAIR_PROPOSAL="$(jq -cn \
         --arg title "$summary" \
@@ -1288,10 +1316,12 @@ while [ "$i" -lt "$N_CLASS" ]; do
       # re-page, no double count.
       # [medic] repair_decision_hold_hours (default 0 = today's behaviour):
       # hours a verdict keeps covering the same unit, so a still-red unit does
-      # not re-open the repair the owner just approved or denied.
+      # not re-open the repair the owner just approved or denied. A pass seen
+      # since the verdict (tracked by the revalidation above) lifts the hold.
       PROPOSAL_ID="$(mentat_merge_proposal "$MENTAT_RESULT" "$PROJECT_NAME" \
         "$(now_iso)" "$REPAIR_PROPOSAL" "$PROJECT_DIR/data/decisions.jsonl" \
-        "$(jq_from_json "$CFG_JSON" -r '.medic.repair_decision_hold_hours // 0')")"
+        "$REPAIR_HOLD_HOURS" \
+        "$(state_get ".unit_last_pass[\"${DEDUP_KEY#incident-repair:}\"] // \"\"")")"
       if [ -z "$PROPOSAL_ID" ]; then
         echo "[medic] incident-repair already open for '$summary' — dedup" >> "$LOG_FILE"
         push_action "$(jq -n --arg iid "$iid" \
