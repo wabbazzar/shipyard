@@ -371,3 +371,17 @@ esac'
   events_json | jq -e --arg sha "$head_sha" \
     'select(.event=="job.end") | .merge_sha == $sha' >/dev/null
 }
+
+# ---------------------------------------------------------------------------
+# X11 env hygiene
+# ---------------------------------------------------------------------------
+
+@test "no runner assigns the shell variable DISPLAY (it is the exported X11 display)" {
+  # The role's display NAME used to live in a shell variable called DISPLAY.
+  # Under a systemd user unit DISPLAY=:0 is inherited and exported, so that
+  # assignment re-exported DISPLAY=<role name> to every child: Chromium then
+  # lost WebGL and every MapLibre e2e spec failed nightly (bopthere, 2026-12).
+  run grep -lE '^\s*(export\s+)?DISPLAY=' "$QUARTET_ROOT"/agents/*/runner.sh
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
