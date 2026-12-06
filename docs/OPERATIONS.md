@@ -88,6 +88,12 @@ Failed drift checks become `infra` incidents, or `restart` incidents when the
 unit is permitted; they are not silently treated as code regressions. Starter
 checks live in `agents/medic/check-examples/`.
 
+An incident, open or frozen, is closed as soon as its own unit recovers: when
+a scan finds that unit's result file recording a finished pass newer than the
+incident (or, for a probe, freshness or drift check, a healthy outcome in a
+later scan), it emits `medic.incident.resolved` with `via=unit_recovered`. The
+cooldown stays in place, so a relapse inside the window does not page twice.
+
 A code regression becomes one `incident-repair` proposal per failing unit: the
 post-run hook and the next scan share a key, and each proposal records
 `created_at`. Two opt-in keys keep that proposal honest; unset, both are off:

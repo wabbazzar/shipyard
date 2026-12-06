@@ -63,6 +63,9 @@ source "${MEDIC_REVERT_LIB:-$QUARTET_DIR/agents/lib/revert-merge.sh}"
 # Shared design-loop proposal writer (D-L15 incident-repair reroute).
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/mentat-proposal.sh"
+# Close incidents whose unit has recovered.
+# shellcheck disable=SC1091
+source "$QUARTET_DIR/agents/lib/incident-recovery.sh"
 # Deterministic incident classification overrides.
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/incident-classification.sh"
@@ -310,7 +313,7 @@ DAY="$(today_utc)"
 REVALIDATE_REPAIRS="$(jq_from_json "$CFG_JSON" -r '.medic.resolve_recovered_repairs // false')"
 mark_unit_pass() {
   # mark_unit_pass <probe|freshness|check name>
-  [ "$REVALIDATE_REPAIRS" = "true" ] && [ "$DRY_RUN" -eq 0 ] && [ -n "$1" ] || return 0
+  [ "$DRY_RUN" -eq 0 ] && [ -n "$1" ] || return 0
   local tmp; tmp="$(mktemp)"
   jq --arg n "$1" --arg t "$(now_iso)" '.unit_last_pass[$n] = $t' "$STATE_FILE" > "$tmp" \
     && mv "$tmp" "$STATE_FILE" || rm -f "$tmp"
@@ -899,6 +902,25 @@ echo "[medic] detect: $INCIDENTS_DETECTED candidate(s)" >> "$LOG_FILE"
 
 # Persist current incident set for debugging / dashboard.
 echo "$CANDIDATES" | jq '.' > "$INCIDENTS_FILE"
+
+# ---------- close incidents whose unit has recovered -------------------------
+# An incident (open or frozen) is over once its own unit has a finished pass
+# newer than the incident. Say so, instead of leaving it "frozen for the
+# owner" until the cooldown runs out. Then remember which unit each incident
+# in this run belongs to, for the scans that follow.
+if [ "$DRY_RUN" -eq 0 ]; then
+  while IFS=$'\t' read -r rec_id rec_unit rec_at; do
+    [ -n "$rec_id" ] || continue
+    echo "[medic] incident ${rec_id:0:8} resolved — $rec_unit passed at $rec_at" >> "$LOG_FILE"
+    [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" medic.incident.resolved \
+      incident_id="$rec_id" project="$PROJECT_NAME" via="unit_recovered" \
+      unit="$rec_unit" passed_at="$rec_at" || true
+  done < <(incident_recovered "$STATE_FILE" "$RESULT_DIR")
+  REC_FALLBACK=""
+  [ "$MODE" = "post-run" ] && \
+    REC_FALLBACK="$PROJECT_NAME-$(role_display "$INCIDENT_SOURCE" "$CFG_JSON")"
+  incident_track "$STATE_FILE" "$INCIDENTS_FILE" "$(now_iso)" "$REC_FALLBACK"
+fi
 
 # ---------- revalidate open incident-repair proposals -----------------------
 # [medic] resolve_recovered_repairs (default false = today's behaviour). Before
