@@ -56,6 +56,11 @@ DEFAULT_PORT = 8765
 DEFAULT_POLL_INTERVAL = 0.5
 DEFAULT_HEARTBEAT_INTERVAL = 15.0
 DEFAULT_MAX_STREAM_CLIENTS = 8
+# How long an operator request waits for an index refresh that is already
+# running. An append-only refresh finishes in milliseconds, so waiting gives
+# the request current data; only a full rebuild outlasts this and falls back
+# to the cached document.
+OPERATOR_INDEX_WAIT_SECONDS = 0.25
 # Longest a cached operator document is reused while the event index refreshes.
 OPERATOR_DOCUMENT_REUSE_SECONDS = 300
 SECURITY_HEADERS = {
@@ -556,6 +561,8 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.reader_lock = threading.RLock()
         self._index_signature: tuple[tuple[str, int, int, int, int], ...] = ()
         self._index_refresh_in_flight = False
+        self._index_refresh_idle = threading.Event()
+        self._index_refresh_idle.set()
         self._index_refresh_failed_signature: Optional[tuple[tuple[str, int, int, int, int], ...]] = None
         # At most one bounded operator document per validated window. This is
         # enough to survive lazy-reference rotation without retaining raw rows.
@@ -686,12 +693,14 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         except Exception:
             with self.reader_lock:
                 self._index_refresh_in_flight = False
+                self._index_refresh_idle.set()
                 self._index_refresh_failed_signature = requested_signature
             return
         with self.reader_lock:
             self.reader = replacement
             self._index_signature = replacement_signature
             self._index_refresh_in_flight = False
+            self._index_refresh_idle.set()
             self._index_refresh_failed_signature = None
 
     def refresh_index_if_changed(self) -> None:
@@ -705,6 +714,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
             if self._index_refresh_in_flight or observed_signature == self._index_refresh_failed_signature:
                 return
             self._index_refresh_in_flight = True
+            self._index_refresh_idle.clear()
             self._index_refresh_failed_signature = None
             refresh_thread = threading.Thread(
                 target=self._refresh_index_in_background,
@@ -717,6 +727,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         except RuntimeError:
             with self.reader_lock:
                 self._index_refresh_in_flight = False
+                self._index_refresh_idle.set()
                 self._index_refresh_failed_signature = observed_signature
 
     def reusable_operator_document(self, window: str) -> Optional[dict[str, Any]]:
@@ -734,6 +745,10 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         if self.monotonic() - composed_at >= OPERATOR_DOCUMENT_REUSE_SECONDS:
             return None
         return payload
+
+    def wait_for_index_refresh(self, timeout: float) -> bool:
+        """Wait for a running index refresh; True once none is in flight."""
+        return self._index_refresh_idle.wait(timeout)
 
     def index_refresh_limitation(self) -> Optional[str]:
         with self.reader_lock:
@@ -888,6 +903,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
     def _operator(self, window: str) -> None:
         self.dashboard.refresh_index_if_changed()
+        # The request above usually STARTS the refresh. Treating "in flight" as
+        # "serve the cached document" made nearly every request on a busy event
+        # stream reuse a document up to OPERATOR_DOCUMENT_REUSE_SECONDS old.
+        self.dashboard.wait_for_index_refresh(OPERATOR_INDEX_WAIT_SECONDS)
         cached_payload: Optional[dict[str, Any]] = None
         with self.dashboard.reader_lock:
             index_refresh_limitation = self.dashboard.index_refresh_limitation()

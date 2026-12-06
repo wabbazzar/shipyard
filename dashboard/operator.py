@@ -182,19 +182,21 @@ class InspectionCache:
             age = max(0, int(now - entry.loaded_at)) if entry is not None else None
             fresh = entry is not None and age is not None and age < self.ttl_seconds
             if fresh:
+                # Refresh ahead of expiry. A load takes about a minute; started
+                # only once the entry had expired, every cycle spent that
+                # minute reported as stale. Start it in the second half of the
+                # TTL so a healthy loader keeps the snapshot continuously fresh.
+                if (
+                    age * 2 >= self.ttl_seconds
+                    and self._in_flight is None
+                    and now - self._last_attempt.get(window, now - self.ttl_seconds) >= self.ttl_seconds / 2
+                ):
+                    self._start_refresh_locked(window, now)
                 return CacheResult(entry.data, "fresh", age, None)
             failed = window in self._errors
             retry_due = not failed or now - self._last_attempt.get(window, now) >= self.ttl_seconds
             if self._in_flight is None and retry_due:
-                self._in_flight = window
-                self._last_attempt[window] = now
-                worker = threading.Thread(
-                    target=self._refresh,
-                    args=(window,),
-                    name=f"shipyard-operator-{window}",
-                    daemon=True,
-                )
-                worker.start()
+                self._start_refresh_locked(window, now)
             if entry is not None:
                 return CacheResult(
                     entry.data,
@@ -208,6 +210,17 @@ class InspectionCache:
                 None,
                 "inspection_refresh_failed" if failed else "inspection_refreshing",
             )
+
+    def _start_refresh_locked(self, window: str, now: float) -> None:
+        self._in_flight = window
+        self._last_attempt[window] = now
+        worker = threading.Thread(
+            target=self._refresh,
+            args=(window,),
+            name=f"shipyard-operator-{window}",
+            daemon=True,
+        )
+        worker.start()
 
     def _refresh(self, window: str) -> None:
         try:

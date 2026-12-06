@@ -1057,6 +1057,28 @@ class ServerTest(unittest.TestCase):
                 server.monotonic = real_monotonic
                 release.set()
 
+    def test_every_request_on_a_busy_stream_gets_a_document_composed_from_current_events(self) -> None:
+        # Events arrive between nearly all requests. The request itself starts
+        # the index refresh; it must then use the result, not fall back to the
+        # document it composed last time.
+        status, _, previous = self.json_request("GET", "/api/operator?window=7d")
+        self.assertEqual(status, 200)
+        for index in range(4):
+            name = f"dashboard.busy.{index}"
+            with self.today.open("ab") as output:
+                output.write(encode(row(name, seconds_ago=0, status="ok")))
+            status, _, current = self.json_request("GET", "/api/operator?window=7d")
+            self.assertEqual(status, 200)
+            self.assertNotEqual(
+                current["metadata"]["generated_at"], previous["metadata"]["generated_at"]
+            )
+            self.assertTrue(
+                any(item.get("fields", {}).get("event") == name for item in current["evidence"]),
+                f"{name} was appended before the request but is not in its document",
+            )
+            self.assertNotIn("event_index_refreshing", current["metadata"]["limitations"])
+            previous = current
+
     def test_appended_event_reaches_operator_without_reindexing_the_window(self) -> None:
         from dashboard import reader as reader_module
 

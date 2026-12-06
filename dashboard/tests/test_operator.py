@@ -2151,6 +2151,41 @@ class InspectionCacheTest(unittest.TestCase):
         self.assertEqual(result.state, "fresh")
         self.assertEqual(calls, ["24h"])
 
+    def test_healthy_loader_refreshes_ahead_and_never_reports_stale(self) -> None:
+        now = [0.0]
+        calls: list[float] = []
+        loaded = threading.Event()
+
+        def loader(_window: str) -> dict[str, object]:
+            calls.append(now[0])
+            loaded.set()
+            return {"inspection": {"version": len(calls)}, "relationships": None}
+
+        def settle(expected_calls: int) -> None:
+            for _ in range(200):
+                with cache._lock:
+                    if len(calls) == expected_calls and cache._in_flight is None:
+                        return
+                time.sleep(0.005)
+            self.fail(f"loader did not settle at {expected_calls} call(s): {calls}")
+
+        cache = InspectionCache(loader, ttl_seconds=300, monotonic=lambda: now[0])
+        cache.get("24h")
+        settle(1)
+
+        states = []
+        for second in range(10, 1500, 10):  # a client polling every 10s for 25 minutes
+            now[0] = float(second)
+            result = cache.get("24h")
+            states.append(result.state)
+            self.assertLess(result.age_seconds, 300)
+            time.sleep(0.002)
+        settle(len(calls))
+        self.assertEqual(set(states), {"fresh"})
+        # First half of the TTL: no reload. Then one reload per half TTL, not per request.
+        self.assertEqual(calls[1], 150.0)
+        self.assertLessEqual(len(calls), 1 + 1500 // 150)
+
     def test_expired_last_good_is_stale_while_failed_refresh_preserves_it(self) -> None:
         now = [0.0]
         release = threading.Event()

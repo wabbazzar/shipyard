@@ -82,10 +82,18 @@ never relabeled clean until the server restarts.
 The event index follows the append-only stream: a refresh reads only bytes
 appended since the last one and keeps existing references valid. A file that
 was rotated, truncated, rewritten in place, removed, or aged out of the window
-triggers a full rebuild under a new generation instead. While a rebuild is in
-flight the last operator document is reused for at most
-`OPERATOR_DOCUMENT_REUSE_SECONDS` (300); after that the request recomposes
-from the current index, so `metadata.generated_at` cannot fall far behind.
+triggers a full rebuild under a new generation instead. An operator request
+waits briefly (`OPERATOR_INDEX_WAIT_SECONDS`) for the refresh it started, so
+its document is composed from current events. Only while a full rebuild is in
+flight is the last operator document reused, for at most
+`OPERATOR_DOCUMENT_REUSE_SECONDS` (300).
+
+`metadata.inspection_state` is `fresh` in steady state: the inspection
+snapshot (about a minute to produce, 300-second TTL) is reloaded in the
+second half of its TTL, before it expires. `stale` means a reload is overdue
+or failed (`inspection_refreshing` / `inspection_refresh_failed` in
+`limitations`) and `unavailable` means none has completed since the server
+started; `metadata.refresh_age_seconds` is the snapshot's age.
 
 A branch or open pull request is not evidence that an installed dashboard is
 running that code. `source_revision`, `source_state`, and `source_digest`
