@@ -44,7 +44,18 @@ GENERIC_SKILLS="$(grep -m1 -oE 'GENERIC_SKILLS="[^"]*"' "$QUARTET_DIR/install.sh
   | sed 's/^GENERIC_SKILLS="//;s/"$//')"
 [ -n "$GENERIC_SKILLS" ] || { echo "reconcile-skills: GENERIC_SKILLS not found" >&2; exit 2; }
 
-# discover_projects — unique --project dirs from installed scheduler jobs.
+# Only jobs that run THIS checkout's runners name projects this checkout owns.
+# A second copy of the repo (a scratch clone, a git worktree) shares the user's
+# scheduler directory; without this guard its post-commit hook repointed every
+# installed project's skill links at the copy (2026-07-27 from a worktree,
+# 2026-12-06 from a clone).
+QUARTET_REAL="$(cd "$QUARTET_DIR" 2>/dev/null && pwd -P)"
+runs_this_checkout() {
+  grep -qF -e "$QUARTET_DIR/agents/" -e "$QUARTET_REAL/agents/" "$1" 2>/dev/null
+}
+
+# discover_projects — unique --project dirs from installed scheduler jobs that
+# run this checkout.
 discover_projects() {
   local scheduler="${SHIPYARD_SCHEDULER:-auto}"
   if [ "$scheduler" = "auto" ]; then
@@ -54,13 +65,19 @@ discover_projects() {
     systemd)
       local unit_dir="$HOME/.config/systemd/user"
       [ -d "$unit_dir" ] || return 0
-      grep -hoE -- '--project[ =][^ ]+' "$unit_dir"/*.service 2>/dev/null \
-        | sed -E 's/^--project[ =]//' | sort -u
+      local unit
+      for unit in "$unit_dir"/*.service; do
+        [ -f "$unit" ] && runs_this_checkout "$unit" || continue
+        grep -hoE -- '--project[ =][^ ]+' "$unit" 2>/dev/null
+      done | sed -E 's/^--project[ =]//' | sort -u
       ;;
     launchd)
       local job_dir="$HOME/Library/LaunchAgents"
       [ -d "$job_dir" ] || return 0
-      awk '
+      local job
+      for job in "$job_dir"/*.plist; do
+        [ -f "$job" ] && runs_this_checkout "$job" || continue
+        awk '
         /<string>--project<\/string>/ {
           if (getline > 0) {
             sub(/^.*<string>/, ""); sub(/<\/string>.*$/, "")
@@ -68,10 +85,32 @@ discover_projects() {
             print
           }
         }
-      ' "$job_dir"/*.plist 2>/dev/null | sort -u
+        ' "$job" 2>/dev/null
+      done | sort -u
       ;;
     *) echo "reconcile-skills: bad SHIPYARD_SCHEDULER '$scheduler'" >&2; return 2 ;;
   esac
+}
+
+# keep_out_of_status <project-dir> <link> — an installer-owned link the project
+# neither tracks nor ignores shows up in `git status` forever and makes the
+# build pre-flight and every deploy guard read the tree as dirty. Record it in
+# the clone-local .git/info/exclude (never the tracked .gitignore: that would
+# itself be an uncommitted change).
+keep_out_of_status() {
+  local dir="$1" link="$2" rel exclude
+  git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  rel="${link#"$dir"/}"
+  git -C "$dir" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && return 0   # tracked
+  git -C "$dir" check-ignore -q -- "$rel" 2>/dev/null && return 0                # ignored
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  would exclude from git status: $rel"; return 0
+  fi
+  exclude="$(git -C "$dir" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
+  case "$exclude" in /*) ;; *) exclude="$dir/$exclude" ;; esac
+  mkdir -p "$(dirname "$exclude")"
+  printf '/%s\n' "$rel" >>"$exclude"
+  echo "  excluded from git status: $rel"
 }
 
 # reconcile_one <project-dir> — mirror install.sh's create/refresh symlink rules
@@ -93,6 +132,7 @@ reconcile_one() {
       if [ -L "$dest" ]; then
         cur="$(readlink -f "$dest" 2>/dev/null || true)"
         if [ "$cur" = "$(readlink -f "$src")" ]; then
+          keep_out_of_status "$dir" "$dest"
           continue                                   # already correct
         elif [ "$DRY_RUN" = "1" ]; then
           echo "  would relink: $dest -> $src"; changed=1
@@ -105,6 +145,7 @@ reconcile_one() {
         echo "  would symlink: $dest -> $src"; changed=1
       else
         ln -s "$src" "$dest"; echo "  symlinked: $dest"; changed=1
+        keep_out_of_status "$dir" "$dest"
       fi
     done
   done

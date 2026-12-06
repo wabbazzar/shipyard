@@ -92,3 +92,75 @@ EOF
   [ -L "$P/.claude/skills/$one" ]
   [ -L "$P/.agents/skills/$one" ]
 }
+
+@test "--all leaves projects alone when their jobs run a different checkout" {
+  # A scratch clone or git worktree of this repo shares the scheduler dir. Its
+  # post-commit hook must not repoint the fleet at the copy.
+  P="$(make_fixture_project rc6)"
+  mkdir -p "$HOME/.config/systemd/user"
+  printf 'ExecStart=/bin/bash /somewhere/else/shipyard/agents/scribe/runner.sh --project %s --mode nightly\n' \
+    "$P" > "$HOME/.config/systemd/user/rc6-chronicler.service"
+  local one; one="$(generic_skills | awk '{print $1}')"
+  mkdir -p "$P/.claude/skills"
+  ln -s /somewhere/else/shipyard/skills/"$one" "$P/.claude/skills/$one"
+
+  run run_reconcile --all
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$P/.claude/skills/$one")" = "/somewhere/else/shipyard/skills/$one" ]
+  [ ! -e "$P/.agents/skills/$one" ]
+}
+
+@test "--all (launchd) leaves projects alone when their jobs run a different checkout" {
+  P="$(make_fixture_project rc7)"
+  export SHIPYARD_SCHEDULER=launchd
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat >"$HOME/Library/LaunchAgents/rc7-release.plist" <<EOF
+<plist><dict><key>ProgramArguments</key><array>
+<string>/bin/bash</string>
+<string>/somewhere/else/shipyard/agents/release/runner.sh</string>
+<string>--project</string>
+<string>$P</string>
+</array></dict></plist>
+EOF
+  local one; one="$(generic_skills | awk '{print $1}')"
+  run run_reconcile --all
+  [ "$status" -eq 0 ]
+  [ ! -e "$P/.claude/skills/$one" ]
+}
+
+@test "a new link the project neither tracks nor ignores never shows in git status" {
+  P="$(make_fixture_project rc8)"
+  [ -z "$(git -C "$P" status --porcelain)" ]
+  run run_reconcile --project "$P"
+  [ "$status" -eq 0 ]
+  [ -z "$(git -C "$P" status --porcelain)" ]
+  # idempotent: a second run adds no duplicate exclude lines
+  local n; n="$(wc -l <"$P/.git/info/exclude")"
+  run_reconcile --project "$P" >/dev/null
+  [ "$(wc -l <"$P/.git/info/exclude")" = "$n" ]
+}
+
+@test "links already on disk but showing as untracked are taken out of git status" {
+  P="$(make_fixture_project rc9)"
+  run_reconcile --project "$P" >/dev/null
+  : >"$P/.git/info/exclude"
+  [ -n "$(git -C "$P" status --porcelain)" ]
+  run_reconcile --project "$P" >/dev/null
+  [ -z "$(git -C "$P" status --porcelain)" ]
+}
+
+@test "guard: a tracked link stays tracked and --dry-run excludes nothing" {
+  P="$(make_fixture_project rc10)"
+  run run_reconcile --project "$P" --dry-run
+  [ "$status" -eq 0 ]
+  ! grep -q "skills" "$P/.git/info/exclude" 2>/dev/null
+  [ ! -e "$P/.claude/skills" ]
+
+  local one; one="$(generic_skills | awk '{print $1}')"
+  mkdir -p "$P/.claude/skills"
+  ln -s "$QUARTET_ROOT/skills/$one" "$P/.claude/skills/$one"
+  git -C "$P" add ".claude/skills/$one" && git -C "$P" commit -qm "track link"
+  run_reconcile --project "$P" >/dev/null
+  ! grep -qx "/.claude/skills/$one" "$P/.git/info/exclude"
+  git -C "$P" ls-files --error-unmatch ".claude/skills/$one" >/dev/null
+}

@@ -120,6 +120,11 @@ harmful:
 - Long-lived branches also mean the working tree on disk — the thing the timers
   execute — is whatever branch you last checked out, not `main`.
 
+`reconcile-skills.sh --all` now relinks only projects whose scheduler jobs run
+the checkout it is called from, so a worktree or scratch clone can no longer
+repoint the fleet (a clone did, 2026-12-06). The live-tree reason below still
+stands.
+
 So: **commit to `main`, in this checkout, in small verified steps.** Every gate
 still applies per commit (`bats tests/`, leak-check, deck-fresh, `bash -n`);
 "no branches" is not "no gates", and a red gate still never gets committed.
