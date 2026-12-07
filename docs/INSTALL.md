@@ -90,8 +90,9 @@ grades against. Asked for at install time; never inferred.
 `<harness>/skills/`), plus the root `AGENTS.md` bridge.
 **What:** `write-ticket`, `bugfix`, `feature`, `polish-ticket`, `execute-ticket`,
 `coverage-audit`, `shipyard`, `ui-design`, `eda` — **the same files agents load
-headless and humans invoke in-session.** The installer creates `AGENTS.md` when absent and never
-changes a project-owned one; a core upgrade therefore reaches both discovery
+headless and humans invoke in-session.** The installer creates the `AGENTS.md`
+bridge when absent and never rewrites an existing one's content, apart from the
+managed worktree hygiene section (see [Repair](#repair-relink)); a core upgrade therefore reaches both discovery
 roots without an agent-only fork. Shipyard guarantees repository-local
 discovery, not registration or labeling in a host-managed/global skill-picker
 UI.
@@ -136,7 +137,8 @@ recon  →  interview  →  write L2–L5  →  bake units  →  verify
    L5 skills, enables the timers, and removes legacy cron launchers. If the
    project has a `.gitignore`, it appends `.worktrees/` and
    `.agents/shoulder.env` (skipping rules already present) so crew runtime
-   state never dirties the build pre-flight.
+   state never dirties the build pre-flight. It also writes the worktree hygiene
+   section into `CLAUDE.md` and `AGENTS.md`.
 5. **Verify.** `medic --mode scan --dry-run` loads clean, the release gates
    are green now, the scheduler reports each job loaded, and the nine skill
    symlinks resolve.

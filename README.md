@@ -66,8 +66,11 @@ reconcile_trunk = false
 can_merge = false
 ```
 
-The installer is idempotent. It writes only the scheduler jobs and symlinks it
-owns; your project configuration, prompts, data, and gates stay project-owned.
+The installer is idempotent. Besides scheduler jobs and skill symlinks, it can
+add theme and ticket-lifecycle keys to your config, create missing scaffolding
+(`gates.md`, ticket folders, `AGENTS.md`), append `.gitignore` rules, and manage
+the worktree hygiene section in `CLAUDE.md` and `AGENTS.md`. Existing prompts,
+data, and gates stay project-owned.
 For the full six-layer model, configuration reference, repair, and uninstall
 behavior, read [the installation guide](docs/INSTALL.md).
 
