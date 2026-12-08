@@ -44,7 +44,10 @@ skills/                   nine shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite (1046 tests, ~80s)
-docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
+dashboard/                private read-only operator dashboard
+docs/                     INSTALL.md, OPERATIONS.md, ARCHITECTURE.md,
+                          ADAPTING.md, CONTRIBUTING.md, shoulder-mode.md,
+                          the deck
 ```
 
 ## Gates — run these before claiming anything works

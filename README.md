@@ -66,8 +66,9 @@ reconcile_trunk = false
 can_merge = false
 ```
 
-The installer is idempotent. It writes only the scheduler jobs and symlinks it
-owns; your project configuration, prompts, data, and gates stay project-owned.
+The installer is idempotent. Your project configuration, prompts, data, and
+gates stay project-owned. In `CLAUDE.md` and `AGENTS.md` it manages one block,
+the `## Worktree hygiene` section.
 For the full six-layer model, configuration reference, repair, and uninstall
 behavior, read [the installation guide](docs/INSTALL.md).
 

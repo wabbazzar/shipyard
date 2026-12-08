@@ -90,8 +90,9 @@ grades against. Asked for at install time; never inferred.
 `<harness>/skills/`), plus the root `AGENTS.md` bridge.
 **What:** `write-ticket`, `bugfix`, `feature`, `polish-ticket`, `execute-ticket`,
 `coverage-audit`, `shipyard`, `ui-design`, `eda` — **the same files agents load
-headless and humans invoke in-session.** The installer creates `AGENTS.md` when absent and never
-changes a project-owned one; a core upgrade therefore reaches both discovery
+headless and humans invoke in-session.** The installer creates `AGENTS.md` when
+absent; in an existing one it writes only the `## Worktree hygiene` section (the
+same block it puts in `CLAUDE.md`). A core upgrade reaches both discovery
 roots without an agent-only fork. Shipyard guarantees repository-local
 discovery, not registration or labeling in a host-managed/global skill-picker
 UI.
@@ -133,7 +134,8 @@ recon  →  interview  →  write L2–L5  →  bake units  →  verify
    one) and fill it in; the theme block; the conventions block.
 4. **Bake jobs.** `install.sh --project <dir> --theme <t>` writes systemd units
    on Linux or LaunchAgent plists on macOS with L1 env baked in, symlinks the
-   L5 skills, enables the timers, and removes legacy cron launchers. If the
+   L5 skills, writes the worktree hygiene section into `CLAUDE.md` and
+   `AGENTS.md`, enables the timers, and removes legacy cron launchers. If the
    project has a `.gitignore`, it appends `.worktrees/` and
    `.agents/shoulder.env` (skipping rules already present) so crew runtime
    state never dirties the build pre-flight.
