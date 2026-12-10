@@ -66,10 +66,11 @@ reconcile_trunk = false
 can_merge = false
 ```
 
-The installer is idempotent. It writes only the scheduler jobs and symlinks it
-owns; your project configuration, prompts, data, and gates stay project-owned.
-For the full six-layer model, configuration reference, repair, and uninstall
-behavior, read [the installation guide](docs/INSTALL.md).
+The installer is idempotent. It manages its scheduler jobs, skill symlinks, and
+the `## Worktree hygiene` section of `CLAUDE.md` and `AGENTS.md`; your project
+configuration, prompts, data, and gates stay project-owned. For the full
+six-layer model, configuration reference, repair, and uninstall behavior, read
+[the installation guide](docs/INSTALL.md).
 
 Projects that deliberately keep local trunk commits can opt into
 `[build].reconcile_trunk = true`. Before a live build, Shipyard fetches the
