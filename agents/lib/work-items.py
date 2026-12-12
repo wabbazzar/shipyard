@@ -513,6 +513,13 @@ def write_atomic(path, payload):
     os.replace(tmp, path)
 
 
+def repo_url(project_dir):
+    """The project's web URL, from its origin remote (None when it has none)."""
+    remote = git(project_dir, "remote", "get-url", "origin")
+    m = re.match(r"(?:git@|https://)([^:/]+)[:/](.+?)(?:\.git)?$", remote)
+    return "https://%s/%s" % (m.group(1), m.group(2)) if m else None
+
+
 def fleet(root, out=None):
     root = os.path.expanduser(root)
     projects = []
@@ -522,7 +529,9 @@ def fleet(root, out=None):
             projects.append(reduce_events(load_events(pdir), name))
     payload = {"generated": now_iso(),
                "projects": [{"name": p["project"], "cutover": p["cutover"],
-                             "count": len(p["items"])} for p in projects],
+                             "count": len(p["items"]),
+                             "url": repo_url(os.path.join(root, p["project"]))}
+                            for p in projects],
                "items": [i for p in projects for i in p["items"]]}
     if out:
         write_atomic(out, payload)
