@@ -101,6 +101,7 @@ notifications, environment compatibility names, and release security. The
 | Understand roles, approval, extensions, and telemetry | [Architecture](docs/ARCHITECTURE.md) |
 | Configure safety, alerts, liveness checks, or security | [Operations](docs/OPERATIONS.md) |
 | Enable the edit-time cold critique | [Shoulder mode](docs/shoulder-mode.md) |
+| Track proposals to shipped fixes and build approved tickets | [Work items](docs/work-items.md) |
 | Adapt the crew or use rules memory | [Adapting the crew](docs/ADAPTING.md) |
 | Integrate the private operator dashboard | [Dashboard guide](dashboard/README.md) |
 | See the fixed five-day fleet-trial result | [Trial findings](docs/tickets/pending/close-five-day-trial-findings.md) |

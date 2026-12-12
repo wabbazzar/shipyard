@@ -29,6 +29,14 @@
 # run) and a verdict older than that pass stops holding, so an issue that was
 # fixed and then truly recurs surfaces at once.
 #
+# One open item per failing unit (work-item ledger). When the project keeps a
+# ledger (<project>/data/work-items.jsonl, beside <decisions_file>) a same-key
+# proposal is also a duplicate while the earlier one is still in flight:
+# approved, ticketed, queued, building, blocked or failed. That covers the
+# whole time a fix is being built, with no clock to tune. Every duplicate of a
+# keyed proposal appends one `seen_again` event to that item, so a repeat
+# failure is counted on the item instead of opening a new row.
+#
 # <proposal_json> is a compact JSON object supplying at least `title`; the
 # recognized fields are type/title/rationale/evidence/suggested_scope/severity.
 # Dedup is by title against proposals already in the result file. On a NEW
@@ -77,15 +85,59 @@ dk = str(incoming.get("dedup_key", "")).strip()
 # A keyed proposal describes a unit's CURRENT failure, so only a still-open
 # row with that title is "the same one": a closed or decided row must not
 # swallow a recurrence that happens to be worded identically.
-existing_titles = {p.get("title") for p in existing
+df = os.environ.get("DECISIONS_FILE", "")
+ledger = os.path.join(os.path.dirname(df), "work-items.jsonl") if df else ""
+
+
+def ledger_states():
+    """item id -> current coarse state, from the work-item ledger (if any)."""
+    states = {}
+    if not ledger or not os.path.exists(ledger):
+        return states
+    moves = {"proposed": "proposed", "approved": "approved", "denied": "denied",
+             "superseded": "superseded", "ticketed": "ticketed", "queued": "queued",
+             "build_started": "building", "shipped": "shipped", "failed": "failed",
+             "blocked": "blocked", "reopened": "approved", "unblocked": "ticketed"}
+    with open(ledger) as f:
+        for line in f:
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("event") == "build_finished":
+                ok = (ev.get("data") or {}).get("outcome") == "ok"
+                states[ev.get("id")] = "ticketed" if ok else "failed"
+            elif ev.get("event") in moves:
+                states[ev.get("id")] = moves[ev["event"]]
+    return states
+
+
+def seen_again(pid):
+    """Count this repeat on the item it duplicates; never fatal."""
+    if not (dk and ledger and os.path.exists(ledger) and pid):
+        return
+    try:
+        import fcntl
+        with open(ledger, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write(json.dumps({"ts": ts, "id": pid, "event": "seen_again", "actor": "medic",
+                                "data": {"title": title[:160]}},
+                               separators=(",", ":"), sort_keys=True) + "\n")
+    except Exception:
+        pass
+
+
+existing_titles = {p.get("title"): p.get("id") for p in existing
                    if not dk or p.get("status") == "open"}
 if title in existing_titles:
+    seen_again(existing_titles[title])
     sys.exit(0)
 
 # Dedup by dedup_key against proposals the owner has not decided yet.
 if dk:
     decided = {}
-    df = os.environ.get("DECISIONS_FILE", "")
+    in_flight = {i for i, st in ledger_states().items()
+                 if st in ("approved", "ticketed", "queued", "building", "blocked", "failed")}
     if df and os.path.exists(df):
         with open(df) as f:
             for line in f:
@@ -104,12 +156,18 @@ if dk:
         if p.get("dedup_key") != dk:
             continue
         if p.get("status") == "open" and p.get("id") not in decided:
+            seen_again(p.get("id"))
+            sys.exit(0)
+        # Still being worked: the item on file already covers this failure.
+        if p.get("id") in in_flight:
+            seen_again(p.get("id"))
             sys.exit(0)
         # Decided recently: the verdict covers this failure for the hold window.
         if hold > 0 and now and p.get("id") in decided:
             when = parse_ts(decided[p.get("id")])
             recurred = bool(when and last_pass and last_pass > when)
             if when and not recurred and now - when < timedelta(hours=hold):
+                seen_again(p.get("id"))
                 sys.exit(0)
 
 pid = "mentat:%s:%s" % (

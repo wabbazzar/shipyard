@@ -1800,11 +1800,12 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
 done
 
 # Crew runtime state that lives inside the project tree but is never policy:
-# build worktrees and the machine-local shoulder delivery env. Left untracked
+# build worktrees, the machine-local shoulder delivery env and the work-item
+# ledger. Left untracked
 # they make the build pre-flight read the tree as dirty and skip every night
 # (bopthere, 2026-10). Append-only; an existing rule is left alone.
 if [ -f "$PROJECT_DIR/.gitignore" ]; then
-  for ignore_rule in ".worktrees/" ".agents/shoulder.env"; do
+  for ignore_rule in ".worktrees/" ".agents/shoulder.env" "data/work-items.jsonl"; do
     if grep -qxF "$ignore_rule" "$PROJECT_DIR/.gitignore" 2>/dev/null; then
       continue
     elif [ "$DRY_RUN" = "1" ]; then

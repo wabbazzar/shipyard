@@ -1,0 +1,212 @@
+#!/usr/bin/env bats
+#
+# work-items.bats -- the work-item ledger: one tracked lifecycle per proposal,
+# reconciled from evidence, plus the build queue and its trigger setting.
+
+setup() {
+  load helpers
+  quartet_setup
+  WI="$QUARTET_ROOT/agents/lib/work-items.py"
+  WQ="$QUARTET_ROOT/agents/build/work-queue.py"
+  ROOT="$BATS_TEST_TMPDIR/projects"
+  ID="mentat:proj:aaaaaaaa"
+}
+
+# A project with one proposal on file. $1 = extra [build] lines.
+project() {
+  PROJ="$(make_fixture_project proj)"
+  fixture_replace_in_place "$PROJ/.agents/config.toml" '^\[build\]$' \
+    "[build]"$'\n'"ticket_mode = true"$'\n'"$1"
+  fixture_replace_in_place "$PROJ/.agents/config.toml" '^project_owner' \
+    'branch = "main"'$'\n''project_owner'
+  mkdir -p "$PROJ/data" "$PROJ/docs/tickets/pending" "$PROJ/docs/tickets/complete"
+  jq -n --arg id "$ID" '{ts:"2026-01-01T00:00:00Z",project:"proj",proposals:[
+    {id:$id,type:"bug",title:"Widget drops the last row",severity:"high",status:"open",
+     created_at:"2026-01-01T00:00:00Z"}]}' >"$PROJ/tmp/proj-mentat-result.json"
+  printf 'data/\ntmp/\n' >>"$PROJ/.gitignore"
+  ( cd "$PROJ" && git add -A && git commit -qm base )
+}
+
+state() { python3 "$WI" reduce --project "$PROJ" | jq -r --arg id "${1:-$ID}" '.items[]|select(.id==$id)|.state'; }
+field() { python3 "$WI" reduce --project "$PROJ" | jq -r --arg id "$ID" ".items[]|select(.id==\$id)|$1"; }
+decide() { jq -cn --arg i "$ID" --arg d "$1" --arg t "${2:-2026-01-02T00:00:00Z}" \
+  '{proposal_id:$i,decision:$d,ts:$t,reason:"because"}' >>"$PROJ/data/decisions.jsonl"; }
+ticket() {  # $1 = dir, $2 = status
+  cat >"$PROJ/docs/tickets/$1/007_bug_widget.md" <<EOF
+# Ticket 007: Widget drops the last row
+
+- **Status**: $2
+- **Item**: \`$ID\`
+EOF
+  ( cd "$PROJ" && git add -A && git commit -qm "ticket $1" )
+}
+
+@test "sync: a proposal on file becomes a proposed item, once" {
+  project ""
+  python3 "$WI" sync --project "$PROJ"
+  python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = "proposed" ]
+  [ "$(grep -c '"proposed"' "$PROJ/data/work-items.jsonl")" = "1" ]
+  [ "$(field .waiting_on)" = "owner" ]
+}
+
+@test "sync: verdicts, a citing ticket and complete/ move the item through its states" {
+  project ""
+  python3 "$WI" sync --project "$PROJ"
+  decide approve
+  python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = "approved" ]
+  ticket pending Ready
+  python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = "ticketed" ]
+  [ "$(field .ticket.number)" = "7" ]
+  ( cd "$PROJ" && git mv docs/tickets/pending/007_bug_widget.md docs/tickets/complete/ && git commit -qm done )
+  python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = "shipped" ]
+  [ "$(field '.spans|map(.state)|join(",")')" = "proposed,approved,ticketed,shipped" ]
+  [ "$(field .waiting_on)" = "nobody" ]
+}
+
+@test "sync: a denial ends the item with its reason" {
+  project ""
+  decide deny
+  python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = "denied" ]
+  [ "$(field .reason)" = "because" ]
+}
+
+@test "init: an old approval with no ticket is legacy and the queue leaves it alone" {
+  project 'ticket_trigger = "approval"'
+  decide approve 2026-01-02T00:00:00Z
+  python3 "$WI" sync --project "$PROJ" --init
+  [ "$(field .legacy)" = "true" ]
+  make_stub claude 97
+  run python3 "$WQ" --root "$ROOT"
+  [ "$status" -eq 0 ]
+  [ "$(stub_calls claude)" = "0" ]
+}
+
+@test "queue: trigger unset (nightly) does not build outside the window" {
+  project "ticket_nightly_hour = $(( ( $(date +%-H) + 12 ) % 24 ))"
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Ready
+  python3 "$WI" sync --project "$PROJ" --init
+  make_stub claude 97
+  run python3 "$WQ" --root "$ROOT"
+  [ "$status" -eq 0 ]
+  [ "$(stub_calls claude)" = "0" ]
+  [ "$(state)" = "ticketed" ]
+}
+
+@test "queue: trigger=approval builds the Ready ticket and records the run" {
+  project 'ticket_trigger = "approval"'
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Ready
+  python3 "$WI" sync --project "$PROJ" --init
+  make_stub claude 0 '{"result":"done","usage":{"input_tokens":3,"output_tokens":2}}'
+  QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" \
+    run python3 "$WQ" --root "$ROOT" --snapshot "$BATS_TEST_TMPDIR/fleet.json"
+  [ "$status" -eq 0 ]
+  [ "$(stub_calls claude)" -ge 1 ]
+  run stub_argv claude
+  [[ "$output" == *"docs/tickets/pending/007_bug_widget.md"* ]]
+  [ "$(field '.builds|length')" = "1" ]
+  [ "$(field '.builds[0].outcome')" = "ok" ]
+  [ "$(jq '.items|length' "$BATS_TEST_TMPDIR/fleet.json")" = "1" ]
+}
+
+@test "queue: build-now builds under the nightly trigger too" {
+  project "ticket_nightly_hour = $(( ( $(date +%-H) + 12 ) % 24 ))"
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Ready
+  python3 "$WI" sync --project "$PROJ" --init
+  python3 "$WI" append --project "$PROJ" --id "$ID" --event build_requested --actor owner
+  make_stub claude 0 '{"result":"done"}'
+  QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" -ge 1 ]
+}
+
+@test "queue: a dirty checkout blocks the build and says why; clean lets it through" {
+  project 'ticket_trigger = "approval"'
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Ready
+  python3 "$WI" sync --project "$PROJ" --init
+  echo scratch >"$PROJ/untracked.txt"
+  make_stub claude 0 '{"result":"done"}'
+  QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" = "0" ]
+  [ "$(state)" = "blocked" ]
+  [[ "$(field .reason)" == *"uncommitted"* ]]
+  rm "$PROJ/untracked.txt"
+  QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" -ge 1 ]
+}
+
+@test "queue: a busy live session defers the build unless the owner asked for it now" {
+  project 'ticket_trigger = "approval"'
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Ready
+  python3 "$WI" sync --project "$PROJ" --init
+  make_stub claude 0 '{"result":"done"}'
+  export QUARTET_SESSIONS_CMD="printf 'dev\tbusy\t$PROJ\n'"
+  QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" = "0" ]
+  [[ "$(field .reason)" == *"live session"* ]]
+  python3 "$WI" append --project "$PROJ" --id "$ID" --event build_requested --actor owner
+  QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" -ge 1 ]
+}
+
+@test "queue: a ticket that is not Ready is never built" {
+  project 'ticket_trigger = "approval"'
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Draft
+  python3 "$WI" sync --project "$PROJ" --init
+  make_stub claude 97
+  run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" = "0" ]
+}
+
+@test "queue: a ticket-mode project is seen by the pass" {
+  project ""
+  python3 "$WI" sync --project "$PROJ" --init
+  run python3 "$WQ" --root "$ROOT" --dry-run
+  [[ "$output" == *'"projects": 1'* ]]
+}
+
+@test "queue: ticket_mode off means the project is not touched" {
+  PROJ="$(make_fixture_project proj)"
+  mkdir -p "$PROJ/data"; : >"$PROJ/data/work-items.jsonl"
+  make_stub claude 97
+  run python3 "$WQ" --root "$ROOT"
+  [ "$status" -eq 0 ]
+  [ "$(stub_calls claude)" = "0" ]
+}
+
+@test "queue: a fresh approval nobody ticketed gets one ticket run, then fails visibly" {
+  project 'ticket_trigger = "approval"
+ticket_write_grace_min = 0'
+  python3 "$WI" sync --project "$PROJ" --init
+  sleep 1
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  make_stub claude 0 '{"result":"wrote nothing"}'
+  QUARTET_DIR="$QUARTET_ROOT" run python3 "$WQ" --root "$ROOT"
+  first="$(stub_calls claude)"
+  [ "$first" -ge 1 ]
+  [ "$(state)" = "failed" ]
+  QUARTET_DIR="$QUARTET_ROOT" run python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" = "$first" ]
+}
+
+@test "door: a repeat failure while the fix is in flight is counted, not reopened" {
+  source "$QUARTET_ROOT/agents/lib/mentat-proposal.sh"
+  PROJ="$BATS_TEST_TMPDIR/p"; mkdir -p "$PROJ/data"
+  RES="$PROJ/result.json"; DEC="$PROJ/data/decisions.jsonl"
+  p() { jq -cn --arg t "$1" '{type:"incident-repair",title:$t,dedup_key:"incident-repair:proj-proctor"}'; }
+  id1="$(mentat_merge_proposal "$RES" proj 2026-01-01T00:00:00Z "$(p 'gate failed A')" "$DEC")"
+  jq -cn --arg i "$id1" '{proposal_id:$i,decision:"approve",ts:"2026-01-02T00:00:00Z"}' >"$DEC"
+  python3 "$WI" append --project "$PROJ" --id "$id1" --event proposed --data '{"title":"gate failed A"}'
+  python3 "$WI" append --project "$PROJ" --id "$id1" --event approved
+  id2="$(mentat_merge_proposal "$RES" proj 2026-02-01T00:00:00Z "$(p 'gate failed B')" "$DEC")"
+  [ -z "$id2" ]
+  [ "$(jq '.proposals|length' "$RES")" = "1" ]
+  [ "$(python3 "$WI" reduce --project "$PROJ" | jq '.items[0].occurrences')" = "2" ]
+  # Once it ships, a new failure of the same unit is a new item.
+  python3 "$WI" append --project "$PROJ" --id "$id1" --event shipped
+  id3="$(mentat_merge_proposal "$RES" proj 2026-03-01T00:00:00Z "$(p 'gate failed C')" "$DEC")"
+  [ -n "$id3" ]
+}
