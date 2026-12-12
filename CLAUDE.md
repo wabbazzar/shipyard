@@ -38,12 +38,13 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           incident-classification.sh rules-memory.py
                           job-fail-streak.sh scribe-publish.sh
                           proposal_dedup.py incident-recovery.sh
-                          hygiene-section.md
+                          hygiene-section.md work-items.py
+agents/build/work-queue.py  approved work items → tickets → builds (docs/work-items.md)
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   nine shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
-tests/                    bats suite (1046 tests, ~80s)
+tests/                    bats suite (1060 tests, ~80s)
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ```
 
