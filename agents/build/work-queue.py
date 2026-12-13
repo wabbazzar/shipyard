@@ -28,6 +28,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,9 @@ _spec.loader.exec_module(wi)
 
 STALE_READY_DAYS = 14
 
+
+# A built item whose change has not merged after this long is flagged.
+BUILT_UNMERGED_H = 72
 
 def log(**row):
     print(json.dumps({"ts": wi.now_iso(), **row}), flush=True)
@@ -63,6 +67,31 @@ def checkout_dirty(project_dir):
     out = subprocess.run(["git", "-C", project_dir, "status", "--porcelain"],
                          capture_output=True, text=True)
     return bool(out.stdout.strip())
+
+
+def park_leftovers(project_dir, item, cfg):
+    """A failed build must not leave the checkout dirty: that stalls the deploy,
+    the nightly crew and every later build. Commit what it left to a wip branch,
+    push it if there is a remote, and return to trunk. Returns the branch name."""
+    def git(*a):
+        return subprocess.run(["git", "-C", project_dir, *a], capture_output=True, text=True)
+    if not checkout_dirty(project_dir):
+        return None
+    trunk = (cfg.get("project") or {}).get("branch") or (cfg.get("build") or {}).get("branch")
+    if not trunk:
+        head = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        trunk = head.split("/", 1)[1] if "/" in head else "main"
+    stem = re.sub(r"[^A-Za-z0-9]+", "-", os.path.basename(item["ticket"]["path"]))[:40].strip("-")
+    branch = "wip/%s-%s" % (stem, datetime.now(timezone.utc).strftime("%Y%m%d-%H%M"))
+    if git("switch", "-c", branch).returncode != 0:
+        return None
+    git("add", "-A")
+    done = git("commit", "--no-verify", "-m",
+               "wip: unfinished work from a failed build of %s" % os.path.basename(item["ticket"]["path"]))
+    if done.returncode == 0:
+        git("push", "-u", "origin", branch)
+    git("switch", trunk)
+    return branch if done.returncode == 0 and not checkout_dirty(project_dir) else None
 
 
 def busy_sessions(project_dir):
@@ -205,8 +234,17 @@ def block(project_dir, item, reason, dry):
 def build(project_dir, item, cfg, dry, snapshot):
     project = os.path.basename(project_dir)
     if item["builds"] and item["builds"][-1].get("outcome") == "ok":
-        append(project_dir, item["id"], "blocked", "queue", {
-            "reason": "the build finished but its ticket is still in pending/"}, dry)
+        # A finished build has opened its PR; the item ships when that merges.
+        # Only call it blocked once the merge is clearly not coming.
+        ended = item["builds"][-1].get("end") or item["builds"][-1].get("start") or ""
+        try:
+            age_h = (datetime.now(timezone.utc) -
+                     datetime.fromisoformat(ended.replace("Z", "+00:00"))).total_seconds() / 3600
+        except ValueError:
+            age_h = 0
+        if age_h >= BUILT_UNMERGED_H and item["state"] != "blocked":
+            append(project_dir, item["id"], "blocked", "queue", {
+                "reason": "built %d days ago but its change has not merged" % (age_h // 24)}, dry)
         return False
     if checkout_dirty(project_dir):
         block(project_dir, item, "checkout has uncommitted changes", dry)
@@ -232,7 +270,11 @@ def build(project_dir, item, cfg, dry, snapshot):
     outcome = "ok" if rc == 0 else "fail"
     data = {"outcome": outcome, "exit_code": rc}
     if rc != 0:
-        data["reason"] = "the build run exited %s" % rc
+        data["reason"] = "the build ran out of time" if rc == 124 else "the build run exited %s" % rc
+        parked = park_leftovers(project_dir, item, cfg)
+        if parked:
+            data["parked"] = parked
+            data["reason"] += "; unfinished work is on branch %s" % parked
     append(project_dir, item["id"], "build_finished", "build", data)
     wi.sync(project_dir)
     log(project=project, item=item["id"], event="build_done", outcome=outcome)

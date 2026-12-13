@@ -210,3 +210,21 @@ ticket_write_grace_min = 0'
   id3="$(mentat_merge_proposal "$RES" proj 2026-03-01T00:00:00Z "$(p 'gate failed C')" "$DEC")"
   [ -n "$id3" ]
 }
+
+@test "queue: a failed build's leftovers are parked on a branch and the checkout is clean again" {
+  repo="$BATS_TEST_TMPDIR/parked"
+  git init -q -b main "$repo"
+  git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  echo half > "$repo/half-done.txt"
+  run env GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t python3 - "$repo" <<PY
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("wq", "$BATS_TEST_DIRNAME/../agents/build/work-queue.py")
+wq = importlib.util.module_from_spec(spec); spec.loader.exec_module(wq)
+print(wq.park_leftovers(sys.argv[1], {"ticket": {"path": "docs/tickets/pending/065_bug_thing.md"}}, {"project": {"branch": "main"}}))
+PY
+  [ "$status" -eq 0 ]
+  [[ "$output" == wip/065-bug-thing-md-* ]]
+  [ -z "$(git -C "$repo" status --porcelain)" ]
+  [ "$(git -C "$repo" branch --show-current)" = "main" ]
+  git -C "$repo" show --stat --format= "$output" | grep -q half-done.txt
+}
