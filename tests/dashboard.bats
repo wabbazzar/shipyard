@@ -71,7 +71,7 @@ start_dashboard() {
     >"$DASH_EVENTS/$today.jsonl"
   "${DASHBOARD_PYTHON:-python3}" "$QUARTET_ROOT/dashboard/server.py" \
     --events-dir "$DASH_EVENTS" --host 127.0.0.1 --port 0 \
-    --port-file "$DASH_PORT_FILE" >"$DASH_SERVER_LOG" 2>&1 &
+    --port-file "$DASH_PORT_FILE" "$@" >"$DASH_SERVER_LOG" 2>&1 &
   SERVER_PID=$!
   export SERVER_PID
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -285,4 +285,35 @@ install_dashboard_fixture() {
     -X POST "http://127.0.0.1:$DASH_PORT/api/events")"
   [ "$code" = "405" ]
   jq -e '.error.code == "method_not_allowed"' "$body" >/dev/null
+}
+
+@test "owner actions are off by default: no token, no Work data, writes still refused" {
+  start_dashboard
+  run curl --fail --silent "http://127.0.0.1:$DASH_PORT/api/session"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.actions,.token,.work]' <<<"$output")" = "[false,null,false]" ]
+  code="$(curl --silent -o /dev/null -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' -H "Origin: http://127.0.0.1:$DASH_PORT" \
+    -d '{"id":"mentat:x:aaaaaaaa","decision":"approve"}' "http://127.0.0.1:$DASH_PORT/api/decision")"
+  [ "$code" = "405" ]
+}
+
+@test "owner actions on: an approval from the dashboard reaches the project's decision file" {
+  fleet="$TEST_ROOT/fleet"; mkdir -p "$fleet/alpha/data"
+  python3 "$QUARTET_ROOT/agents/lib/work-items.py" append --project "$fleet/alpha" \
+    --id "mentat:alpha:aaaaaaaa" --event proposed --actor design --data '{"title":"Trim the cache"}'
+  start_dashboard --work-root "$fleet" --actions
+  base="http://127.0.0.1:$DASH_PORT"
+  token="$(curl --fail --silent "$base/api/session" | jq -r .token)"
+  [ "${#token}" -ge 32 ]
+  code="$(curl --silent -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H "Origin: $base" -d '{"id":"mentat:alpha:aaaaaaaa","decision":"approve"}' "$base/api/decision")"
+  [ "$code" = "403" ]
+  [ ! -e "$fleet/alpha/data/decisions.jsonl" ]
+  code="$(curl --silent -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H "Origin: $base" -H "X-Shipyard-Token: $token" \
+    -d '{"id":"mentat:alpha:aaaaaaaa","decision":"approve"}' "$base/api/decision")"
+  [ "$code" = "200" ]
+  [ "$(jq -r .decision "$fleet/alpha/data/decisions.jsonl")" = "approve" ]
+  [ "$(curl --fail --silent "$base/api/work" | jq -r '.items[0].state')" = "approved" ]
 }

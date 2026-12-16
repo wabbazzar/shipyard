@@ -606,8 +606,9 @@ def act(root, action, ids):
 
 
 def decide(root, item_id, decision, build_now=False, reason=""):
-    """Record the owner's approve / deny on a proposed item, then reconcile so
-    the item shows its new state at once."""
+    """Record the owner's approve / deny on a proposed item: the decision line
+    the crews read, and the ledger event, so the item shows its new state at
+    once whether or not the proposal is still in the design result file."""
     root = os.path.expanduser(root)
     if decision not in ("approve", "deny"):
         raise ActionError("Decision must be approve or deny.", 400)
@@ -628,7 +629,11 @@ def decide(root, item_id, decision, build_now=False, reason=""):
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
         f.flush()
         fcntl.flock(f, fcntl.LOCK_UN)
-    sync(pdir)
+    data = {"reason": row["reason"]}
+    if build_now:
+        data["build"] = "now"
+    append_events(pdir, [make_event(item_id, "approved" if decision == "approve" else "denied",
+                                    "owner", data, row["ts"])])
     return row
 
 

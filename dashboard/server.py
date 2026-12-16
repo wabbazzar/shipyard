@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qsl, urlsplit
 
+from dashboard.management import MAX_BODY_BYTES, Management
 from dashboard.reader import DEFAULT_LIMIT, MAX_LIMIT, EventReader, StaleReferenceError
 from dashboard.operator import (
     DELIVERY_EVENT_FAMILIES,
@@ -83,8 +84,11 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/renderer.js": ("renderer.js", "text/javascript; charset=utf-8"),
 }
+MANAGEMENT_READS = {"/api/session": "session", "/api/work": "work", "/api/sessions": "sessions"}
+MANAGEMENT_WRITES = {"/api/work/action": "act", "/api/decision": "decide"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _SOURCE_DIGEST_PATHS = (
+    "dashboard/management.py",
     "dashboard/operator.py",
     "dashboard/reader.py",
     "dashboard/server.py",
@@ -546,8 +550,12 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         operator_loader: Optional[Callable[[str], dict[str, Any]]] = None,
         operator_topology_path: Optional[Path] = None,
         source_provenance: Optional[dict[str, str]] = None,
+        work_root: Optional[Path] = None,
+        actions: bool = False,
+        sessions_cmd: Optional[str] = None,
     ):
         host, port = address
+        self.management = Management(work_root, actions=actions, sessions_cmd=sessions_cmd)
         validate_bind_host(host)
         if poll_interval <= 0 or heartbeat_interval <= 0 or max_stream_clients < 1:
             raise ValueError("stream timing and client limit must be positive")
@@ -850,6 +858,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 if parsed.query:
                     raise RequestError(400, "invalid_query", "stream does not accept query parameters")
                 self._stream()
+            elif parsed.path in MANAGEMENT_READS:
+                if parsed.query:
+                    raise RequestError(400, "invalid_query", "this endpoint does not accept query parameters")
+                self._json(200, getattr(self.dashboard.management, MANAGEMENT_READS[parsed.path])())
             elif parsed.path in STATIC_FILES:
                 if parsed.query:
                     raise RequestError(400, "invalid_query", "static assets do not accept query parameters")
@@ -1147,7 +1159,49 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
 
-    do_POST = _mutation
+    def do_POST(self) -> None:
+        management = self.dashboard.management
+        path = urlsplit(self.path).path
+        # Unless actions were switched on at start-up, every write is refused
+        # exactly as before.
+        if not management.actions or path not in MANAGEMENT_WRITES or urlsplit(self.path).query:
+            self._mutation()
+            return
+        if not self._validate_request():
+            return
+        self.close_connection = True
+        origins = {f"http://{name}:{self.dashboard.server_port}" for name in ("127.0.0.1", "localhost")}
+        if self.headers.get("Origin") not in origins:
+            self._error(403, "foreign_origin", "writes must come from this dashboard's own page")
+            return
+        if not management.token_matches(self.headers.get("X-Shipyard-Token")):
+            self._error(403, "missing_token", "this page's action token is missing or out of date; reload")
+            return
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            self._error(415, "unsupported_media_type", "send application/json")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            length = -1
+        if not 0 < length <= MAX_BODY_BYTES:
+            self._error(400, "invalid_body", "a JSON body is required")
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            self._error(400, "invalid_body", "the body must be a JSON object")
+            return
+        try:
+            self._json(200, getattr(management, MANAGEMENT_WRITES[path])(body))
+        except management.error_type as exc:
+            code = {404: "not_found", 409: "wrong_state"}.get(exc.status, "invalid_action")
+            self._error(exc.status, code, str(exc))
+        except OSError:
+            self._error(500, "write_failed", "the change could not be recorded; reload to see the current state")
+
     do_PUT = _mutation
     do_PATCH = _mutation
     do_DELETE = _mutation
@@ -1175,6 +1229,11 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", default=os.environ.get("SHIPYARD_DASHBOARD_PORT", str(DEFAULT_PORT)))
     parser.add_argument("--port-file", type=Path)
+    parser.add_argument("--work-root", default=os.environ.get("SHIPYARD_WORK_ROOT") or None,
+                        help="directory holding the fleet's project checkouts; enables the Work view")
+    parser.add_argument("--actions", action="store_true",
+                        default=os.environ.get("SHIPYARD_DASHBOARD_ACTIONS") == "1",
+                        help="allow owner actions (approve, deny, build now, drop, reopen) from this dashboard")
     return parser
 
 
@@ -1187,7 +1246,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         event_dir = resolve_events_dir(args.events_dir)
     except ValueError as exc:
         parser.error(str(exc))
-    server = DashboardHTTPServer((host, port), event_dir)
+    try:
+        server = DashboardHTTPServer((host, port), event_dir, work_root=args.work_root, actions=args.actions,
+                                     sessions_cmd=os.environ.get("QUARTET_SESSIONS_CMD"))
+    except ValueError as exc:
+        parser.error(str(exc))
     print(f"events_dir={event_dir}", flush=True)
     print(f"listen=http://{host}:{server.server_port}", flush=True)
     if args.port_file is not None:

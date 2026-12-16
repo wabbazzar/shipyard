@@ -25,8 +25,8 @@ work-items.py act    --root ~/code --action reopen --id <item> [--id <item> ...]
 ```
 
 - `decide` works only on a `proposed` item. It appends the decision line to the
-  project's `data/decisions.jsonl` and reconciles at once, so the item shows
-  `approved` or `denied` immediately. `--build-now` asks for a build on the
+  project's `data/decisions.jsonl` and records the matching ledger event, so
+  the item shows `approved` or `denied` immediately. `--build-now` asks for a build on the
   next queue pass.
 - `build_now` needs a ticket and a `ticketed`, `queued`, `failed` or `blocked`
   item; a failed or blocked item is reopened first. One item at a time.
