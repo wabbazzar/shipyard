@@ -730,6 +730,11 @@ detect_scan_freshness() {
 #                        evidence verbatim so medic + the Signal note can
 #                        quote the drift message.
 #   timeout_sec  (int, default 30)
+#   inconclusive_exit_code (optional whole number 1..123, e.g. 75) — the
+#                        check could not gather evidence. Log the return code
+#                        and leave the last pass and open incidents alone.
+#                        0 is success. 124+ are reserved for wrapper errors
+#                        and signals. Invalid settings retain normal handling.
 #   restart_unit (str, optional) — user systemd unit medic may bounce if
 #                        it classifies the incident `restart`. Lands in
 #                        evidence as unit.name so the existing restart
@@ -751,7 +756,7 @@ detect_scan_checks() {
   local i=0
   while [ "$i" -lt "$n_checks" ]; do
     local chk; chk="$(echo "$CFG_JSON" | jq -c ".medic.checks[$i]")"
-    local c_name c_cmd c_timeout c_unit
+    local c_name c_cmd c_timeout c_unit c_inconclusive
     c_name="$(jq -r '.name // ""' <<<"$chk")"
     c_cmd="$(jq -r '.cmd // ""' <<<"$chk")"
     c_timeout="$(jq -r '.timeout_sec // 30' <<<"$chk")"
@@ -760,6 +765,16 @@ detect_scan_checks() {
     if [ -z "$c_name" ] || [ -z "$c_cmd" ]; then
       echo "[medic] check $i missing name/cmd; skipping" >> "$LOG_FILE"
       i=$((i+1)); continue
+    fi
+
+    c_inconclusive="$(jq -r '
+      if has("inconclusive_exit_code") then
+        .inconclusive_exit_code |
+        if type == "number" and . >= 1 and . <= 123 and . == floor then floor
+        else "invalid" end
+      else empty end' <<<"$chk")"
+    if [ "$c_inconclusive" = "invalid" ]; then
+      echo "[medic] check $c_name invalid inconclusive_exit_code (want a whole number 1..123); using normal exit handling" >> "$LOG_FILE"
     fi
 
     local err_file out rc
@@ -771,6 +786,11 @@ detect_scan_checks() {
     if [ "$rc" = "0" ]; then
       echo "[medic] check $c_name OK" >> "$LOG_FILE"
       mark_unit_pass "$c_name"
+      i=$((i+1)); continue
+    fi
+
+    if [ "$rc" = "$c_inconclusive" ]; then
+      echo "[medic] check $c_name evidence unavailable (exit=$rc)" >> "$LOG_FILE"
       i=$((i+1)); continue
     fi
 
