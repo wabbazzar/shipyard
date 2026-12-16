@@ -11,6 +11,38 @@ proposed → approved → ticketed → building → shipped
 Exits: `denied`, `superseded` (the problem went away, or another item covers
 it), `failed` (a step ran and did not produce its result) and `blocked`.
 
+## Owner actions
+
+The owner changes an item through two commands. The dashboard's Work tab calls
+the same code, so the rules are identical either way.
+
+```bash
+work-items.py decide --root ~/code --id <item> --decision approve [--build-now] [--reason "..."]
+work-items.py decide --root ~/code --id <item> --decision deny --reason "..."
+work-items.py act    --root ~/code --action build_now --id <item>
+work-items.py act    --root ~/code --action drop   --id <item> [--id <item> ...]
+work-items.py act    --root ~/code --action reopen --id <item> [--id <item> ...]
+```
+
+- `decide` works only on a `proposed` item. It appends the decision line to the
+  project's `data/decisions.jsonl` and records the matching ledger event, so
+  the item shows `approved` or `denied` immediately. `--build-now` asks for a build on the
+  next queue pass.
+- A proposal filed since the last queue pass is reconciled first, so it can be
+  decided at once. `--project <dir name>` is needed only for a project that
+  keeps no ledger: there the decision line is all that is written, and a second
+  decision on the same item is refused. `--lineage '{"decided_by":"human"}'`
+  adds the optional outcome-lineage fields (`decided_by`, `decision_class`,
+  `default_withheld`); any other field is refused.
+- `build_now` needs a ticket and a `ticketed`, `queued`, `failed` or `blocked`
+  item; a failed or blocked item is reopened first. One item at a time.
+- `drop` supersedes any item that is not already closed or building. `reopen`
+  brings back a `shipped`, `superseded`, `failed` or `blocked` item, and is how
+  a drop is undone.
+- A request naming several items changes all of them or none.
+- Exit 2 means the request was refused; the reason is on stderr and nothing was
+  written.
+
 ## Who writes what
 
 | Event | Written by | Proof it rests on |

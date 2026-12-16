@@ -162,6 +162,13 @@ scripts/install-dashboard.sh --install --dry-run
 SHIPYARD_DASHBOARD_PORT=8766 scripts/install-dashboard.sh --install
 scripts/install-dashboard.sh --doctor
 
+# Optional: the Work view, owner actions and the work-queue timer.
+# --work-root is the directory holding your project checkouts.
+scripts/install-dashboard.sh --install --work-root ~/code            # Work view, look only
+scripts/install-dashboard.sh --install --work-root ~/code --actions  # approve, deny, build now, drop, reopen
+scripts/install-dashboard.sh --install --work-root ~/code --work-queue --dry-run
+scripts/install-dashboard.sh --install --no-actions                  # turn actions back off
+
 # Non-interactive by default; --open is the only browser-launching path.
 skills/shipyard/shipyard.sh dashboard
 skills/shipyard/shipyard.sh dashboard --open
@@ -231,7 +238,17 @@ reassigning a stable promise ID requires a new schema version. No adapter
 payload may contain filesystem paths, prompts, messages, diffs, filenames,
 result bodies, or critique prose.
 
-The dashboard is loopback-only, read-only, and emits no CORS allowance. Its
+The dashboard is loopback-only and emits no CORS allowance. It is read-only
+unless installed with `--actions`: without that flag every write is refused
+with 405. With it, the Work tab can approve or deny a proposal and ask for a
+build, drop or reopen of a work item. Each write must come from the dashboard's
+own page (matching `Origin`), carry the token that page was issued by
+`GET /api/session`, and be JSON; it goes through the same checks as
+`work-items.py act` and `decide` (see `docs/work-items.md`). The work root and
+the actions choice are kept on later installer runs. `--work-queue` installs
+the five-minute `shipyard-work-queue.timer` (systemd only), baking in
+`QUARTET_NOTIFY_CMD`, `QUARTET_OPS_JSON` and `QUARTET_SESSIONS_CMD` when set;
+it refuses to overwrite a unit of that name it did not write. Its
 browser uses same-origin requests. Another local product must fetch the
 loopback endpoint from its server side and project the returned contract; it
 must not embed the dashboard, expose the endpoint remotely, or parse raw

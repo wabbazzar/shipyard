@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-15
 - **Owner:** wabbazzar
-- **Status:** Ready — polished 2026-12-15; authorized for build by the owner the same day
+- **Status:** Complete — built and verified 2026-12-16
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 16 (five phases: 3 · 3 · 5 · 3 · 2)
@@ -244,6 +244,45 @@ blocker with the actual evidence — never fake green or weaken a check.
 
 ## Ledger
 
-(builder appends: phase, commit, `builder:` line, evidence, anything deferred)
+- **Phase 1** — `89f095c`. builder: inline (small, rule-heavy). Six new bats
+  cases failed first (five of six; the sixth asserts a refusal, which an
+  unknown subcommand also satisfies), then passed. `bats tests/` 1079 ok.
+- **Phases 2 and 3** — `bee8df8`, committed together: the write routes share
+  the read routes' module and tests. builder: inline (security-sensitive).
+  `dashboard/management.py` holds the logic. Nine endpoint tests cover every
+  refusal (no flag 405, missing or wrong token 403, missing or foreign Origin
+  403, non-JSON 415, bad body 400, unknown item 404, wrong state 409) and each
+  asserts the ledger bytes are unchanged; 130 dashboard tests OK. Deviation
+  from D3: `decide` writes the ledger event itself rather than relying on a
+  reconcile, so an item no longer in the design result file still moves.
+- **Phase 4** — `9069c17`. builder: subagent (1 agent), re-verified by the
+  orchestrator. `node dashboard/tests/browser-work.mjs` at 390x844 and
+  1440x900: 83 assertions each, exit 0; `browser.mjs` standalone 116 and
+  embedded 118 at both sizes; `renderer-parity.mjs` exit 0 at both. Screenshots
+  read at both sizes. The renderer never names an endpoint path: it passes an
+  action name and the adapter maps it. The tab exists in the DOM only when a
+  work root is configured, which keeps hosts without the adapter unchanged.
+- **Phase 5** — `fc532cb`. builder: inline (live units). Four installer bats
+  cases (three failed first). `decide` gained `--project` (a project with no
+  ledger still gets its decision line), `--lineage`, `--decided-at`, and
+  reconciles a proposal filed since the last pass, so the owner's hub needs no
+  writer of its own. `bats tests/` 1087 ok, 0 failed; leak check clean; deck in
+  sync.
+- **Live, 2026-12-16.** Installed with `--work-root --actions --work-queue
+  --work-snapshot`; the hand-made queue units were moved aside first.
+  `--doctor` clean. `/api/session` → actions on; `/api/work` → 201 items in 5
+  projects; `/api/sessions` → 18 sessions. The new timer's first pass at 00:05
+  logged `"event": "pass", "projects": 5`. One real action on the disposable
+  dogfood project: drop without the token → 403; with it → 200 and
+  `superseded` in its ledger; reopen → back to `approved`, as before. The hub's
+  board performed the same drop and undo through `act` and returned 409 with
+  the writer's reason for a build with no ticket.
 
-Build with `execute-ticket`.
+**Not verified / deferred.**
+
+- No real approve or deny was taken on the live fleet: every live proposal is
+  the owner's to decide. Those paths are covered by the endpoint, browser and
+  hub tests only.
+- `--work-queue` is systemd only; on launchd the installer refuses it.
+- `browser-work.mjs` is a manual gate, like `browser.mjs`: neither runs in CI.
+- Phase 4 had no separate failing-first run of the browser test.
