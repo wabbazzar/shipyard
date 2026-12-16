@@ -363,3 +363,70 @@ EOF
   [ -f "$CREW_SERVICE" ]
   [[ "$output" == *"leave in place"* ]]
 }
+
+# ---- owner actions and the work queue ----
+
+@test "work flags are off by default: the unit carries no work root, actions or queue" {
+  run dashboard --install
+  [ "$status" -eq 0 ]
+  unit="$SYSTEMD_DIR/shipyard-dashboard.service"
+  ! grep -Fq -- '--work-root' "$unit"
+  ! grep -Fq -- '--actions' "$unit"
+  ! grep -Fq 'SHIPYARD_DASHBOARD_ACTIONS' "$unit"
+  [ ! -e "$SYSTEMD_DIR/shipyard-work-queue.service" ]
+  [ ! -e "$SYSTEMD_DIR/shipyard-work-queue.timer" ]
+}
+
+@test "--actions needs a work root, and bakes both into the unit" {
+  run dashboard --install --actions
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--actions requires --work-root"* ]]
+  fleet="$TEST_ROOT/fleet"; mkdir -p "$fleet"
+  run dashboard --install --work-root "$fleet" --actions
+  [ "$status" -eq 0 ]
+  unit="$SYSTEMD_DIR/shipyard-dashboard.service"
+  grep -Fq -- "--work-root \"$fleet\" --actions" "$unit"
+  grep -Fq "Environment=\"SHIPYARD_WORK_ROOT=$fleet\"" "$unit"
+  grep -Fq 'Environment="SHIPYARD_DASHBOARD_ACTIONS=1"' "$unit"
+  # A later run without the flags keeps what was installed, so doctor stays clean.
+  run dashboard --doctor
+  [ "$status" -eq 0 ]
+  run dashboard --install --no-actions
+  [ "$status" -eq 0 ]
+  grep -Fq -- "--work-root \"$fleet\"" "$unit"
+  ! grep -Fq 'SHIPYARD_DASHBOARD_ACTIONS' "$unit"
+}
+
+@test "--work-queue installs a five-minute timer with the knobs it was given" {
+  fleet="$TEST_ROOT/fleet"; mkdir -p "$fleet"
+  run dashboard --install --work-root "$fleet" --work-queue --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"shipyard-work-queue.timer"* ]]
+  [ ! -e "$SYSTEMD_DIR/shipyard-work-queue.service" ]
+  QUARTET_NOTIFY_CMD="$TEST_ROOT/notify.sh" QUARTET_SESSIONS_CMD="$TEST_ROOT/sessions.sh" \
+    run dashboard --install --work-root "$fleet" --work-queue --work-snapshot "$TEST_ROOT/fleet.json"
+  [ "$status" -eq 0 ]
+  svc="$SYSTEMD_DIR/shipyard-work-queue.service"
+  grep -Fq "agents/build/work-queue.py\" --root \"$fleet\" --snapshot \"$TEST_ROOT/fleet.json\"" "$svc"
+  grep -Fq "Environment=\"QUARTET_NOTIFY_CMD=$TEST_ROOT/notify.sh\"" "$svc"
+  grep -Fq "Environment=\"QUARTET_SESSIONS_CMD=$TEST_ROOT/sessions.sh\"" "$svc"
+  grep -Fq "Environment=\"QUARTET_EVENTS_DIR=$EVENTS_DIR\"" "$svc"
+  grep -Fxq 'OnCalendar=*:0/5' "$SYSTEMD_DIR/shipyard-work-queue.timer"
+  grep -Fq -- '--user enable --now shipyard-work-queue.timer' "$SHIM_LOG/systemctl.argv"
+  grep -Fq "Environment=\"QUARTET_SESSIONS_CMD=$TEST_ROOT/sessions.sh\"" "$SYSTEMD_DIR/shipyard-dashboard.service"
+  run dashboard --uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "$svc" ]
+  [ ! -e "$SYSTEMD_DIR/shipyard-work-queue.timer" ]
+}
+
+@test "--work-queue leaves a unit it did not write alone, and is refused on launchd" {
+  fleet="$TEST_ROOT/fleet"; mkdir -p "$fleet"
+  printf '[Service]\nExecStart=/bin/true\n' >"$SYSTEMD_DIR/shipyard-work-queue.service"
+  run dashboard --install --work-root "$fleet" --work-queue
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"not managed by Shipyard"* ]]
+  run launch_dashboard --install --work-root "$fleet" --work-queue
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"systemd only"* ]]
+}

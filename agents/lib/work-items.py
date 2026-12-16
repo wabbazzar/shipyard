@@ -605,23 +605,11 @@ def act(root, action, ids):
     return len(items)
 
 
-def decide(root, item_id, decision, build_now=False, reason=""):
-    """Record the owner's approve / deny on a proposed item: the decision line
-    the crews read, and the ledger event, so the item shows its new state at
-    once whether or not the proposal is still in the design result file."""
-    root = os.path.expanduser(root)
-    if decision not in ("approve", "deny"):
-        raise ActionError("Decision must be approve or deny.", 400)
-    if build_now and decision != "approve":
-        raise ActionError("Only an approval can ask for a build.", 400)
-    item = _targets(root, [item_id])[0]
-    if item.get("state") != "proposed":
-        raise ActionError("This item is already %s; only a proposed item can be decided." % item.get("state"), 409)
-    pdir = os.path.join(root, item["project"])
-    row = {"proposal_id": item_id, "decision": decision, "ts": now_iso(),
-           "reason": " ".join(str(reason or "").split())[:300], "decided_by": "human"}
-    if build_now:
-        row["build"] = "now"
+LINEAGE = {"decision_class": ("consequential",), "decided_by": ("human",),
+           "default_withheld": (True, False)}
+
+
+def _write_decision(pdir, row):
     path = os.path.join(pdir, "data", "decisions.jsonl")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a") as f:
@@ -629,6 +617,57 @@ def decide(root, item_id, decision, build_now=False, reason=""):
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
         f.flush()
         fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def decide(root, item_id, decision, build_now=False, reason="", project=None, lineage=None, ts=None):
+    """Record the owner's approve / deny on a proposed item: the decision line
+    the crews read, and the ledger event, so the item shows its new state at
+    once whether or not the proposal is still in the design result file.
+
+    `project` names the checkout directory. It is needed only for a project
+    that keeps no work-item ledger: there the decision line is all there is to
+    write. `lineage` carries the optional outcome-lineage fields."""
+    root = os.path.expanduser(root)
+    if decision not in ("approve", "deny"):
+        raise ActionError("Decision must be approve or deny.", 400)
+    if build_now and decision != "approve":
+        raise ActionError("Only an approval can ask for a build.", 400)
+    lineage = dict(lineage or {})
+    if any(k not in LINEAGE or v not in LINEAGE[k] or isinstance(v, bool) != (k == "default_withheld")
+           for k, v in lineage.items()):
+        raise ActionError("Unknown lineage field.", 400)
+    if project is not None and not PROJECT_RE.fullmatch(str(project)):
+        raise ActionError("Unknown project.", 400)
+    if ts is not None and parse_ts(ts) is None:
+        raise ActionError("Unreadable time.", 400)
+    row = {"proposal_id": item_id, "decision": decision, "ts": ts or now_iso(),
+           "reason": " ".join(str(reason or "").split())[:300], **lineage}
+    if build_now:
+        row["build"] = "now"
+    try:
+        item = _targets(root, [item_id])[0]
+    except ActionError as err:
+        if err.status != 404:
+            raise
+        # A proposal filed since the last queue pass is not in the ledger yet.
+        named = os.path.join(root, project) if project else None
+        if named and not os.path.isdir(named):
+            raise ActionError("Unknown project.", 400)
+        if named and not os.path.isfile(ledger_path(named)):
+            if item_id in read_decisions(named):
+                raise ActionError("This item is already decided.", 409)
+            _write_decision(named, row)
+            return row
+        for name in ([project] if project else sorted(os.listdir(root))):
+            if os.path.isfile(ledger_path(os.path.join(root, name))):
+                sync(os.path.join(root, name))
+        item = _targets(root, [item_id])[0]
+    if project is not None and item["project"] != project:
+        raise ActionError("That item belongs to another project.", 400)
+    if item.get("state") != "proposed":
+        raise ActionError("This item is already %s; only a proposed item can be decided." % item.get("state"), 409)
+    pdir = os.path.join(root, item["project"])
+    _write_decision(pdir, row)
     data = {"reason": row["reason"]}
     if build_now:
         data["build"] = "now"
@@ -668,6 +707,9 @@ def main(argv=None):
     p.add_argument("--decision", required=True)
     p.add_argument("--build-now", action="store_true")
     p.add_argument("--reason", default="")
+    p.add_argument("--project", help="checkout directory name; needed only for a project with no ledger")
+    p.add_argument("--lineage", default="{}", help="JSON object of outcome-lineage fields")
+    p.add_argument("--decided-at", help="ISO time of the decision; default now")
     args = parser.parse_args(argv)
 
     if args.cmd in ("act", "decide"):
@@ -675,8 +717,14 @@ def main(argv=None):
             if args.cmd == "act":
                 print(json.dumps({"ok": True, "done": act(args.root, args.action, args.id)}))
             else:
-                print(json.dumps({"ok": True, "decision": decide(args.root, args.id, args.decision,
-                                                                 args.build_now, args.reason)}))
+                try:
+                    lineage = json.loads(args.lineage)
+                    assert isinstance(lineage, dict)
+                except Exception:
+                    raise ActionError("--lineage must be a JSON object", 400)
+                print(json.dumps({"ok": True, "decision": decide(
+                    args.root, args.id, args.decision, args.build_now, args.reason,
+                    args.project, lineage, args.decided_at)}))
         except ActionError as err:
             print(str(err), file=sys.stderr)
             return 2

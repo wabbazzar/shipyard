@@ -9,6 +9,10 @@ DRY_RUN=0
 EVENTS_ARG=""
 PORT_ARG=""
 SCHEDULER_ARG=""
+WORK_ROOT_ARG=""
+ACTIONS_ARG=""
+WORK_QUEUE=0
+SNAPSHOT_ARG=""
 
 usage() {
   cat <<'EOF'
@@ -19,6 +23,15 @@ Options:
   --port PORT        Loopback port (default: SHIPYARD_DASHBOARD_PORT or 8765).
   --scheduler NAME   auto, launchd, or systemd.
   --dry-run          Print the exact plan without writing or calling a scheduler.
+  --work-root PATH   Directory holding the fleet's project checkouts; shows the
+                     Work view. Kept on later runs once installed.
+  --actions          Allow owner actions (approve, deny, build now, drop,
+                     reopen) from the dashboard. Needs --work-root. Off by default.
+  --no-actions       Turn owner actions back off.
+  --work-queue       Also install the five-minute work-queue timer (systemd only).
+                     QUARTET_NOTIFY_CMD, QUARTET_OPS_JSON and QUARTET_SESSIONS_CMD
+                     are baked into it when set.
+  --work-snapshot PATH  With --work-queue: also write the fleet board to PATH.
 EOF
   exit "${1:-2}"
 }
@@ -39,6 +52,15 @@ while [ "$#" -gt 0 ]; do
     --scheduler)
       [ "$#" -ge 2 ] || { echo "--scheduler requires a value" >&2; usage; }
       SCHEDULER_ARG="$2"; shift 2 ;;
+    --work-root)
+      [ "$#" -ge 2 ] || { echo "--work-root requires a value" >&2; usage; }
+      WORK_ROOT_ARG="$2"; shift 2 ;;
+    --work-snapshot)
+      [ "$#" -ge 2 ] || { echo "--work-snapshot requires a value" >&2; usage; }
+      SNAPSHOT_ARG="$2"; shift 2 ;;
+    --actions) ACTIONS_ARG=1; shift ;;
+    --no-actions) ACTIONS_ARG=0; shift ;;
+    --work-queue) WORK_QUEUE=1; shift ;;
     -h|--help) usage 0 ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
@@ -93,6 +115,8 @@ import sys
 root = pathlib.Path(sys.argv[1])
 paths = [
     root / "dashboard" / "reader.py",
+    root / "dashboard" / "management.py",
+    root / "agents" / "lib" / "work-items.py",
     root / "dashboard" / "operator.py",
     root / "dashboard" / "server.py",
     root / "dashboard" / "static" / "index.html",
@@ -282,6 +306,41 @@ if [ "$MODE" = "install" ] && [ ! -d "$EVENTS_DIR" ] && [ "$EVENTS_ORIGIN" != "c
   echo "selected event directory does not exist: $EVENTS_DIR" >&2; exit 2
 fi
 
+# ---- Work view, owner actions and the work queue (all off unless asked for) ----
+# Flags not given on this run are read back from the installed manifest, so a
+# plain re-install or --doctor keeps what the owner chose.
+WORK_ROOT="$WORK_ROOT_ARG"
+[ -n "$WORK_ROOT" ] || WORK_ROOT="$(manifest_value "$MANIFEST" SHIPYARD_WORK_ROOT 2>/dev/null || true)"
+ACTIONS="$ACTIONS_ARG"
+if [ -z "$ACTIONS" ]; then
+  [ "$(manifest_value "$MANIFEST" SHIPYARD_DASHBOARD_ACTIONS 2>/dev/null || true)" = "1" ] && ACTIONS=1 || ACTIONS=0
+fi
+SESSIONS_CMD="${QUARTET_SESSIONS_CMD:-}"
+[ -n "$SESSIONS_CMD" ] || SESSIONS_CMD="$(manifest_value "$MANIFEST" QUARTET_SESSIONS_CMD 2>/dev/null || true)"
+if [ "$MODE" = "install" ]; then
+  [ "$ACTIONS" -eq 0 ] || [ -n "$WORK_ROOT" ] || { echo "--actions requires --work-root" >&2; exit 2; }
+  [ "$WORK_QUEUE" -eq 0 ] || [ -n "$WORK_ROOT" ] || { echo "--work-queue requires --work-root" >&2; exit 2; }
+  [ -z "$SNAPSHOT_ARG" ] || [ "$WORK_QUEUE" -eq 1 ] || { echo "--work-snapshot requires --work-queue" >&2; exit 2; }
+  if [ -n "$WORK_ROOT" ]; then
+    safe_target "work root" "$WORK_ROOT" || exit $?
+    [ -d "$WORK_ROOT" ] || { echo "work root is not a directory: $WORK_ROOT" >&2; exit 2; }
+  fi
+  [ -z "$SNAPSHOT_ARG" ] || safe_target "work snapshot" "$SNAPSHOT_ARG" || exit $?
+  if [ -n "$SESSIONS_CMD" ] && unsafe_text "$SESSIONS_CMD"; then echo "unsafe QUARTET_SESSIONS_CMD" >&2; exit 2; fi
+fi
+QUEUE_SERVICE="$MANIFEST_DIR/shipyard-work-queue.service"
+QUEUE_TIMER="$MANIFEST_DIR/shipyard-work-queue.timer"
+QUEUE_MARK="# Managed by Shipyard. Re-run scripts/install-dashboard.sh --work-queue to change."
+if [ "$MODE" = "install" ] && [ "$WORK_QUEUE" -eq 1 ]; then
+  [ "$SCHEDULER" = "systemd" ] || { echo "--work-queue is systemd only for now" >&2; exit 2; }
+  for unit in "$QUEUE_SERVICE" "$QUEUE_TIMER"; do
+    [ ! -L "$unit" ] || { echo "unsafe work-queue unit symlink: $unit" >&2; exit 2; }
+    if [ -e "$unit" ] && ! grep -Fxq "$QUEUE_MARK" "$unit"; then
+      echo "$unit exists and is not managed by Shipyard; move it aside first" >&2; exit 2
+    fi
+  done
+fi
+
 systemd_quote() {
   "$PYTHON_BIN" - "$1" <<'PY'
 import sys
@@ -323,7 +382,7 @@ PY
 }
 
 render_manifest() {
-  local q_python q_source q_events q_root q_log_out q_log_err
+  local q_python q_source q_events q_root q_log_out q_log_err work_args work_env
   if [ "$SCHEDULER" = "systemd" ]; then
     q_python="$(systemd_quote "$PYTHON_BIN")"
     q_source="$(systemd_quote "$SOURCE")"
@@ -331,6 +390,17 @@ render_manifest() {
     q_root="$(systemd_path "$ROOT")"
     q_log_out="append:$(systemd_path "$LOG_OUT")"
     q_log_err="append:$(systemd_path "$LOG_ERR")"
+    work_args=""; work_env=""
+    if [ -n "$WORK_ROOT" ]; then
+      work_args=" --work-root $(systemd_quote "$WORK_ROOT")"
+      work_env="Environment=\"SHIPYARD_WORK_ROOT=$(systemd_escape "$WORK_ROOT")\""$'\n'
+    fi
+    if [ "$ACTIONS" -eq 1 ]; then
+      work_args="$work_args --actions"
+      work_env="${work_env}Environment=\"SHIPYARD_DASHBOARD_ACTIONS=1\""$'\n'
+    fi
+    [ -z "$SESSIONS_CMD" ] ||
+      work_env="${work_env}Environment=\"QUARTET_SESSIONS_CMD=$(systemd_escape "$SESSIONS_CMD")\""$'\n'
     cat <<EOF
 # Managed by Shipyard. Re-run scripts/install-dashboard.sh to change.
 [Unit]
@@ -340,7 +410,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=$q_root
-ExecStart=$q_python $q_source --events-dir $q_events --host $HOST --port $PORT
+ExecStart=$q_python $q_source --events-dir $q_events --host $HOST --port $PORT$work_args
 Restart=on-failure
 RestartSec=2
 Environment="HOME=$(systemd_escape "$DASH_HOME")"
@@ -352,13 +422,24 @@ Environment="SHIPYARD_DASHBOARD_SOURCE=$(systemd_escape "$SOURCE")"
 Environment="SHIPYARD_DASHBOARD_ASSETS=$(systemd_escape "$ASSETS")"
 Environment="SHIPYARD_DASHBOARD_BUILD_VERSION=$BUILD_VERSION"
 Environment="SHIPYARD_DASHBOARD_ASSET_DIGEST=$ASSET_DIGEST"
-StandardOutput=$q_log_out
+${work_env}StandardOutput=$q_log_out
 StandardError=$q_log_err
 
 [Install]
 WantedBy=default.target
 EOF
   else
+    local plist_args="" plist_env=""
+    if [ -n "$WORK_ROOT" ]; then
+      plist_args=$'\n'"    <string>--work-root</string><string>$(xml_escape "$WORK_ROOT")</string>"
+      plist_env=$'\n'"    <key>SHIPYARD_WORK_ROOT</key><string>$(xml_escape "$WORK_ROOT")</string>"
+    fi
+    if [ "$ACTIONS" -eq 1 ]; then
+      plist_args="$plist_args"$'\n'"    <string>--actions</string>"
+      plist_env="$plist_env"$'\n'"    <key>SHIPYARD_DASHBOARD_ACTIONS</key><string>1</string>"
+    fi
+    [ -z "$SESSIONS_CMD" ] ||
+      plist_env="$plist_env"$'\n'"    <key>QUARTET_SESSIONS_CMD</key><string>$(xml_escape "$SESSIONS_CMD")</string>"
     cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -371,7 +452,7 @@ EOF
     <string>$(xml_escape "$SOURCE")</string>
     <string>--events-dir</string><string>$(xml_escape "$EVENTS_DIR")</string>
     <string>--host</string><string>$HOST</string>
-    <string>--port</string><string>$PORT</string>
+    <string>--port</string><string>$PORT</string>$plist_args
   </array>
   <key>WorkingDirectory</key><string>$(xml_escape "$ROOT")</string>
   <key>EnvironmentVariables</key>
@@ -384,7 +465,7 @@ EOF
     <key>SHIPYARD_DASHBOARD_SOURCE</key><string>$(xml_escape "$SOURCE")</string>
     <key>SHIPYARD_DASHBOARD_ASSETS</key><string>$(xml_escape "$ASSETS")</string>
     <key>SHIPYARD_DASHBOARD_BUILD_VERSION</key><string>$(xml_escape "$BUILD_VERSION")</string>
-    <key>SHIPYARD_DASHBOARD_ASSET_DIGEST</key><string>$ASSET_DIGEST</string>
+    <key>SHIPYARD_DASHBOARD_ASSET_DIGEST</key><string>$ASSET_DIGEST</string>$plist_env
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -398,6 +479,66 @@ EOF
 }
 
 EXPECTED="$(render_manifest)" || { echo "could not render manifest" >&2; exit 2; }
+
+render_queue_service() {
+  local key value snapshot=""
+  [ -z "$SNAPSHOT_ARG" ] || snapshot=" --snapshot $(systemd_quote "$SNAPSHOT_ARG")"
+  cat <<EOF
+$QUEUE_MARK
+[Unit]
+Description=Shipyard work queue: reconcile work items, write missing tickets, build Ready tickets
+
+[Service]
+Type=oneshot
+WorkingDirectory=$(systemd_path "$ROOT")
+ExecStart=$(systemd_quote "$PYTHON_BIN") $(systemd_quote "$ROOT/agents/build/work-queue.py") --root $(systemd_quote "$WORK_ROOT")$snapshot
+Environment="HOME=$(systemd_escape "$DASH_HOME")"
+Environment="PATH=$(systemd_escape "$DASH_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")"
+Environment="QUARTET_EVENTS_DIR=$(systemd_escape "$EVENTS_DIR")"
+EOF
+  for key in QUARTET_NOTIFY_CMD QUARTET_OPS_JSON QUARTET_SESSIONS_CMD; do
+    value="${!key:-}"
+    [ -n "$value" ] || continue
+    unsafe_text "$value" && { echo "unsafe $key" >&2; return 2; }
+    printf 'Environment="%s=%s"\n' "$key" "$(systemd_escape "$value")"
+  done
+  cat <<'EOF'
+# A pass can hold one ticket run and one build; the timer does not re-fire while it runs.
+TimeoutStartSec=3h
+KillMode=control-group
+EOF
+}
+
+render_queue_timer() {
+  cat <<EOF
+$QUEUE_MARK
+[Unit]
+Description=Run the Shipyard work queue every five minutes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=false
+Unit=shipyard-work-queue.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+install_queue() {
+  local body tmp unit
+  for unit in service timer; do
+    body="$(render_queue_$unit)" || return 2
+    tmp="$(mktemp "$MANIFEST_DIR/.shipyard-work-queue.XXXXXX")" || return 2
+    if ! printf '%s\n' "$body" >"$tmp" || ! chmod 0644 "$tmp" ||
+       ! mv -f "$tmp" "$MANIFEST_DIR/shipyard-work-queue.$unit"; then
+      unlink "$tmp" 2>/dev/null || true
+      return 2
+    fi
+  done
+  "$SYSTEMCTL" --user daemon-reload || return 2
+  "$SYSTEMCTL" --user enable --now shipyard-work-queue.timer || return 2
+}
 
 write_manifest() {
   local tmp
@@ -432,13 +573,23 @@ run_install() {
   echo "url=http://$HOST:$PORT"
   echo "manifest=$MANIFEST"
   echo "asset_digest=$ASSET_DIGEST"
+  [ -z "$WORK_ROOT" ] || echo "work_root=$WORK_ROOT actions=$([ "$ACTIONS" -eq 1 ] && echo on || echo off)"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "DRY RUN: would write manifest mode 0644 and activate only $SERVICE_ID"
+    if [ "$WORK_QUEUE" -eq 1 ]; then
+      echo "DRY RUN: would also write and enable shipyard-work-queue.timer:"
+      render_queue_service || return 2
+      render_queue_timer
+    fi
     return 0
   fi
   write_manifest || { echo "could not install dashboard manifest" >&2; return 2; }
   activate_service || { echo "could not activate dashboard service" >&2; return 2; }
   echo "installed: $SERVICE_ID"
+  if [ "$WORK_QUEUE" -eq 1 ]; then
+    install_queue || { echo "could not install the work-queue timer" >&2; return 2; }
+    echo "installed: shipyard-work-queue.timer"
+  fi
 }
 
 doctor_finding() {
@@ -512,6 +663,13 @@ run_uninstall() {
     return 2
   fi
   [ ! -e "$MANIFEST" ] || unlink "$MANIFEST" || return 2
+  # The work-queue units go too, but only the ones this installer wrote.
+  if [ "$SCHEDULER" = "systemd" ] && [ -f "$QUEUE_TIMER" ] && grep -Fxq "$QUEUE_MARK" "$QUEUE_TIMER"; then
+    "$SYSTEMCTL" --user disable --now shipyard-work-queue.timer >/dev/null 2>&1 || true
+    unlink "$QUEUE_TIMER" || return 2
+    [ ! -f "$QUEUE_SERVICE" ] || ! grep -Fxq "$QUEUE_MARK" "$QUEUE_SERVICE" || unlink "$QUEUE_SERVICE" || return 2
+    echo "removed: shipyard-work-queue.timer"
+  fi
   [ "$SCHEDULER" != "systemd" ] || "$SYSTEMCTL" --user daemon-reload || return 2
   echo "removed: $SERVICE_ID"
 }

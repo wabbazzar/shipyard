@@ -304,3 +304,32 @@ PY
   run python3 "$WI" act --root "$ROOT" --action launch --id "$ID"
   [ "$status" -eq 2 ]
 }
+
+@test "decide: a proposal filed since the last pass is found, and lineage fields are checked" {
+  project
+  [ ! -s "$PROJ/data/work-items.jsonl" ] || false
+  python3 "$WI" sync --project "$PROJ" --init
+  jq --arg id "mentat:proj:bbbbbbbb" '.proposals += [{id:$id,type:"bug",title:"Second thing",severity:"low",status:"open",created_at:"2026-01-03T00:00:00Z"}]' \
+    "$PROJ/tmp/proj-mentat-result.json" >"$PROJ/tmp/r.json" && mv "$PROJ/tmp/r.json" "$PROJ/tmp/proj-mentat-result.json"
+  run python3 "$WI" decide --root "$ROOT" --id "mentat:proj:bbbbbbbb" --decision approve --lineage '{"decided_by":"robot"}'
+  [ "$status" -eq 2 ]
+  run python3 "$WI" decide --root "$ROOT" --id "mentat:proj:bbbbbbbb" --decision approve --project proj \
+    --lineage '{"decided_by":"human","default_withheld":false}'
+  [ "$status" -eq 0 ]
+  [ "$(state mentat:proj:bbbbbbbb)" = "approved" ]
+  [ "$(tail -1 "$PROJ/data/decisions.jsonl" | jq -c '[.decided_by,.default_withheld]')" = '["human",false]' ]
+}
+
+@test "decide: a project with no ledger still gets its decision line, once" {
+  project
+  [ ! -e "$PROJ/data/work-items.jsonl" ]
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision deny --reason "no"
+  [ "$status" -eq 2 ]
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision deny --reason "no" --project proj
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .decision "$PROJ/data/decisions.jsonl")" = "deny" ]
+  [ ! -e "$PROJ/data/work-items.jsonl" ]
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision approve --project proj
+  [ "$status" -eq 2 ]
+  [ "$(wc -l <"$PROJ/data/decisions.jsonl")" = "1" ]
+}

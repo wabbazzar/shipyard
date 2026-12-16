@@ -28,6 +28,12 @@ work-items.py act    --root ~/code --action reopen --id <item> [--id <item> ...]
   project's `data/decisions.jsonl` and records the matching ledger event, so
   the item shows `approved` or `denied` immediately. `--build-now` asks for a build on the
   next queue pass.
+- A proposal filed since the last queue pass is reconciled first, so it can be
+  decided at once. `--project <dir name>` is needed only for a project that
+  keeps no ledger: there the decision line is all that is written, and a second
+  decision on the same item is refused. `--lineage '{"decided_by":"human"}'`
+  adds the optional outcome-lineage fields (`decided_by`, `decision_class`,
+  `default_withheld`); any other field is refused.
 - `build_now` needs a ticket and a `ticketed`, `queued`, `failed` or `blocked`
   item; a failed or blocked item is reopened first. One item at a time.
 - `drop` supersedes any item that is not already closed or building. `reopen`

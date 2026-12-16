@@ -177,6 +177,9 @@ separate compatibility migration is implemented.
 | `QUARTET_EVENTS_DIR` | JSONL event directory |
 | `QUARTET_OPS_JSON` | optional operations-state snapshot |
 | `SHIPYARD_DASHBOARD_PORT` | loopback dashboard port; default `8765` |
+| `SHIPYARD_WORK_ROOT` | directory of project checkouts for the dashboard's Work view; unset hides it |
+| `SHIPYARD_DASHBOARD_ACTIONS` | `1` lets the dashboard record owner actions; unset refuses every write |
+| `QUARTET_SESSIONS_CMD` | optional command printing `NAME<TAB>STATE<TAB>DIR` per live agent session |
 | `QUARTET_SCRIBE_PRE_HOOK` | optional executable before a Scribe pass |
 | `CODE_ROOT` | root scanned by the fleet overseer; default `~/code` |
 | `OVERSEER_HARNESS`, `OVERSEER_MODEL`, `OVERSEER_WALL_CLOCK` | fleet-overseer judge selection and cap |
@@ -204,7 +207,8 @@ Signal’s styled mode, escape a bare `~` in generated prose.
 
 Events append to daily JSONL files. They record starts and finishes, Design
 proposals, Medic incident lifecycle, and Release critiques. The optional
-dashboard is a separate private, read-only loopback service over that history;
+dashboard is a separate private loopback service over that history, read-only
+unless installed with `--actions`;
 it has no cloud transport or database.
 
 ```bash

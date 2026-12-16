@@ -115,7 +115,7 @@ notifications, environment compatibility names, and release security. The
 ```text
 agents/     role prompts, runners, and shared shell library
 skills/     project-installable workflow skills
-dashboard/  private read-only operator dashboard
+dashboard/  private operator dashboard (read-only unless actions are enabled)
 docs/       operator, architecture, and contributor documentation
 scripts/    installation, validation, and maintenance tools
 tests/      automated coverage
