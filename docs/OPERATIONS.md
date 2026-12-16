@@ -130,6 +130,16 @@ dropped and recorded as `design.proposal.deduped` with the id it repeats.
 `[design] proposal_similarity` (default `0.5`) is the share of title wording
 two proposals must have in common; `0` matches exact titles only.
 
+An owner request in `data/fyi-requests.jsonl` stops being shown to the design
+crew once a proposal cites it. A request handled another way (fixed directly,
+or by a hand-written ticket) cites nothing, so it would be proposed again.
+Set `[design] fyi_closures_log` to a project-relative JSONL file and append
+one row per request closed that way:
+`{"id":"<request id>","ts":"<UTC time>","reason":"<why>","ref":"<commit or ticket>"}`.
+Only the `id` is matched, and it must equal the request's id exactly. With the
+key unset the file is ignored; a missing file or a malformed line closes
+nothing and never fails the run.
+
 Release can opt into its daily dependency, header, and recent-secret sweep via
 `[release.security]`. A blocking gate and `verify_gate` can require the real
 test/typecheck commands after the model verdict. The exact role behavior and

@@ -15,7 +15,8 @@
 #      medic incidents, and release.critique block/warn/note totals over
 #      the last N days (default 7). Read with `jq -R 'fromjson?'` so a
 #      corrupt line can never abort the scan.
-#   3. <project>/data/fyi-requests.jsonl — user feedback lines.
+#   3. <project>/data/fyi-requests.jsonl — user feedback lines. With
+#      [design] fyi_closures_log set, requests closed in that log are dropped.
 #   4. <project>/<design.usage_path>/*.jsonl — pilot usage beacons, counted by
 #      action and by path. The optional path defaults to data/usage.
 #   5. <project>/tmp/*incident*.json — open medic incident files modified
@@ -73,6 +74,32 @@ _domain_from_config() {
       then ($u[0] | sub("^https?://"; "") | sub("/.*$"; ""))
       else empty end
   ' <<<"$1" 2>/dev/null
+}
+
+# _fyi_closed_ids <project-dir> <cfg-json> — JSON array of the request ids
+# closed in the [design] fyi_closures_log file (JSONL rows {id, ts, reason,
+# ref}). Key unset -> []: a closures file on disk does nothing until the key
+# names it. The path is project-relative; an absolute path, a `..` segment, a
+# non-string value, a missing or unreadable file, and malformed lines all mean
+# "no closures" — never an error.
+_fyi_closed_ids() {
+  local project_dir="$1" cfg_json="$2" rel ids
+  rel="$(jq -r '
+    if ((.design | type) == "object")
+       and ((.design.fyi_closures_log | type) == "string")
+    then .design.fyi_closures_log else "" end
+  ' <<<"$cfg_json" 2>/dev/null || true)"
+  case "$rel" in
+    ""|/*|..|../*|*/..|*/../*) printf '[]\n'; return 0 ;;
+  esac
+  if [ ! -f "$project_dir/$rel" ] || [ ! -r "$project_dir/$rel" ]; then
+    printf '[]\n'; return 0
+  fi
+  ids="$(jq -R 'fromjson?' <"$project_dir/$rel" 2>/dev/null | jq -sc '
+    [ .[] | select(type == "object") | .id
+          | select(type == "string" and . != "") ] | unique' 2>/dev/null)"
+  [ -n "$ids" ] || ids='[]'
+  printf '%s\n' "$ids"
 }
 
 # _usage_summary <project-dir> <cfg-json> — validate the optional
@@ -292,17 +319,24 @@ collect_signals() {
   # work every run (overseer 2026-07-25: caladan re-proposed already-merged
   # fyi_2/fyi_3). Drop any request whose id or ts is already cited by an
   # existing proposal's `signal_ids` or `evidence`.
+  # A request handled outside the proposal path (a direct fix, a hand-written
+  # ticket) cites nothing there, so [design] fyi_closures_log names a JSONL
+  # file whose rows close requests by exact id. Unset -> no closures.
   local fyi_file="$project_dir/data/fyi-requests.jsonl" fyi_summary cited="" rf
+  local fyi_closed='[]'
   if [ -f "$fyi_file" ]; then
+    fyi_closed="$(_fyi_closed_ids "$project_dir" "$cfg_json")"
+    [ -n "$fyi_closed" ] || fyi_closed='[]'
     for rf in "$project_dir"/tmp/*-mentat-result.json; do
       [ -e "$rf" ] || continue
       cited="$cited $(jq -r '(.proposals // [])[]
         | ((.signal_ids // []) | join(" ")) + " " + (.evidence // "")' "$rf" 2>/dev/null || true)"
     done
-    fyi_summary="$(jq -R 'fromjson?' <"$fyi_file" 2>/dev/null | jq -s --arg cited "$cited" '
+    fyi_summary="$(jq -R 'fromjson?' <"$fyi_file" 2>/dev/null | jq -s --arg cited "$cited" --argjson closed "$fyi_closed" '
       [ .[] | . as $f | select(
           ((($f.id // "") != "" and ($cited | contains($f.id)))
-           or (($f.ts // "") != "" and ($cited | contains($f.ts)))) | not) ] as $open
+           or (($f.ts // "") != "" and ($cited | contains($f.ts)))
+           or (($f.id | type) == "string" and ($closed | index($f.id)) != null)) | not) ] as $open
       | { count: ($open | length),
           examples: ([$open[] | {id:(.id // null), ts:(.ts // null), text:(.text // "")}] | reverse | .[0:5]) }' \
       2>/dev/null || echo '{"count":0,"examples":[]}')"
