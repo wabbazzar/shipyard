@@ -86,7 +86,9 @@ preserves the existing preflight.
 
 - Run `shipyard status` from an installed project to inspect jobs and drift.
 - Run `shipyard dashboard` for the private, loopback-only operations view.
-- Use `install.sh --doctor --project <dir>` for a read-only install audit.
+- Use `install.sh --doctor --project <dir>` for a read-only install audit. On
+  Linux it checks that the running shoulder watcher can find its configured
+  reviewer, even before the next edit triggers a review.
 - Keep the shoulder critic opt-in: `install.sh --wire-shoulder`.
 
 The [operations guide](docs/OPERATIONS.md) covers safety controls, probes,

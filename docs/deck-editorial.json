@@ -246,7 +246,7 @@
           "disposition": "kept",
           "source": "agents/medic/runner.sh + check-examples/ — now emits an incident-repair proposal on a code fix",
           "summary": "Every-10-minute scan; opens incidents, assigns repair.",
-          "detail": "Detects failures on live services every ten minutes. Mitigation is immediate and ungated: restart, revert, contain. Repair is not: opening an incident emits an incident-repair proposal to the top of the loop and pages the operator — it no longer hands fix work straight to build (D-15)."
+          "detail": "Detects failures on live services every ten minutes. Install doctor checks local prerequisites in the configured service context, including executable lookup for a running Linux shoulder watcher. Medic tracks job outcomes and repeated failures over time. Mitigation is immediate and ungated: restart, revert, contain. Repair is not: opening an incident emits an incident-repair proposal to the top of the loop and pages the operator — it no longer hands fix work straight to build (D-15)."
         },
         {
           "name": "--check-config + --self-test",

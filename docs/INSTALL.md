@@ -321,7 +321,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `hook` | a `.claude/settings.json` hook command naming a script that does not exist (dead wiring) |
 | `launcher` / `cron` | legacy per-project launcher scripts / crontab lines |
 | `ledger` | (hub only) a dispatch decision in `data/news/decisions.jsonl` not mirrored into the target project's `data/decisions.jsonl` |
-| `shoulder` | (opt-in only — flagged only once a project has enabled shoulder mode) the capture hook not wired into the authoring harness's native config, the delivery env or watcher unit/plist missing or stale; fix with `install.sh --wire-shoulder` |
+| `shoulder` | (opt-in only — flagged only once a project has enabled shoulder mode) the capture hook not wired into the authoring harness's native config, the delivery env or watcher unit/plist missing or stale, or a Linux watcher whose configured reviewer cannot be found on its process PATH; refresh generated wiring with `install.sh --wire-shoulder` |
 | `memory` | (opt-in only) invalid ledger/config, unavailable embedding backend, absent/stale/corrupt derived index for active rules, or a degraded/stale/invalid latest exact-diff receipt; fix with the emitted validate/query/review action |
 | `lifecycle` | a ticket sitting in a folder its own `Status:` line contradicts — delegated to `scripts/ticket-lifecycle.sh --check` (a flat project with no lifecycle layout is not a finding) |
 | `hygiene` | `CLAUDE.md` or `AGENTS.md` lacks the current worktree hygiene section (`agents/lib/hygiene-section.md`); a git worktree whose directory is gone, or whose branch is already in trunk and which has sat clean and untouched for a day; any leftover stash. Work in progress in the main tree is not a finding |
@@ -331,6 +331,26 @@ network calls, or scheduler mutation) and finishes in
 well under a second, so it runs as a `[[medic.checks]]` entry every scan —
 the next self-written drop-in or dead hook pages within one tick instead of
 surfacing weeks later.
+
+### Choosing checks for doctor
+
+Start with a concrete incident and identify the promise the installer made.
+Add a doctor check when the configured component needs that property to do
+its job, a cheap read-only observation can verify it in the component's own
+context, and the finding points the operator to a specific repair. Exercise
+both the broken installation and the repaired one in a regression test.
+When a property can only be observed during use, require a bounded record
+that identifies the installed component and says when the observation was
+made. Treat missing or stale evidence as unverified.
+
+For example, an active shoulder watcher can repeatedly fail before its first
+model call. On Linux, doctor reads its systemd MainPID and checks executable
+lookup using the running process's launch environment. It reports when procfs
+evidence is unavailable. This verifies executable discovery. Authentication,
+provider availability and critique delivery require a completed review.
+Use medic and the event stream for those outcomes and for historical failure
+streaks. Old events remain valuable after repair without keeping a repaired
+installation in an alarm state.
 
 A second read-only helper, `agents/lib/job-fail-streak.sh --svc <svc>
 [--threshold N=2] [--events-dir D]`, is meant for the same `[[medic.checks]]`

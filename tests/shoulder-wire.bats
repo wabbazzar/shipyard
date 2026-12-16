@@ -15,6 +15,7 @@ case "$*" in
   *is-enabled*) [ -n "$u" ] && [ -f "$HOME/.config/systemd/user/$u" ] && exit 0 || exit 1 ;;
   *is-active*) [ -n "$u" ] && [ -f "$HOME/.config/systemd/user/$u" ] && exit 0 || exit 1 ;;
   *show*)
+    printf "MainPID=4294967295\n"
     if [ "${SYSTEMCTL_STALE_LOADED:-0}" = "1" ]; then
       printf "FragmentPath=%s\n" "$HOME/.config/systemd/user/$u"
       printf "ExecStart={ path=/legacy/watch ; argv[]=/legacy/watch ; }\n"
@@ -399,8 +400,68 @@ EOF
   [[ "$output" != *"DOCTOR shoulder:"* ]]
 }
 
+# Only the watcher PID returned by our systemctl shim supplies a process
+# environment. Keep the lookup deterministic on non-Linux test hosts, too.
+fixture_watcher_environment() {
+  export WATCHER_ENV_FIXTURE="$BATS_TEST_TMPDIR/watcher.env"
+  make_stub_script cat '
+if [ "$1" = "/proc/4294967295/environ" ]; then
+  exec /bin/cat "$WATCHER_ENV_FIXTURE"
+fi
+exec /bin/cat "$@"'
+  printf 'CRITIC_HARNESS=%s\0PATH=%s\0PRIVATE_CANARY=secret-fixture-value\0' \
+    "$1" "$2" >"$WATCHER_ENV_FIXTURE"
+}
+
+@test "watcher harness resolves in its own PATH and doctor never runs the CLI" {
+  P="$(make_fixture_project shppath clean-install.toml)"
+  _shoulder_config "$P" claude hermes
+  make_stub hermes 99
+  run _install_project "$P"
+  [ "$status" -eq 0 ]
+  watcher="$HOME/.config/systemd/user/shppath-release-watch.service"
+  bin="$P/runtime bin"
+  mkdir "$bin"
+  fixture_watcher_environment hermes "$bin"
+
+  run bash "$QUARTET_ROOT/install.sh" --doctor --project "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"hermes is not executable on the running watcher PATH"* ]]
+  [[ "$output" != *"secret-fixture-value"* ]]
+  grep -Eq '^Environment=PATH=%h/\.local/bin:' "$watcher"
+  grep -Fxq "$(grep '^Environment=PATH=' "$HOME/.config/systemd/user/shppath-release.service")" "$watcher"
+
+  touch "$bin/hermes"
+  run bash "$QUARTET_ROOT/install.sh" --doctor --project "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"hermes is not executable"* ]]
+  ln -sf "$SHIM_BIN/hermes" "$bin/hermes"
+  run bash "$QUARTET_ROOT/install.sh" --doctor --project "$P"
+  [ "$status" -eq 0 ]
+  [ "$(stub_calls hermes)" -eq 0 ]
+
+  grep -v '^Environment=PATH=' "$watcher" >"$watcher.legacy"
+  mv "$watcher" "$watcher.full"
+  mv "$watcher.legacy" "$watcher"
+  run bash "$QUARTET_ROOT/install.sh" --doctor --project "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"watcher lacks the installed crew PATH"* ]]
+  mv "$watcher.full" "$watcher"
+
+  fixture_watcher_environment claude "$bin"
+  run bash "$QUARTET_ROOT/install.sh" --doctor --project "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"running watcher critic differs"* ]]
+  rm "$WATCHER_ENV_FIXTURE"
+  run bash "$QUARTET_ROOT/install.sh" --doctor --project "$P"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not verify the running watcher environment"* ]]
+}
+
 @test "doctor distinguishes missing definition, runtime-unverified, and executed" {
   P="$(make_fixture_project shpdoctor clean-install.toml)"
+  make_stub codex 99
+  fixture_watcher_environment codex "$SHIM_BIN"
   _shoulder_config "$P" codex codex
   mkdir -p "$CODEX_HOME"
 
