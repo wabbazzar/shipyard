@@ -342,3 +342,73 @@ TOML
   # The unit name a scan would report for this role, not the bare role id.
   [ "$(jq -r '.proposals[0].dedup_key' "$p/tmp/samekey-design-result.json")" = "incident-repair:samekey-release" ]
 }
+
+# The model stub for the cases below: classify every detected incident as a
+# regression, wording the title differently on each call (as the model does),
+# so only the dedup key can tie two runs to the same failing unit.
+stub_reworded_classifier() { # <project-dir>
+  make_stub_script claude "n=\$(cat '$BATS_TEST_TMPDIR/calls' 2>/dev/null || echo 0); n=\$((n+1))
+echo \$n >'$BATS_TEST_TMPDIR/calls'
+jq --arg n \"\$n\" '{pass:true, errors:[], incidents_classified:[.[] |
+  {incident_id, class:\"regression\", action:\"propose_repair\", surface:\"runners\",
+   source:(.source // \"runners\"), incident_summary:(\"release gate failed, wording \" + \$n),
+   hypothesis:\"a commit broke the gate\"}]}' '$1/tmp/medic-incidents-current.json' >'$1/tmp/medic-result.json'
+exit 0"
+}
+
+run_medic_post_run() { # <project-dir> <incident-source>
+  echo '{"cron":[],"systemd":[]}' >"$BATS_TEST_TMPDIR/ops.json"
+  run env QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" \
+    QUARTET_NOTIFY_CMD="$NOTIFY_CMD" QUARTET_OPS_JSON="$BATS_TEST_TMPDIR/ops.json" QUARTET_SOURCE=test \
+    bash "$QUARTET_ROOT/agents/medic/runner.sh" --project "$1" --mode post-run \
+      --incident-source "$2" --origin-episode "ep-$2"
+}
+
+open_repair_keys() { # <result-file> -> the open incident-repair keys, space-joined
+  jq -r '[.proposals[]? | select(.type=="incident-repair" and .status=="open") | .dedup_key] | join(" ")' "$1"
+}
+
+@test "post-run given a unit name keys the repair on that unit, not a doubled project prefix" {
+  # What the release runner really sends: its own unit name (<project>-<display>).
+  p="$(make_fixture_project demo branch-present.toml)"
+  printf '\n[names]\nrelease = "proctor"\n' >>"$p/.agents/config.toml"
+  stub_reworded_classifier "$p"
+
+  run_medic_post_run "$p" demo-proctor
+  [ "$status" -eq 0 ]
+  [ "$(open_repair_keys "$p/tmp/demo-design-result.json")" = "incident-repair:demo-proctor" ]
+
+  # The next 10-minute scan sees the same unit still red.
+  echo '{"cron":[],"systemd":[{"name":"demo-proctor","state":"failed","description":"release battery","timerSchedule":"daily"}]}' \
+    >"$BATS_TEST_TMPDIR/ops.json"
+  run env QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" \
+    QUARTET_NOTIFY_CMD="$NOTIFY_CMD" QUARTET_OPS_JSON="$BATS_TEST_TMPDIR/ops.json" QUARTET_SOURCE=test \
+    bash "$QUARTET_ROOT/agents/medic/runner.sh" --project "$p" --mode scan
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/calls")" = "2" ]          # the scan did classify the red unit
+  [ "$(open_repair_keys "$p/tmp/demo-design-result.json")" = "incident-repair:demo-proctor" ]
+}
+
+@test "post-run given a unit name with no [names] block keys on that unit" {
+  p="$(make_fixture_project plain branch-present.toml)"
+  stub_reworded_classifier "$p"
+  run_medic_post_run "$p" plain-release
+  [ "$status" -eq 0 ]
+  [ "$(open_repair_keys "$p/tmp/plain-design-result.json")" = "incident-repair:plain-release" ]
+}
+
+@test "guard: post-run given a bare role or a display name still keys on <project>-<display>" {
+  p="$(make_fixture_project guardrole branch-present.toml)"
+  printf '\n[names]\nrelease = "proctor"\n' >>"$p/.agents/config.toml"
+  stub_reworded_classifier "$p"
+  run_medic_post_run "$p" release
+  [ "$status" -eq 0 ]
+  [ "$(open_repair_keys "$p/tmp/guardrole-design-result.json")" = "incident-repair:guardrole-proctor" ]
+
+  q="$(make_fixture_project guarddisp branch-present.toml)"
+  printf '\n[names]\nrelease = "proctor"\n' >>"$q/.agents/config.toml"
+  stub_reworded_classifier "$q"
+  run_medic_post_run "$q" proctor
+  [ "$status" -eq 0 ]
+  [ "$(open_repair_keys "$q/tmp/guarddisp-design-result.json")" = "incident-repair:guarddisp-proctor" ]
+}

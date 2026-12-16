@@ -351,6 +351,24 @@ push_incident() {
   CANDIDATES="$updated"
 }
 
+# incident_source_unit -> the unit name a post-run incident belongs to.
+# The crew runners hand the post-run hook their own unit name
+# (<project>-<display>); a hand-run or older caller may pass the bare role id
+# or its display name. Resolve to the unit exactly once: prefixing a value
+# that already names one of this project's crew units doubled the project
+# ("<project>-<project>-<display>"), a key no scan, recorded pass or decision
+# hold could ever match - so the next scan proposed the same failure again.
+incident_source_unit() {
+  local r
+  for r in $QUARTET_ROLES; do
+    if [ "$INCIDENT_SOURCE" = "$PROJECT_NAME-$(role_display "$r" "$CFG_JSON")" ]; then
+      printf '%s\n' "$INCIDENT_SOURCE"
+      return 0
+    fi
+  done
+  printf '%s\n' "$PROJECT_NAME-$(role_display "$INCIDENT_SOURCE" "$CFG_JSON")"
+}
+
 stable_id() {
   # stable_id <fields...>  →  sha256 of joined fields, hex
   printf '%s' "$*" | sha256sum | awk '{print $1}'
@@ -918,7 +936,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
   done < <(incident_recovered "$STATE_FILE" "$RESULT_DIR")
   REC_FALLBACK=""
   [ "$MODE" = "post-run" ] && \
-    REC_FALLBACK="$PROJECT_NAME-$(role_display "$INCIDENT_SOURCE" "$CFG_JSON")"
+    REC_FALLBACK="$(incident_source_unit)"
   incident_track "$STATE_FILE" "$INCIDENTS_FILE" "$(now_iso)" "$REC_FALLBACK"
 fi
 
@@ -1346,7 +1364,7 @@ while [ "$i" -lt "$N_CLASS" ]; do
       # so every failure opened two proposals. Resolve the role to its unit.
       DEDUP_FALLBACK="$source"
       [ "$MODE" = "post-run" ] && \
-        DEDUP_FALLBACK="$PROJECT_NAME-$(role_display "$INCIDENT_SOURCE" "$CFG_JSON")"
+        DEDUP_FALLBACK="$(incident_source_unit)"
       DEDUP_KEY="incident-repair:$(jq -r --arg iid "$iid" --arg src "$DEDUP_FALLBACK" '
         [.[] | select(.incident_id==$iid)] | (first // {}) |
         (.evidence.unit.name // .evidence.check.name // .evidence.probe.name
