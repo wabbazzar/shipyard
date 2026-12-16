@@ -197,6 +197,12 @@ MAX_OPEN="$(jq_from_json "$CFG_JSON" -r '.design.max_open_proposals // 1')"
 # exact title only.
 PROPOSAL_SIMILARITY="$(jq_from_json "$CFG_JSON" -r '.design.proposal_similarity // 0.5')"
 [[ "$PROPOSAL_SIMILARITY" =~ ^(0|1|0?\.[0-9]+)$ ]] || PROPOSAL_SIMILARITY=0.5
+# [design] fyi_closures_log: project-relative JSONL of owner requests closed
+# outside the proposal path. collectors.sh reads it; this is the value shown
+# by --check-config. Unset (or not a string) = no closures.
+FYI_CLOSURES_LOG="$(jq_from_json "$CFG_JSON" -r '
+  if ((.design | type) == "object") and ((.design.fyi_closures_log | type) == "string")
+  then .design.fyi_closures_log else "" end')"
 [[ "$BUDGET_TOKENS" =~ ^[0-9]+$ ]] || BUDGET_TOKENS=1000000
 [[ "$MAX_OPEN" =~ ^[0-9]+$ ]] || MAX_OPEN=1
 
@@ -215,10 +221,12 @@ if [ "$CHECK_CONFIG" -eq 1 ]; then
     --arg trunk "$TRUNK_BRANCH" \
     --argjson budget "$BUDGET_TOKENS" \
     --argjson maxopen "$MAX_OPEN" \
+    --arg fyiclosures "$FYI_CLOSURES_LOG" \
     --argjson cfg "$CFG_JSON" \
     '{agent:$agent, role:$role, display:$display,
       project:$cfg.project_name, project_dir:$dir, trunk:$trunk,
-      budget_tokens_daily:$budget, max_open_proposals:$maxopen}'
+      budget_tokens_daily:$budget, max_open_proposals:$maxopen,
+      fyi_closures_log:(if $fyiclosures == "" then null else $fyiclosures end)}'
   exit 0
 fi
 

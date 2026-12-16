@@ -278,6 +278,70 @@ JSON
   [ "$(echo "$output" | jq -r '[.sources.fyi.examples[].id] | index("fyi_2")')" != "null" ]
 }
 
+# plant_fyi_closures <project> <closure-id> — two open requests plus a closures
+# log naming <closure-id>. The config key is NOT set here; each case decides.
+plant_fyi_closures() {
+  local p="$1" closed="$2"
+  mkdir -p "$p/data"
+  printf '%s\n' \
+    '{"ts":"2026-01-01T00:00:00Z","id":"fyi_closed_1","text":"add CSV export"}' \
+    '{"ts":"2026-01-02T00:00:00Z","id":"fyi_open_2","text":"support multi-city"}' \
+    > "$p/data/fyi-requests.jsonl"
+  printf '%s\n' \
+    'not json at all' \
+    "{\"id\":\"$closed\",\"ts\":\"2026-01-03T00:00:00Z\",\"reason\":\"done directly\",\"ref\":\"abc1234\"}" \
+    > "$p/data/fyi-closures.jsonl"
+}
+
+collect_fyi() {
+  run bash -c "QUARTET_DIR='$QUARTET_ROOT' QUARTET_EVENTS_DIR='$EVENTS_DIR' \
+    bash '$QUARTET_ROOT/$COLLECTORS' --project '$1' --json"
+}
+
+@test "collectors drop an fyi-request closed in the closures log" {
+  # A request handled outside the proposal path cites nothing in a result
+  # file; a closure row naming its id is the only thing that closes it.
+  P="$(make_fixture_project mentclose names-spacetime.toml)"
+  plant_fyi_closures "$P" fyi_closed_1
+  printf '\n[design]\nfyi_closures_log = "data/fyi-closures.jsonl"\n' >>"$P/.agents/config.toml"
+  collect_fyi "$P"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r '.sources.fyi.count')" = "1" ]
+  [ "$(echo "$output" | jq -r '[.sources.fyi.examples[].id] | index("fyi_closed_1")')" = "null" ]
+  [ "$(echo "$output" | jq -r '[.sources.fyi.examples[].id] | index("fyi_open_2")')" != "null" ]
+}
+
+@test "fyi_closures_log unset keeps today's fyi summary" {
+  # Guard: a closures file on disk does nothing until the key names it.
+  P="$(make_fixture_project mentcloseoff names-spacetime.toml)"
+  plant_fyi_closures "$P" fyi_closed_1
+  collect_fyi "$P"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r '.sources.fyi.count')" = "2" ]
+  [ "$(echo "$output" | jq -c '[.sources.fyi.examples[].id]')" = '["fyi_open_2","fyi_closed_1"]' ]
+  [ "$(echo "$output" | jq -c '.sources.fyi | keys')" = '["count","examples"]' ]
+}
+
+@test "a closures id that is only a substring of a request id closes nothing" {
+  P="$(make_fixture_project mentclosesub names-spacetime.toml)"
+  plant_fyi_closures "$P" fyi_closed
+  printf '\n[design]\nfyi_closures_log = "data/fyi-closures.jsonl"\n' >>"$P/.agents/config.toml"
+  collect_fyi "$P"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r '.sources.fyi.count')" = "2" ]
+  [ "$(echo "$output" | jq -r '[.sources.fyi.examples[].id] | index("fyi_closed_1")')" != "null" ]
+}
+
+@test "key set but file missing closes nothing and exits 0" {
+  P="$(make_fixture_project mentclosegone names-spacetime.toml)"
+  plant_fyi_closures "$P" fyi_closed_1
+  rm -f "$P/data/fyi-closures.jsonl"
+  printf '\n[design]\nfyi_closures_log = "data/fyi-closures.jsonl"\n' >>"$P/.agents/config.toml"
+  collect_fyi "$P"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r '.sources.fyi.count')" = "2" ]
+}
+
 @test "collectors write nothing to the project" {
   P="$(make_fixture_project mentcolro names-spacetime.toml)"
   plant_telemetry "$P"
