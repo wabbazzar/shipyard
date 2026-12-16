@@ -828,6 +828,10 @@ function setMode(mode, {focus = false} = {}) {
     refreshRawEvents();
   }
   if (mode === "crew") renderGraphEdges();
+  if (work.enabled) {
+    if (mode === "work") refreshWork();
+    scheduleWorkPoll();
+  }
   if (focus) document.getElementById(`mode-${mode}`).focus();
 }
 
@@ -841,6 +845,7 @@ function connectStream() {
     onUpdate: () => {
       if (destroyed) return;
       refreshOperator({preserve: true});
+      if (state.mode === "work") refreshWork({quiet: true});
       if (state.mode === "evidence") {
         refreshRawEvents({preserve: true});
         window.clearTimeout(state.streamRetryTimer);
@@ -869,6 +874,8 @@ function onClick(event) {
   if (!target) return;
   const tab = target.closest("[role=tab][data-mode]");
   if (tab && root.contains(tab)) return setMode(tab.dataset.mode);
+  const workAction = target.closest("[data-work-action]");
+  if (workAction && root.contains(workAction)) return onWorkClick(workAction);
   const evidenceAction = target.closest(".evidence-action[data-evidence-target-id]");
   if (evidenceAction && root.contains(evidenceAction)) return openEvidence(evidenceAction.dataset.evidenceTargetId);
   const nodeButton = target.closest(".node-card");
@@ -922,6 +929,15 @@ function onKeydown(event) {
     }
     return;
   }
+  if (target.id === "work-deny-reason" && root.contains(target) && (event.key === "Enter" || event.key === "Escape")) {
+    event.preventDefault();
+    const itemId = target.dataset.itemId;
+    if (event.key === "Enter") return runWorkAction(itemId, "deny", String(target.value || "").trim());
+    work.denyId = null;
+    renderWork();
+    [...document.querySelectorAll(".work-row")].find(candidate => candidate.dataset.itemId === itemId)?.querySelector("button")?.focus();
+    return;
+  }
   const route = target.closest(".route-card[data-evidence-target-id]");
   if (route && root.contains(route) && (event.key === "Enter" || event.key === " ")) {
     event.preventDefault();
@@ -942,6 +958,404 @@ function onChange(event) {
     state.selectedNodeId = null;
     renderCrew();
   }
+}
+
+// ---- Work tab: present only when the host adapter supplies work data. ----
+const work = {
+  enabled: false, session: null, data: null, sessions: null, failed: false,
+  loading: false, reload: false, busy: null, errors: new Map(), flash: null,
+  denyId: null, confirmDropId: null, timer: null, parkedFocus: false,
+};
+const WORK_CLOSED = ["shipped", "denied", "superseded"];
+const WORK_BUILDABLE = ["ticketed", "queued", "failed", "blocked"];
+const WORK_REOPENABLE = ["shipped", "superseded", "failed", "blocked"];
+const WORK_NOT_DROPPABLE = ["shipped", "denied", "superseded", "building"];
+const WORK_CLOSED_LIMIT = 50;
+const WORK_LABELS = {
+  approve: "Approve", approve_build: "Approve and build", deny: "Deny",
+  build_now: "Build now", reopen: "Reopen", drop: "Drop",
+};
+const WORK_DONE = {
+  approve: "Approved", approve_build: "Approved with a build requested", deny: "Denied",
+  build_now: "Build requested", reopen: "Reopened", drop: "Dropped", undo: "Restored",
+};
+
+function workActionsFor(item) {
+  const itemState = item.state;
+  if (itemState === "proposed") return ["approve", "approve_build", "deny"];
+  const actions = [];
+  if (item.ticket?.path && WORK_BUILDABLE.includes(itemState) && !item.build_now) actions.push("build_now");
+  if (WORK_REOPENABLE.includes(itemState)) actions.push("reopen");
+  if (!WORK_NOT_DROPPABLE.includes(itemState)) actions.push("drop");
+  return actions;
+}
+
+function workAge(hours) {
+  if (!Number.isFinite(hours)) return "age unknown";
+  if (hours < 1) return "under 1h";
+  if (hours < 48) return `${Math.round(hours)}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+function workItems() {
+  return Array.isArray(work.data?.items) ? work.data.items.filter(item => item && typeof item.id === "string") : [];
+}
+
+function workActionsOn() {
+  return work.data?.actions === true && work.session?.actions === true && typeof adapter.postAction === "function";
+}
+
+function workButton(action, label, itemId) {
+  const button = element("button", "work-action", label);
+  button.type = "button";
+  button.dataset.workAction = action;
+  button.dataset.itemId = itemId;
+  button.disabled = work.busy !== null;
+  return button;
+}
+
+function workGroup(key, heading) {
+  const section = element("section", "work-group");
+  section.setAttribute("aria-labelledby", `work-${key}-heading`);
+  const row = element("div", "section-row");
+  const title = element("h3", "", heading);
+  title.id = `work-${key}-heading`;
+  const count = element("span", "count-mark", "0");
+  count.id = `work-${key}-count`;
+  row.append(title, count);
+  const list = element("ol", "work-list");
+  list.id = `work-${key}-list`;
+  const empty = element("p", "quiet");
+  empty.id = `work-${key}-empty`;
+  section.append(row, list, empty);
+  return section;
+}
+
+function enableWork() {
+  const tabs = document.querySelector(".mode-tabs");
+  tabs.classList.add("has-work");
+  const tab = element("button", "", "Work");
+  tab.id = "tab-work";
+  tab.type = "button";
+  tab.setAttribute("role", "tab");
+  tab.setAttribute("aria-selected", "false");
+  tab.setAttribute("aria-controls", "mode-work");
+  tab.dataset.mode = "work";
+  tab.tabIndex = -1;
+  const tabCount = element("span", "tab-count");
+  tabCount.id = "work-tab-count";
+  tabCount.hidden = true;
+  tab.append(tabCount);
+  tabs.append(tab);
+
+  const panel = element("section", "mode-panel work-panel");
+  panel.id = "mode-work";
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", "tab-work");
+  panel.tabIndex = 0;
+  panel.hidden = true;
+  const header = element("header", "mode-heading");
+  const titles = element("div");
+  const summary = element("p", "subline", "Reading the work board…");
+  summary.id = "work-summary";
+  titles.append(element("h2", "", "Work"), summary);
+  const generated = element("p", "utility", "—");
+  generated.id = "work-generated";
+  header.append(titles, generated);
+  const note = element("p", "notice work-note");
+  note.id = "work-actions-note";
+  note.hidden = true;
+  const flash = element("div", "work-flash");
+  flash.id = "work-flash";
+  flash.setAttribute("role", "status");
+  flash.tabIndex = -1;
+  flash.hidden = true;
+  const closed = element("details", "work-closed");
+  closed.id = "work-closed-group";
+  const closedSummary = element("summary", "", "Closed ");
+  const closedCount = element("span", "", "0");
+  closedCount.id = "work-closed-count";
+  closedSummary.append(closedCount);
+  const closedNote = element("p", "quiet");
+  closedNote.id = "work-closed-note";
+  const closedList = element("ol", "work-list");
+  closedList.id = "work-closed-list";
+  closed.append(closedSummary, closedNote, closedList);
+  // A refusal for a closed row moves from the notice to the row once the group is open.
+  closed.addEventListener("toggle", () => renderWork());
+  const sessions = element("section", "work-group work-sessions");
+  sessions.id = "work-sessions";
+  sessions.setAttribute("aria-labelledby", "work-sessions-heading");
+  sessions.hidden = true;
+  const sessionsHeading = element("h3", "", "Live sessions");
+  sessionsHeading.id = "work-sessions-heading";
+  const sessionList = element("ul", "session-strip");
+  sessionList.id = "work-session-list";
+  const sessionNote = element("p", "quiet");
+  sessionNote.id = "work-sessions-note";
+  sessions.append(sessionsHeading, sessionList, sessionNote);
+  panel.append(header, note, flash, workGroup("needs", "Needs you"), workGroup("crew", "With the crew"), closed, sessions);
+  document.getElementById("shipyard-main").append(panel);
+  modeNames.push("work");
+  work.enabled = true;
+}
+
+function workRow(item, actionsOn) {
+  const itemState = typeof item.state === "string" ? item.state : "unknown";
+  const row = element("li", "work-row");
+  row.dataset.itemId = item.id;
+  row.dataset.workState = itemState;
+  const body = element("div", "work-body");
+  body.append(element("p", "work-title", present(item.title)));
+  const meta = element("p", "work-meta");
+  meta.append(element("span", "work-project", present(item.project)));
+  const badge = element("span", "work-state", labelKey(itemState));
+  badge.dataset.workState = itemState;
+  meta.append(badge, element("span", "work-age", workAge(item.age_in_state_h)));
+  if (item.stuck) meta.append(element("span", "work-flag", "Stuck"));
+  if (item.legacy) meta.append(element("span", "work-flag", "Approved before the ledger"));
+  if (item.build_now) meta.append(element("span", "work-tag", "Build requested"));
+  body.append(meta);
+  if (item.reason) body.append(element("p", "work-reason", item.reason));
+  if (item.ticket?.path) body.append(element("code", "work-ticket", item.ticket.path));
+  row.append(body);
+
+  const actions = actionsOn ? workActionsFor(item) : [];
+  if (work.denyId === item.id && actions.includes("deny")) {
+    const form = element("div", "work-inline");
+    const label = element("label", "work-reason-label", "Reason for denying (optional)");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = "work-deny-reason";
+    input.maxLength = 300;
+    input.autocomplete = "off";
+    input.dataset.itemId = item.id;
+    label.append(input);
+    const buttons = element("div", "work-actions");
+    buttons.append(workButton("deny_confirm", "Deny proposal", item.id), workButton("cancel", "Cancel", item.id));
+    form.append(label, buttons);
+    row.append(form);
+  } else if (work.confirmDropId === item.id && actions.includes("drop")) {
+    const confirm = element("div", "work-inline");
+    confirm.append(element("p", "work-confirm", "Drop this item? The crew stops working on it. You can undo this."));
+    const buttons = element("div", "work-actions");
+    buttons.append(workButton("drop_confirm", "Drop item", item.id), workButton("cancel", "Keep", item.id));
+    confirm.append(buttons);
+    row.append(confirm);
+  } else if (actions.length) {
+    const buttons = element("div", "work-actions");
+    for (const action of actions) {
+      const running = work.busy?.id === item.id && work.busy.action === action;
+      buttons.append(workButton(action, running ? "Working…" : WORK_LABELS[action], item.id));
+    }
+    row.append(buttons);
+  }
+  const failure = work.errors.get(item.id);
+  if (failure) {
+    const error = element("p", "work-error", failure);
+    error.setAttribute("role", "alert");
+    row.append(error);
+  }
+  return row;
+}
+
+function renderWorkSessions() {
+  const section = document.getElementById("work-sessions");
+  const payload = work.sessions;
+  if (!work.session?.sessions || !payload || payload.configured !== true) {
+    section.hidden = true;
+    return;
+  }
+  const rows = payload.available === true && Array.isArray(payload.sessions) ? payload.sessions : [];
+  document.getElementById("work-session-list").replaceChildren(...rows.map(session => {
+    const chip = element("li", "session-chip");
+    chip.dataset.sessionState = present(session.state);
+    chip.append(element("strong", "", present(session.name)), element("span", "session-state", present(session.state)));
+    if (session.project) chip.append(element("span", "session-project", session.project));
+    return chip;
+  }));
+  const note = document.getElementById("work-sessions-note");
+  note.textContent = payload.available !== true
+    ? "The session list did not answer. It is retried on the next refresh."
+    : (rows.length ? "" : "No agent session is live.");
+  note.hidden = !note.textContent;
+  section.hidden = false;
+}
+
+function renderWork() {
+  if (!work.enabled || destroyed) return;
+  const panel = document.getElementById("mode-work");
+  // Focus parked on the panel while a request ran still belongs to the row that was acted on.
+  const parked = work.parkedFocus && ownerDocument.activeElement === panel;
+  const hadFocus = parked || (panel.contains(ownerDocument.activeElement) && ownerDocument.activeElement !== panel);
+  work.parkedFocus = false;
+  const items = workItems();
+  const actionsOn = workActionsOn();
+  const closed = items.filter(item => WORK_CLOSED.includes(item.state))
+    .sort((left, right) => String(right.closed || "").localeCompare(String(left.closed || "")));
+  const open = items.filter(item => !WORK_CLOSED.includes(item.state));
+  const needs = open.filter(item => item.waiting_on === "owner");
+  const crew = open.filter(item => item.waiting_on !== "owner");
+
+  const tabCount = document.getElementById("work-tab-count");
+  tabCount.textContent = String(needs.length);
+  tabCount.hidden = needs.length === 0;
+  document.getElementById("tab-work").setAttribute("aria-label", needs.length ? `Work, ${needs.length} ${needs.length === 1 ? "needs" : "need"} you` : "Work");
+
+  const summary = document.getElementById("work-summary");
+  if (work.failed && !work.data) summary.textContent = "The work board did not load. It is retried while this tab is open.";
+  else if (!work.data) summary.textContent = "Reading the work board…";
+  else {
+    summary.textContent = `${needs.length} ${needs.length === 1 ? "needs" : "need"} you · ${crew.length} with the crew · ${closed.length} closed`
+      + (work.failed ? " · last refresh failed, showing the previous board" : "");
+  }
+  document.getElementById("work-generated").textContent = work.data?.generated ? `Read ${formatTimestamp(work.data.generated)}` : "—";
+
+  const note = document.getElementById("work-actions-note");
+  note.textContent = "Actions are off, so this board is read-only. Start the dashboard with --actions to approve, deny, build, drop or reopen from here.";
+  note.hidden = actionsOn || !work.data;
+
+  const visible = new Set([...needs, ...crew].map(item => item.id));
+  if (document.getElementById("work-closed-group").open) for (const item of closed.slice(0, WORK_CLOSED_LIMIT)) visible.add(item.id);
+  const orphaned = [...work.errors].filter(([id]) => !visible.has(id)).map(([, message]) => message);
+  const flash = document.getElementById("work-flash");
+  flash.replaceChildren();
+  if (orphaned.length) {
+    flash.dataset.kind = "error";
+    flash.append(element("p", "", orphaned.join(" ")));
+  } else if (work.flash) {
+    flash.dataset.kind = "done";
+    flash.append(element("p", "", work.flash.text));
+    if (work.flash.undoId && actionsOn) flash.append(workButton("undo", work.busy?.action === "undo" ? "Working…" : "Undo", work.flash.undoId));
+  }
+  flash.hidden = flash.childElementCount === 0;
+
+  const fill = (key, rows, emptyText) => {
+    document.getElementById(`work-${key}-count`).textContent = String(rows.length);
+    document.getElementById(`work-${key}-list`).replaceChildren(...rows.map(item => workRow(item, actionsOn)));
+    const empty = document.getElementById(`work-${key}-empty`);
+    empty.textContent = emptyText;
+    empty.hidden = rows.length > 0 || !work.data;
+  };
+  fill("needs", needs, "Nothing is waiting on you.");
+  fill("crew", crew, "The crew has nothing in flight.");
+  document.getElementById("work-closed-count").textContent = String(closed.length);
+  document.getElementById("work-closed-list").replaceChildren(...closed.slice(0, WORK_CLOSED_LIMIT).map(item => workRow(item, actionsOn)));
+  const closedNote = document.getElementById("work-closed-note");
+  closedNote.textContent = closed.length > WORK_CLOSED_LIMIT
+    ? `Showing the ${WORK_CLOSED_LIMIT} most recently closed of ${closed.length}.`
+    : (closed.length ? "" : "Nothing is closed yet.");
+  closedNote.hidden = !closedNote.textContent;
+  renderWorkSessions();
+
+  if (work.denyId) document.getElementById("work-deny-reason")?.focus();
+  else if (hadFocus && (parked || !panel.contains(ownerDocument.activeElement))) {
+    const target = flash.hidden ? panel : flash.querySelector("button:not(:disabled)") || flash;
+    target.focus();
+    work.parkedFocus = target === panel;
+  }
+}
+
+async function refreshWork({quiet = false} = {}) {
+  if (destroyed || !work.enabled) return;
+  if (work.loading) { work.reload = true; return; }
+  work.loading = true;
+  try {
+    const wantSessions = work.session?.sessions === true && typeof adapter.fetchSessions === "function";
+    const [data, sessions] = await Promise.all([
+      adapter.fetchWork(),
+      wantSessions ? Promise.resolve().then(() => adapter.fetchSessions()).catch(() => ({configured: true, available: false, sessions: []})) : null,
+    ]);
+    if (destroyed) return;
+    if (!data || !Array.isArray(data.items)) throw new Error("Unsupported work document");
+    work.data = data;
+    work.sessions = sessions;
+    work.failed = false;
+  } catch (error) {
+    if (destroyed) return;
+    work.failed = true;
+  } finally {
+    work.loading = false;
+  }
+  if (work.reload) {
+    work.reload = false;
+    return refreshWork({quiet});
+  }
+  // A background refresh must not wipe a half-typed reason or a pending confirm.
+  if (quiet && (work.denyId || work.confirmDropId || work.busy)) return;
+  renderWork();
+}
+
+async function runWorkAction(itemId, action, reason = "") {
+  if (destroyed || work.busy || !workActionsOn()) return;
+  const item = workItems().find(candidate => candidate.id === itemId);
+  if (!item) return;
+  work.busy = {id: itemId, action};
+  work.errors.delete(itemId);
+  work.flash = action === "undo" ? work.flash : null;
+  work.denyId = null;
+  work.confirmDropId = null;
+  renderWork();
+  let failure = null;
+  try {
+    if (action === "approve") await adapter.postAction("decision", {id: itemId, decision: "approve"});
+    else if (action === "approve_build") await adapter.postAction("decision", {id: itemId, decision: "approve", build_now: true});
+    else if (action === "deny") await adapter.postAction("decision", {id: itemId, decision: "deny", ...(reason ? {reason} : {})});
+    else await adapter.postAction("work/action", {action: action === "undo" ? "reopen" : action, id: itemId});
+  } catch (error) {
+    failure = error;
+  }
+  if (destroyed) return;
+  work.busy = null;
+  if (failure) {
+    const told = typeof failure?.status === "number" && failure.message;
+    work.errors.set(itemId, told
+      ? `${failure.message} Nothing was changed.`
+      : "The dashboard did not answer, so nothing was changed. Check that it is running, then try again.");
+    if (action === "undo") work.flash = null;
+  } else {
+    work.flash = {text: `${WORK_DONE[action]}: ${present(item.title)}`, undoId: action === "drop" ? itemId : null};
+  }
+  await refreshWork();
+}
+
+function onWorkClick(button) {
+  const action = button.dataset.workAction;
+  const itemId = button.dataset.itemId;
+  if (button.disabled || !itemId) return;
+  if (action === "deny") {
+    work.denyId = itemId;
+    work.confirmDropId = null;
+    return renderWork();
+  }
+  if (action === "drop") {
+    work.confirmDropId = itemId;
+    work.denyId = null;
+    return renderWork();
+  }
+  if (action === "cancel") {
+    work.denyId = null;
+    work.confirmDropId = null;
+    renderWork();
+    const row = [...document.querySelectorAll(".work-row")].find(candidate => candidate.dataset.itemId === itemId);
+    row?.querySelector("button")?.focus();
+    return;
+  }
+  if (action === "deny_confirm") {
+    const reason = String(document.getElementById("work-deny-reason")?.value || "").trim();
+    return runWorkAction(itemId, "deny", reason);
+  }
+  if (action === "drop_confirm") return runWorkAction(itemId, "drop");
+  return runWorkAction(itemId, action);
+}
+
+function scheduleWorkPoll() {
+  window.clearInterval(work.timer);
+  work.timer = null;
+  if (destroyed || !work.enabled || state.mode !== "work") return;
+  work.timer = window.setInterval(() => {
+    if (ownerDocument.visibilityState !== "hidden") refreshWork({quiet: true});
+  }, 30000);
 }
 
 root.addEventListener("click", onClick);
@@ -981,12 +1395,22 @@ if (adapter.initialOperator) {
 } else {
   refreshOperator();
 }
+// A host that supplies no work methods renders exactly as before: no request, no tab.
+if (typeof adapter.fetchWork === "function" && typeof adapter.fetchSession === "function") {
+  Promise.resolve().then(() => adapter.fetchSession()).then(session => {
+    if (destroyed || work.enabled || !session || session.work !== true) return;
+    work.session = session;
+    enableWork();
+    refreshWork();
+  }).catch(() => {});
+}
 
 const teardown = () => {
   if (destroyed) return;
   destroyed = true;
   window.clearTimeout(state.pollTimer);
   window.clearTimeout(state.streamRetryTimer);
+  window.clearInterval(work.timer);
   window.cancelAnimationFrame(state.graphFrame);
   resizeObserver?.disconnect();
   unsubscribe?.();
