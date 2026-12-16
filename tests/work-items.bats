@@ -228,3 +228,79 @@ PY
   [ "$(git -C "$repo" branch --show-current)" = "main" ]
   git -C "$repo" show --stat --format= "$output" | grep -q half-done.txt
 }
+
+# ---- owner actions: the validated writers behind the dashboard ----
+
+@test "decide: approving a proposed item records the decision and moves it on" {
+  project; python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = "proposed" ]
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision approve --reason "looks right"
+  [ "$status" -eq 0 ]
+  [ "$(state)" = "approved" ]
+  row="$(tail -1 "$PROJ/data/decisions.jsonl")"
+  [ "$(jq -r '.proposal_id' <<<"$row")" = "$ID" ]
+  [ "$(jq -r '.decision' <<<"$row")" = "approve" ]
+  [ "$(jq -r '.reason' <<<"$row")" = "looks right" ]
+  [ "$(jq -r 'has("build")' <<<"$row")" = "false" ]
+}
+
+@test "decide: approve-and-build marks the decision for an immediate build" {
+  project; python3 "$WI" sync --project "$PROJ"
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision approve --build-now
+  [ "$status" -eq 0 ]
+  [ "$(tail -1 "$PROJ/data/decisions.jsonl" | jq -r '.build')" = "now" ]
+  [ "$(field '.build_now')" = "true" ]
+}
+
+@test "decide: denying ends the item; a decided item cannot be decided again" {
+  project; python3 "$WI" sync --project "$PROJ"
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision deny --reason "not now"
+  [ "$status" -eq 0 ]
+  [ "$(state)" = "denied" ]
+  count="$(wc -l <"$PROJ/data/decisions.jsonl")"
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision approve
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"denied"* ]]
+  [ "$(wc -l <"$PROJ/data/decisions.jsonl")" = "$count" ]
+}
+
+@test "decide: an unknown item or decision is refused and nothing is written" {
+  project; python3 "$WI" sync --project "$PROJ"
+  run python3 "$WI" decide --root "$ROOT" --id "mentat:proj:ffffffff" --decision approve
+  [ "$status" -eq 2 ]
+  run python3 "$WI" decide --root "$ROOT" --id "$ID" --decision maybe
+  [ "$status" -eq 2 ]
+  [ ! -e "$PROJ/data/decisions.jsonl" ]
+}
+
+@test "act: build-now needs a ticket, and reopens a failed item first" {
+  project; decide approve; python3 "$WI" sync --project "$PROJ" --init
+  run python3 "$WI" act --root "$ROOT" --action build_now --id "$ID"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"no ticket"* ]]
+  ticket pending Ready; python3 "$WI" sync --project "$PROJ"
+  python3 "$WI" append --project "$PROJ" --id "$ID" --event failed --actor build
+  [ "$(state)" = "failed" ]
+  run python3 "$WI" act --root "$ROOT" --action build_now --id "$ID"
+  [ "$status" -eq 0 ]
+  [ "$(field '.build_now')" = "true" ]
+  [ "$(state)" != "failed" ]
+}
+
+@test "act: drop and reopen work in bulk and are all-or-nothing" {
+  project; python3 "$WI" sync --project "$PROJ"
+  before="$(wc -l <"$PROJ/data/work-items.jsonl")"
+  run python3 "$WI" act --root "$ROOT" --action drop --id "$ID" --id "mentat:proj:ffffffff"
+  [ "$status" -eq 2 ]
+  [ "$(wc -l <"$PROJ/data/work-items.jsonl")" = "$before" ]
+  run python3 "$WI" act --root "$ROOT" --action drop --id "$ID"
+  [ "$status" -eq 0 ]
+  [ "$(state)" = "superseded" ]
+  run python3 "$WI" act --root "$ROOT" --action drop --id "$ID"
+  [ "$status" -eq 2 ]
+  run python3 "$WI" act --root "$ROOT" --action reopen --id "$ID"
+  [ "$status" -eq 0 ]
+  [ "$(state)" != "superseded" ]
+  run python3 "$WI" act --root "$ROOT" --action launch --id "$ID"
+  [ "$status" -eq 2 ]
+}

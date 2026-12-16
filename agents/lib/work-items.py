@@ -538,6 +538,100 @@ def fleet(root, out=None):
     return payload
 
 
+# ---------------------------------------------------------- owner actions ---
+# The validated writers. The dashboard and the command line both go through
+# these, so the rules live in one place.
+PROJECT_RE = re.compile(r"[A-Za-z0-9_.-]+")
+BUILDABLE = ("ticketed", "queued", "failed", "blocked")
+NOT_DROPPABLE = ("shipped", "denied", "superseded", "building")
+REOPENABLE = ("shipped", "superseded", "failed", "blocked")
+
+
+class ActionError(Exception):
+    """An owner action that cannot be applied. `status` is the HTTP-style class:
+    400 = malformed request, 404 = no such item, 409 = wrong state for it."""
+
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _targets(root, ids):
+    ids = list(ids or [])
+    if not ids or len(ids) > 200 or any(not ID_RE.fullmatch(str(i)) for i in ids) or len(set(ids)) != len(ids):
+        raise ActionError("Unknown item.", 400)
+    by_id = {i["id"]: i for i in fleet(root)["items"]}
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        raise ActionError("No such item: %s. The board may have changed; reload." % missing[0], 404)
+    items = [by_id[i] for i in ids]
+    for item in items:
+        if not PROJECT_RE.fullmatch(str(item.get("project", ""))):
+            raise ActionError("Unknown project.", 400)
+    return items
+
+
+def act(root, action, ids):
+    """Apply build_now / drop / reopen to exactly the named items, or to none."""
+    root = os.path.expanduser(root)
+    if action not in ("build_now", "drop", "reopen"):
+        raise ActionError("Unknown action.", 400)
+    items = _targets(root, ids)
+    if action == "build_now" and len(items) > 1:
+        raise ActionError("Builds are requested one at a time.", 400)
+    for item in items:  # check every item before changing any
+        state = item.get("state")
+        if action == "build_now":
+            if not (item.get("ticket") or {}).get("path"):
+                raise ActionError("This item has no ticket to build yet.", 409)
+            if state not in BUILDABLE:
+                raise ActionError("A %s item cannot be built." % state, 409)
+        elif action == "drop" and state in NOT_DROPPABLE:
+            raise ActionError("A %s item cannot be dropped." % state, 409)
+        elif action == "reopen" and state not in REOPENABLE:
+            raise ActionError("A %s item cannot be reopened." % state, 409)
+    for item in items:
+        pdir = os.path.join(root, item["project"])
+        if action == "build_now":
+            rows = []
+            if item["state"] in ("failed", "blocked"):
+                rows.append(make_event(item["id"], "reopened", "owner", {"reason": "owner asked for a build"}))
+            rows.append(make_event(item["id"], "build_requested", "owner", {}))
+        elif action == "drop":
+            rows = [make_event(item["id"], "superseded", "owner", {"reason": "dropped by owner"})]
+        else:
+            rows = [make_event(item["id"], "reopened", "owner", {"reason": "reopened by owner"})]
+        append_events(pdir, rows)
+    return len(items)
+
+
+def decide(root, item_id, decision, build_now=False, reason=""):
+    """Record the owner's approve / deny on a proposed item, then reconcile so
+    the item shows its new state at once."""
+    root = os.path.expanduser(root)
+    if decision not in ("approve", "deny"):
+        raise ActionError("Decision must be approve or deny.", 400)
+    if build_now and decision != "approve":
+        raise ActionError("Only an approval can ask for a build.", 400)
+    item = _targets(root, [item_id])[0]
+    if item.get("state") != "proposed":
+        raise ActionError("This item is already %s; only a proposed item can be decided." % item.get("state"), 409)
+    pdir = os.path.join(root, item["project"])
+    row = {"proposal_id": item_id, "decision": decision, "ts": now_iso(),
+           "reason": " ".join(str(reason or "").split())[:300], "decided_by": "human"}
+    if build_now:
+        row["build"] = "now"
+    path = os.path.join(pdir, "data", "decisions.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+        f.flush()
+        fcntl.flock(f, fcntl.LOCK_UN)
+    sync(pdir)
+    return row
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -559,7 +653,29 @@ def main(argv=None):
     p = sub.add_parser("fleet")
     p.add_argument("--root", required=True)
     p.add_argument("--out")
+    p = sub.add_parser("act", help="owner action on work items: build_now, drop or reopen")
+    p.add_argument("--root", required=True)
+    p.add_argument("--action", required=True)
+    p.add_argument("--id", action="append", required=True)
+    p = sub.add_parser("decide", help="owner decision on a proposed item")
+    p.add_argument("--root", required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--build-now", action="store_true")
+    p.add_argument("--reason", default="")
     args = parser.parse_args(argv)
+
+    if args.cmd in ("act", "decide"):
+        try:
+            if args.cmd == "act":
+                print(json.dumps({"ok": True, "done": act(args.root, args.action, args.id)}))
+            else:
+                print(json.dumps({"ok": True, "decision": decide(args.root, args.id, args.decision,
+                                                                 args.build_now, args.reason)}))
+        except ActionError as err:
+            print(str(err), file=sys.stderr)
+            return 2
+        return 0
 
     if args.cmd == "append":
         try:
