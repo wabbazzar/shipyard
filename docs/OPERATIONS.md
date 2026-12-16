@@ -61,6 +61,15 @@ A probe that misses is asked again before it counts: `retries` (default 1)
 more attempts, `retry_delay_sec` (default 3) apart, so one dropped connection
 is not an incident. Set `retries = 0` on a probe to fail on the first miss.
 
+A drift check that can authorize a restart may need two valid observations
+to make that decision. Set `inconclusive_exit_code = 75` on that individual
+check and return 75 when an observation is unavailable. Medic logs that
+outcome, leaves the previous pass and incident state intact, and requires a
+new observation before it can trigger a repair. A separate notify-only check
+can report prolonged loss of visibility. The optional code must be a whole
+number from 1 to 123. Zero means success, and wrapper timeouts and launch
+errors retain their failure meaning.
+
 A repeated-failure check for a crew that fails without tripping a unit
 (read-only; `skipped` runs are neutral, an `ok` run resets the streak). The
 cooldown below applies, so it notifies at most once per UTC day:
@@ -93,6 +102,13 @@ a scan finds that unit's result file recording a finished pass newer than the
 incident (or, for a probe, freshness or drift check, a healthy outcome in a
 later scan), it emits `medic.incident.resolved` with `via=unit_recovered`. The
 cooldown stays in place, so a relapse inside the window does not page twice.
+
+For a failed systemd oneshot without a crew result file, medic checks the
+user service manager for a later invocation that started and finished
+successfully. An inactive unit alone cannot establish recovery. Older tracked
+post-run incidents with a duplicated project prefix can recover when the
+original failed job's episode identifies the exact service and that service
+subsequently passes.
 
 A code regression becomes one `incident-repair` proposal per failing unit: the
 post-run hook and the next scan share a key, and each proposal records

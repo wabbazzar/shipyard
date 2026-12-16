@@ -86,6 +86,7 @@ preserves the existing preflight.
 
 - Run `shipyard status` from an installed project to inspect jobs and drift.
 - Run `shipyard dashboard` for the private, loopback-only operations view.
+- Medic can close a failed systemd oneshot incident after the same unit completes a later successful run.
 - Use `install.sh --doctor --project <dir>` for a read-only install audit. On
   Linux it checks that the running shoulder watcher can find its configured
   reviewer, even before the next edit triggers a review.
