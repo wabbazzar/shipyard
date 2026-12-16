@@ -2,11 +2,11 @@
 
 - **Created:** 2026-12-11
 - **Owner:** wabbazzar
-- **Status:** Ready
+- **Status:** Complete — built, verified and pushed 2026-12-15
 - **Priority:** med
 - **Type:** bugfix
 - **Estimated Points:** 13 (five phases: 3 · 3 · 3 · 3 · 1)
-- **Refs:** approved Daily Dispatch item `…:ffa232a2`; owner request
+- **Refs:** approved Daily Dispatch item `mentat:shipyard:ffa232a2`; owner request
   `fyi_20261206_dispatch_evidence_audit` in `data/fyi-requests.jsonl`;
   `agents/design/collectors.sh:289-306` (request filter),
   `agents/design/runner.sh:455-456` (proposal id), `:476-478` (result rewrite),
@@ -531,9 +531,77 @@ itself; anything about a shelved project's crews.
 
 ## Ledger
 
-(builder appends: plan + commit hash per phase, `builder: subagent (N agents)` /
-`builder: inline (<reason>)` per phase, the pre-change `not ok` lines,
-auto-decided open decisions O1–O3, fleet-level before/after totals, and anything
-deferred. No ids, project names or per-project counts.)
+- **Pre-flight (2026-12-15).** Baseline `bats tests/` 1061 ok / 0 not ok on
+  `e4bda29` (clone fast-forwarded first; it was 2 behind). Drift since polish:
+  `b2fd599` added the work-item ledger, which already gives every proposal a
+  real state (the C4 concern) — the audit read it as a third source. The full
+  item id was left out of this file until this commit so the on-approval build
+  queue would not start a second, headless build beside this one.
+- **Phase 1 — measure.** `builder: subagent (1 agent)`. Private report written
+  in the hub's ignored data dir; parses; 0 non-`retain` rows without evidence;
+  report `displayed` 1 = served queue 1 (same minute). Fleet totals **before**:
+  281 items — 1 displayed, 280 hidden (279 already handled or closed, 1 parked
+  by the cap); verdicts 279 retain · 1 resolved · 1 duplicate. Repeats minted
+  after the cutoff: C1 0 · C2 1 (a variant, below) · C3 0 · C4 0 · C5 0 ·
+  other 1 (F2). C5: the hub's legacy globs are live but every matching file
+  passes, so none displays today. Opt-ins: both repair keys set in 4 of 10
+  configs; `freeze_proposed_repairs` and `proposal_similarity` set in none.
+  PRs 28/29 are ancestors of `main`.
+- **Phase 2 — request closures.** `builder: subagent (1 agent)`. Commit
+  `4e5d6f9`. Red first: `not ok 10 collectors drop an fyi-request closed in the
+  closures log`; three guards ok pre-change. O1 applied as written
+  (`[design] fyi_closures_log`, exact-id match, unset byte-identical — also
+  compared with `cmp` on a scratch fixture). Deviation: the key is documented in
+  `docs/INSTALL.md` (the README has no config table) and `docs/OPERATIONS.md`.
+  Added beyond the spec: an absolute path, a `..` segment or a non-string value
+  means "no closures" (no bats case for those three). Gate: `bats tests/`
+  1065 ok / 0 not ok; leak-check clean; deck fresh.
+- **Phase 3 — proven repeat.** `builder: subagent (1 agent)`. Commit `a19e80d`.
+  Only one class was proven live, and not in the shape F3 guessed: the crew
+  runners pass their **unit name** to the post-run hook
+  (`agents/lib/post-run.sh:87`), and the fallback prefixed the project again,
+  producing `incident-repair:<project>-<project>-<display>` — a key no scan,
+  recorded pass or decision hold could match, so each failed run opened two
+  proposals. Red first: `not ok 19 post-run given a unit name keys the repair on
+  that unit, not a doubled project prefix` and `not ok 20 … with no [names]
+  block …`; guard 21 (bare role and display name unchanged) ok before and after.
+  Orchestrator re-proved red by stashing only the runner change. No config key:
+  a key correction, with the guard proving previously-correct inputs unchanged.
+  C1, C3, C4, C5: no measured repeat → no change, per the evidence gate.
+  **Gate honesty:** the full-suite run for this phase finished 1067 ok / 1 not
+  ok (`doctor (d): the current budget_tokens_daily key is NOT flagged`) and the
+  commit was pushed before that line was read. The failing file was re-run
+  afterwards: `bats tests/doctor.bats` 30 ok / 0 not ok, and the case alone
+  passed twice. Another session was committing in this checkout during the run
+  (`ea4666b` landed mid-suite); the failure is attributed to that, not proven.
+- **Phase 4 — dismissals.** `builder: inline (gate the orchestrator must read
+  itself)`. **Nothing was dismissed and no request was sent to the decision
+  endpoint.** The only two non-`retain` rows had already been closed by their
+  producer and were not displayed. Stale/real demonstration, as the ticket
+  allows when there is nothing to dismiss: the hub's queue tests, read-only,
+  34 passed; served queue after = 1 item, the same genuine one. **After**
+  totals equal the before totals. No ledger or result file was edited.
+- **Phase 5 — report.** `builder: inline (single-file edit in an already-read
+  file)`. O2/O3 applied: report path as defaulted, one owner notification with
+  totals only. The source request is already suppressed by citation; the
+  closures key was not enabled on any install.
+- **Left for the owner (not done here).**
+  - Rows already written with a doubled key are not re-keyed by the retire
+    step; the one such row found is already closed. `medic-state.json` may hold
+    doubled unit names from past post-run incidents; whether they age out was
+    not checked.
+  - 80 decisions exist only in one project's mirror and not in the hub ledger;
+    194 decided rows are still `status: open` in result files. Neither displays.
+  - The hypothesis behind `…:2095dc7c` is contradicted by runs since its
+    dismissal (13 runs, 3 failures, none naming that cause); only the last log
+    is kept, so one failed run could not be read.
+  - The cohort decision exists as repair rows never ruled on; its gate passes
+    today, so nothing is asking. Retained.
+  - Hub-layer gaps F6, plus: a legacy result file that ever reports a failure
+    would display with no age check.
+  - Enabling `fyi_closures_log` or the repair opt-ins anywhere.
+- **Not verified:** the final-gate "tree empty" line could not hold — another
+  session has uncommitted work in this checkout. This ticket's own files are
+  all committed.
 
 Run with `execute-ticket`: `docs/tickets/pending/dispatch-repeat-and-stale-audit.md`.

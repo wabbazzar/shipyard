@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-15
 - **Owner:** wabbazzar
-- **Status:** Draft — requested and authorized for build by the owner 2026-12-15
+- **Status:** Ready — polished 2026-12-15; authorized for build by the owner the same day
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 16 (five phases: 3 · 3 · 5 · 3 · 2)
@@ -183,3 +183,67 @@ require it.
 - Sending notes to sessions from the dashboard.
 - Moving the hub's personal pages (media, security, newspaper) here.
 - Replacing the hub's own Shipyard page with the shared renderer.
+
+## Hardening (polished 2026-12-15)
+
+No specialist manifests (`.agents/specialists/` absent) and no `[memory]`
+table: neither gate applies. No open owner decision; D1–D8 are locked.
+
+**Baseline measured 2026-12-15:** `bats tests/` → 1065 ok, 0 failed.
+`python3 -m unittest dashboard.tests.test_operator dashboard.tests.test_reader
+dashboard.tests.test_server` → 121 tests OK. `bash scripts/leak-check.sh` →
+clean. Live units: `shipyard-dashboard.service` (active, port 8765) and a
+hand-made `shipyard-work-queue.{service,timer}` whose unit files live in the
+hub repository.
+
+**Builder protocol.** Converge honestly or report the precise blocker with the
+actual evidence — NEVER fake green, weaken a check, or hand-wave "should work".
+Run the real command, read the real file, curl the real port, and report exact
+output (exit codes, JSONL lines, HTTP codes), not adjectives.
+
+**Standing constraints and pinned traps.**
+
+- Work on `main` (owner's standing rule for this repository); units run from
+  this clone, so every commit is fleet-live. Each phase is additive and leaves
+  existing commands and routes byte-compatible; run the full bats suite before
+  every commit.
+- Leak trap: stage a new file before `bash scripts/leak-check.sh`.
+- Content-assertion trap: a test that greps docs asserts a phrase within one
+  source line.
+- Check CI after pushing, not only the local suite.
+- New knob `SHIPYARD_DASHBOARD_ACTIONS` must be baked by the installer and
+  listed in the README knob table.
+- Headless browsers started by a test are gone afterwards
+  (`pgrep -fa 'chrom.*headless'` shows none that this session started).
+
+**Gates per phase** (classes from `.agents/gates.md`):
+
+| Phase | Commands | Must-fail-first proof |
+|---|---|---|
+| 1 | `python3 -m py_compile agents/lib/work-items.py`; `bats tests/work-items.bats`; `bats tests/`; leak check | New bats cases for `act` and `decide` fail before the code exists (unknown subcommand), including: non-proposed item refused with exit 2, bulk drop all-or-nothing, decision line shape. |
+| 2 | dashboard unittests; `bats tests/dashboard.bats`; `curl` the three GET routes on a server started on a free port with a fixture root | Unittest for each route fails with 404 pre-change; existing POST-405 cases pass unmodified. |
+| 3 | same, plus curl each refusal | Cases: no flag → 405; flag but no token → 403; foreign Origin → 403; `text/plain` → 415; bad action → 400; wrong state → 409; success → 200 and the ledger line exists. Each asserts nothing was written on refusal. |
+| 4 | `node dashboard/tests/browser.mjs --viewport 390x844` and `--viewport 1440x900`; `renderer-parity.mjs`; read the screenshots | Browser test asserts the Work tab's rows and performs approve, deny, build now, drop, undo against a fixture server, checking the fixture ledger after each. |
+| 5 | `bash -n scripts/install-dashboard.sh`; `--dry-run`; real install; `systemctl --user list-timers 'shipyard-work-queue*'`; start the service once and read its journal; `curl` port 8765; deck freshness | `tests/dashboard-install.bats` cases for the two flags fail pre-change. |
+
+**Live-system change (phase 5) — verify and rollback written in advance.**
+Verify: the timer lists a next run, one manual start exits 0, `/api/work`
+returns the fleet, and the hub's Work view still loads. Rollback: `systemctl
+--user disable --now shipyard-work-queue.timer`, restore the previous unit
+files from the hub repository's `systemd/` directory, `daemon-reload`,
+`enable --now`; restart `shipyard-dashboard.service` without `--actions`.
+
+**Phase 4 subagent brief.** You own `dashboard/static/renderer.js`,
+`renderer.css`, `app.js` and `dashboard/tests/browser.mjs` only. Inputs: the
+endpoint contract in the Ledger after phase 3 and this ticket's Design
+section. Add the Work tab per D6 and extend the browser test per the table
+above. Do not change server code; if the contract is insufficient, stop and
+report. Return ≤40 lines: files changed; commands run with exit codes; test
+counts; screenshot paths; blockers. Converge honestly or report the precise
+blocker with the actual evidence — never fake green or weaken a check.
+
+## Ledger
+
+(builder appends: phase, commit, `builder:` line, evidence, anything deferred)
+
+Build with `execute-ticket`.

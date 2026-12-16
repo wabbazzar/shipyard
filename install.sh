@@ -90,6 +90,8 @@ SYSTEMD_DIR="${SHIPYARD_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
 LAUNCHD_DIR="${SHIPYARD_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}"
 LAUNCHD_LOG_DIR="${SHIPYARD_LAUNCHD_LOG_DIR:-$HOME/Library/Logs/Shipyard}"
 LAUNCHD_DOMAIN="gui/$(id -u)"
+# Used by both scheduled jobs and the long-lived watcher. systemd expands %h.
+SYSTEMD_CREW_PATH="%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 detect_scheduler() {
   case "${SHIPYARD_SCHEDULER:-auto}" in
@@ -497,6 +499,32 @@ runner_path_from_manifest() {
   esac
 }
 
+# Check executable lookup as the service would perform it. Never execute the
+# harness or expose arbitrary process environment values in doctor output.
+doctor_watcher_harness() {
+  local pid="$1" reviewer="$2" working_directory="$3"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  cat "/proc/$pid/environ" 2>/dev/null | python3 -I -B -c '
+import os
+import shutil
+import sys
+
+reviewer, cwd = sys.argv[1:]
+environment = dict(item.split(b"=", 1) for item in
+                   sys.stdin.buffer.read().split(b"\0") if b"=" in item)
+if b"PATH" not in environment:
+    sys.exit(1)
+if (environment.get(b"CRITIC_HARNESS") or b"claude") != os.fsencode(reviewer):
+    sys.exit(2)
+try:
+    os.chdir(cwd)
+except OSError:
+    sys.exit(1)
+if shutil.which(reviewer, path=os.fsdecode(environment[b"PATH"])) is None:
+    sys.exit(3)
+' "$reviewer" "$working_directory"
+}
+
 # run_doctor — read-only conformance audit. Prints `DOCTOR <class>: <detail>`
 # one line per finding on stdout; a clean project prints a single line to
 # STDERR and exits 0. Exit 1 iff any finding. Never writes, never mutates
@@ -840,19 +868,26 @@ run_doctor() {
       else
         grep -Fxq "WorkingDirectory=$PROJECT_DIR" "$sh_watch_path" ||
           emit "shoulder: watcher WorkingDirectory is not canonical"
+        grep -Fxq "Environment=PATH=$SYSTEMD_CREW_PATH" "$sh_watch_path" ||
+          emit "shoulder: watcher lacks the installed crew PATH (refresh the watcher with --wire-shoulder)"
         grep -Fxq "EnvironmentFile=-$sh_env" "$sh_watch_path" ||
           emit "shoulder: watcher EnvironmentFile is missing or stale"
         grep -Fxq \
           "ExecStart=/bin/bash $QUARTET_DIR/agents/release/critic-watch.sh --project $PROJECT_DIR" \
           "$sh_watch_path" ||
           emit "shoulder: watcher ExecStart is missing or non-canonical"
-        systemctl --user is-active "$sh_watch_unit" >/dev/null 2>&1 ||
+        local sh_active=false sh_pid
+        if systemctl --user is-active "$sh_watch_unit" >/dev/null 2>&1; then
+          sh_active=true
+        else
           emit "shoulder: watcher unit $sh_watch_unit is not active"
+        fi
         sh_loaded="$(
           systemctl --user show "$sh_watch_unit" \
             --property=FragmentPath \
             --property=ExecStart \
-            --property=EnvironmentFiles 2>/dev/null
+            --property=EnvironmentFiles \
+            --property=MainPID 2>/dev/null
         )" || sh_loaded=""
         if [ -z "$sh_loaded" ]; then
           emit "shoulder: loaded watcher definition could not be inspected"
@@ -865,6 +900,16 @@ run_doctor() {
             emit "shoulder: loaded watcher ExecStart is stale"
           grep -Fq "$sh_env" <<<"$sh_loaded" ||
             emit "shoulder: loaded watcher EnvironmentFile is stale"
+          if [ "$sh_active" = true ]; then
+            sh_pid="$(sed -n 's/^MainPID=//p' <<<"$sh_loaded")"
+            doctor_watcher_harness "$sh_pid" "$sh_critic" "$PROJECT_DIR"
+            case $? in
+              0) ;;
+              2) emit "shoulder: running watcher critic differs from configured $sh_critic (refresh and restart $sh_watch_unit)" ;;
+              3) emit "shoulder: $sh_critic is not executable on the running watcher PATH (check the CLI installation and $sh_watch_unit environment)" ;;
+              *) emit "shoulder: could not verify the running watcher environment (check $sh_watch_unit MainPID and procfs access)" ;;
+            esac
+          fi
         fi
       fi
     elif [ "$SCHEDULER" = "launchd" ]; then
@@ -1616,7 +1661,7 @@ ${unit_extras}
 Type=oneshot
 WorkingDirectory=$PROJECT_DIR
 ExecStart=/bin/bash $QUARTET_DIR/agents/$dir/runner.sh --project $PROJECT_DIR --mode $mode
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=$SYSTEMD_CREW_PATH
 Environment=HOME=$HOME
 ${quartet_env}TimeoutStartSec=3900
 "
@@ -2090,6 +2135,7 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=$PROJECT_DIR
+Environment=PATH=$SYSTEMD_CREW_PATH
 EnvironmentFile=-$sh_env
 ExecStart=/bin/bash $QUARTET_DIR/agents/release/critic-watch.sh --project $PROJECT_DIR
 Restart=on-failure
