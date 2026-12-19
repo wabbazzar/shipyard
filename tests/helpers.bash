@@ -139,6 +139,33 @@ make_stub_script() {
   chmod +x "$SHIM_BIN/$name"
 }
 
+# claude_replies <reply>...
+#
+# A `claude` stub for flows that call the model more than once: call N gets
+# reply N (the last reply repeats), wrapped in the `--output-format json`
+# envelope with 900 + 100 tokens. Each call's prompt (the final argv word) is
+# kept at $REPLIES/prompt.N; claude_calls prints how many calls were made.
+claude_replies() {
+  REPLIES="$SHIM_LOG/claude-replies"
+  mkdir -p "$REPLIES"
+  rm -f "$REPLIES"/*
+  local n=0 reply
+  for reply in "$@"; do
+    n=$((n + 1))
+    jq -cn --arg r "$reply" \
+      '{type:"result", result:$r, usage:{input_tokens:900, output_tokens:100}}' >"$REPLIES/$n"
+  done
+  make_stub_script claude "
+n=\$(( \$(cat '$REPLIES/count' 2>/dev/null || echo 0) + 1 ))
+echo \"\$n\" > '$REPLIES/count'
+printf '%s' \"\${@: -1}\" > '$REPLIES/prompt.'\"\$n\"
+f='$REPLIES/'\"\$n\"
+[ -f \"\$f\" ] || f='$REPLIES/$n'
+cat \"\$f\""
+}
+
+claude_calls() { cat "$REPLIES/count" 2>/dev/null || echo 0; }
+
 # stub_argv <name> — every recorded invocation, one per line ("" if never called).
 stub_argv() {
   local f="$SHIM_LOG/$1.argv"
