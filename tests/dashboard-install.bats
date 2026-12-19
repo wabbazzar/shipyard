@@ -430,3 +430,35 @@ EOF
   [ "$status" -eq 2 ]
   [[ "$output" == *"systemd only"* ]]
 }
+
+@test "on-demand inspection survives reinstall and can be switched back to warm" {
+  for install in dashboard launch_dashboard; do
+    unit="$SYSTEMD_DIR/shipyard-dashboard.service"
+    if [ "$install" = launch_dashboard ]; then
+      unit="$LAUNCHD_DIR/com.shipyard.dashboard.plist"
+    fi
+    "$install" --install --events-dir "$EVENTS_DIR" --on-demand
+    "$install" --install
+    grep -Fq SHIPYARD_DASHBOARD_ON_DEMAND "$unit"
+    "$install" --doctor
+    "$install" --install --keep-warm
+    ! grep -Fq SHIPYARD_DASHBOARD_ON_DEMAND "$unit"
+  done
+}
+
+@test "on-demand dashboard skips the keeper while default startup still warms" {
+  cd "$QUARTET_ROOT"
+  python3 - "$EVENTS_DIR" <<'PY'
+import os
+import sys
+from unittest.mock import patch
+from dashboard import server
+
+for mode, calls in [("1", 0), ("0", 1)]:
+    with patch.dict(os.environ, SHIPYARD_DASHBOARD_ON_DEMAND=mode), patch.object(server, "DashboardHTTPServer") as factory:
+        server.main(["--events-dir", sys.argv[1]])
+        instance = factory.return_value
+        instance.serve_forever.assert_called_once()
+        assert instance.start_background_refresh.call_count == calls
+PY
+}

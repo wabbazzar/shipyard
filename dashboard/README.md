@@ -88,13 +88,20 @@ its document is composed from current events. Only while a full rebuild is in
 flight is the last operator document reused, for at most
 `OPERATOR_DOCUMENT_REUSE_SECONDS` (300).
 
-`metadata.inspection_state` is `fresh` in steady state for every window: a
+By default, `metadata.inspection_state` is `fresh` in steady state for every window: a
 background keeper reloads each window's inspection snapshot (about a minute
 to produce, 300-second TTL) in the second half of its TTL, oldest first,
 whether or not anyone requests it. `stale` means a reload is overdue
 or failed (`inspection_refreshing` / `inspection_refresh_failed` in
 `limitations`) and `unavailable` means none has completed since the server
 started; `metadata.refresh_age_seconds` is the snapshot's age.
+
+On shared machines, `scripts/install-dashboard.sh --on-demand` sets
+`SHIPYARD_DASHBOARD_ON_DEMAND=1` and skips the keeper. Only requests to
+`/api/operator` trigger inspection of the selected window. The first request
+can return `unavailable` or `stale` while work runs. Subsequent requests
+(including live event updates) pick up the result. Reinstalling retains the
+choice until `--keep-warm` restores the default.
 
 A branch or open pull request is not evidence that an installed dashboard is
 running that code. `source_revision`, `source_state`, and `source_digest`

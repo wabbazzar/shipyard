@@ -86,6 +86,9 @@ preserves the existing preflight.
 
 - Run `shipyard status` from an installed project to inspect jobs and drift.
 - Run `shipyard dashboard` for the private, loopback-only operations view.
+  Install with `scripts/install-dashboard.sh --on-demand` to skip background
+  inspections when the operator view is unused (`SHIPYARD_DASHBOARD_ON_DEMAND=1`).
+  Use `--keep-warm` to restore scheduled inspection.
 - Medic can close a failed systemd oneshot incident after the same unit completes a later successful run.
 - Use `install.sh --doctor --project <dir>` for a read-only install audit. On
   Linux it checks that the running shoulder watcher can find its configured

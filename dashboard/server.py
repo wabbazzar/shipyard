@@ -1260,7 +1260,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             server.server_close()
             parser.error(f"could not write port file: {exc}")
     try:
-        server.start_background_refresh()
+        # InspectionCache.get already refreshes the requested window, with
+        # a single loader and a bounded retry interval for failed scans.
+        if os.environ.get("SHIPYARD_DASHBOARD_ON_DEMAND") != "1":
+            server.start_background_refresh()
         server.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:
         pass

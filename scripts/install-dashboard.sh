@@ -11,6 +11,7 @@ PORT_ARG=""
 SCHEDULER_ARG=""
 WORK_ROOT_ARG=""
 ACTIONS_ARG=""
+ON_DEMAND=""
 WORK_QUEUE=0
 SNAPSHOT_ARG=""
 
@@ -28,6 +29,8 @@ Options:
   --actions          Allow owner actions (approve, deny, build now, drop,
                      reopen) from the dashboard. Needs --work-root. Off by default.
   --no-actions       Turn owner actions back off.
+  --on-demand        Refresh inspection snapshots only on operator requests.
+  --keep-warm        Restore proactive inspection for every window (default).
   --work-queue       Also install the five-minute work-queue timer (systemd only).
                      QUARTET_NOTIFY_CMD, QUARTET_OPS_JSON and QUARTET_SESSIONS_CMD
                      are baked into it when set.
@@ -58,6 +61,8 @@ while [ "$#" -gt 0 ]; do
     --work-snapshot)
       [ "$#" -ge 2 ] || { echo "--work-snapshot requires a value" >&2; usage; }
       SNAPSHOT_ARG="$2"; shift 2 ;;
+    --on-demand) ON_DEMAND=1; shift ;;
+    --keep-warm) ON_DEMAND=0; shift ;;
     --actions) ACTIONS_ARG=1; shift ;;
     --no-actions) ACTIONS_ARG=0; shift ;;
     --work-queue) WORK_QUEUE=1; shift ;;
@@ -311,6 +316,9 @@ fi
 # plain re-install or --doctor keeps what the owner chose.
 WORK_ROOT="$WORK_ROOT_ARG"
 [ -n "$WORK_ROOT" ] || WORK_ROOT="$(manifest_value "$MANIFEST" SHIPYARD_WORK_ROOT 2>/dev/null || true)"
+if [ -z "$ON_DEMAND" ]; then
+  ON_DEMAND="$(manifest_value "$MANIFEST" SHIPYARD_DASHBOARD_ON_DEMAND 2>/dev/null || true)"
+fi
 ACTIONS="$ACTIONS_ARG"
 if [ -z "$ACTIONS" ]; then
   [ "$(manifest_value "$MANIFEST" SHIPYARD_DASHBOARD_ACTIONS 2>/dev/null || true)" = "1" ] && ACTIONS=1 || ACTIONS=0
@@ -399,6 +407,9 @@ render_manifest() {
       work_args="$work_args --actions"
       work_env="${work_env}Environment=\"SHIPYARD_DASHBOARD_ACTIONS=1\""$'\n'
     fi
+    if [ "$ON_DEMAND" = "1" ]; then
+      work_env="${work_env}Environment=\"SHIPYARD_DASHBOARD_ON_DEMAND=1\""$'\n'
+    fi
     [ -z "$SESSIONS_CMD" ] ||
       work_env="${work_env}Environment=\"QUARTET_SESSIONS_CMD=$(systemd_escape "$SESSIONS_CMD")\""$'\n'
     cat <<EOF
@@ -437,6 +448,9 @@ EOF
     if [ "$ACTIONS" -eq 1 ]; then
       plist_args="$plist_args"$'\n'"    <string>--actions</string>"
       plist_env="$plist_env"$'\n'"    <key>SHIPYARD_DASHBOARD_ACTIONS</key><string>1</string>"
+    fi
+    if [ "$ON_DEMAND" = "1" ]; then
+      plist_env="$plist_env"$'\n'"    <key>SHIPYARD_DASHBOARD_ON_DEMAND</key><string>1</string>"
     fi
     [ -z "$SESSIONS_CMD" ] ||
       plist_env="$plist_env"$'\n'"    <key>QUARTET_SESSIONS_CMD</key><string>$(xml_escape "$SESSIONS_CMD")</string>"
