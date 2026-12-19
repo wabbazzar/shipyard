@@ -233,3 +233,36 @@ install.sh --uninstall --project <project_dir> [--dry-run]
 Uninstall removes installer-owned jobs and shared-skill symlinks only. It
 leaves the project’s `.agents/` configuration, gates, data, and temporary
 artifacts intact.
+
+## Release CPU budget
+
+On a shared machine, optionally create `~/.config/shipyard/release-cpu.toml`
+in the scheduler account. The policy is local to that account. Removing it
+restores the original behavior on the next invocation.
+
+```toml
+max_cpus = 8
+limit_projects = ["example"]
+```
+
+`max_cpus` must be a positive integer. Omit `limit_projects` to observe
+only. Invalid policies stop installation of the release role and release
+runs before project changes. Install and dry-run print a preview. Run
+`agents/release/runner.sh --project DIR --check-config` to see the plan
+without starting a release. The preview reports the caller's available
+logical CPUs, which can differ from the scheduler's.
+
+In daily, hook and post-merge modes the runner records a `release.cpu`
+event with available and effective CPUs and the host's CPU PSI some
+60-second average when readable. This measures runnable work waiting for
+CPU across the host. It cannot identify which process caused a delay.
+The daily and hook reviewer gets the measurement and checks for excessive
+worker counts and overlapping jobs. CPU pressure alone never fails a gate.
+
+On Linux, a listed project uses the first N allowed logical CPUs for the
+release runner and its descendants, including checks and the model harness.
+A tighter inherited affinity is preserved. This can lengthen checks within
+existing deadlines. Multiple releases may share CPUs. Programs can change
+their own affinity or use fixed worker counts. Independent deployments,
+app servers and interactive shells are outside this limit. Systems without
+affinity support report `unsupported` for selected projects.

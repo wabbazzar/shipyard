@@ -93,6 +93,8 @@ preserves the existing preflight.
 - Use `install.sh --doctor --project <dir>` for a read-only install audit. On
   Linux it checks that the running shoulder watcher can find its configured
   reviewer, even before the next edit triggers a review.
+- On shared hosts, [preview release CPU pressure and limit selected Linux
+  runners](docs/OPERATIONS.md#release-cpu-budget) with a local policy.
 - Keep the shoulder critic opt-in: `install.sh --wire-shoulder`.
 
 The [operations guide](docs/OPERATIONS.md) covers safety controls, probes,

@@ -1315,6 +1315,13 @@ fi
 ROLES_LIST="$(resolve_effective_roles)" || exit $?
 preflight_required_prompts || exit $?
 
+if [[ " $ROLES_LIST " == *" release "* && -f "$HOME/.config/shipyard/release-cpu.toml" ]]; then
+  source "$QUARTET_DIR/agents/lib/toml-python.sh"
+  cpu_python="$(toml_python_bin)" || exit 2
+  cpu_preview="$("$cpu_python" "$QUARTET_DIR/agents/lib/release-cpu.py" "$PROJECT_NAME")" || exit 2
+  echo "Release CPU preview: $cpu_preview"
+fi
+
 # ---------- theme → [names] block -------------------------------------------
 # Resolve the theme into a display name per role (order: design build release
 # medic scribe), then bake a [names] block into the project's config.toml so

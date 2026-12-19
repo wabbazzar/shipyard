@@ -136,6 +136,16 @@ if jq_from_json "$CFG_JSON" -e \
   fi
 fi
 
+# A host can inspect all releases and constrain only explicitly named ones.
+CPU_JSON=null
+if [ -f "$HOME/.config/shipyard/release-cpu.toml" ]; then
+  source "$QUARTET_DIR/agents/lib/toml-python.sh"
+  cpu_python="$(toml_python_bin)" || exit 2
+  cpu_args=("$PROJECT_NAME")
+  if [ "$CHECK_CONFIG" -eq 0 ]; then cpu_args+=("$$"); fi
+  CPU_JSON="$(exec "$cpu_python" "$QUARTET_DIR/agents/lib/release-cpu.py" "${cpu_args[@]}")" || exit 2
+fi
+
 # ---------- --check-config: print effective gates, then stop ----------------
 # STRICTLY read-only: no result files, no events, no claude, no network.
 if [ "$CHECK_CONFIG" -eq 1 ]; then
@@ -143,6 +153,7 @@ if [ "$CHECK_CONFIG" -eq 1 ]; then
   source "$QUARTET_DIR/agents/lib/detect-trunk.sh"
   TRUNK_BRANCH="$(detect_trunk "$CFG_JSON" "$PROJECT_DIR")" || exit 2
   jq -n \
+    --argjson cpu "$CPU_JSON" \
     --arg agent "$ROLE" \
     --arg role "$ROLE" \
     --arg display "$ROLE_DISPLAY" \
@@ -160,7 +171,8 @@ if [ "$CHECK_CONFIG" -eq 1 ]; then
       test_cmd:$test_cmd, typecheck:$typecheck,
       blocking_gate:($cfg.release.blocking_gate // null),
       budgets:{budget_tokens_daily:($cfg.release.budget_tokens_daily // 1000000),
-               wall_clock_sec:$wall, hook_wall_clock_sec:$hookwall}}'
+               wall_clock_sec:$wall, hook_wall_clock_sec:$hookwall}}
+    + (if $cpu then {cpu:$cpu} else {} end)'
   exit 0
 fi
 
@@ -238,6 +250,15 @@ fi
 
 [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" job.start \
   mode="$MODE" project="$PROJECT_NAME" || true
+
+if [ "$CPU_JSON" != null ] && [ -x "$LOG_EVENT" ]; then
+  "$LOG_EVENT" "$SVC" release.cpu mode="$MODE" \
+    "available_cpus=$(jq -r .available_cpus <<<"$CPU_JSON")" \
+    "effective_cpus=$(jq -r .effective_cpus <<<"$CPU_JSON")" \
+    "max_cpus=$(jq -r .max_cpus <<<"$CPU_JSON")" \
+    "pressure_some_avg60=$(jq -r .pressure_some_avg60 <<<"$CPU_JSON")" \
+    "action=$(jq -r .action <<<"$CPU_JSON")" || true
+fi
 
 # ---------- post-merge: deterministic, no Claude ----------------------------
 if [ "$MODE" = "post-merge" ]; then
@@ -354,6 +375,11 @@ else
       result_file:$result_file, wall_clock_budget_sec:$budget_sec,
       initial_worktree:{dirty:$initial_worktree_dirty,status:$initial_worktree_status},
       config:$cfg}')"
+fi
+
+if [ "$CPU_JSON" != null ]; then
+  RUN_CONTEXT="$(jq_from_json "$RUN_CONTEXT" --argjson cpu "$CPU_JSON" '. + {cpu:$cpu,
+    cpu_review:"Check test worker limits and overlapping jobs against the CPU budget. Report risks separately from measured contention. Preserve required checks and stricter limits."}')" || exit 2
 fi
 
 PROMPT="$(cat "$ROLE_FILE")
