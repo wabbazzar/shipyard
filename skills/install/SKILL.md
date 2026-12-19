@@ -100,6 +100,7 @@ can't infer. The genuinely project-specific forks:
 | Does build **auto-merge** or do you merge by hand? (default **no** — opt-in) | `[medic].can_merge` |
 | **Data handling** if datasets are tracked: untrack+push-code-only, or push data to a private repo? | Step 5 |
 | Timer window — overnight for noisy agents; **medic 24/7** if client-facing | `[install.timers]` |
+| Will the owner read requests **cold**, on a phone? If yes, ask for one sentence a stranger would understand about what the product is | `[explain].required = true` + `[explain].about` |
 
 State defaults you're locking (test_cmd, scribe scope, `can_merge=false`,
 `allow_no_ci=false`) so the user only adjudicates real forks. Don't ask things
@@ -121,7 +122,7 @@ load_config_json <dir>/.agents/config.toml | jq .
 Config keys the runners actually read (canonical role IDs; don't invent
 others): `project_name, project_dir, project_owner, branch, dev_port`;
 `[names]`; `[install.timers]`; `[paths].{result_dir,worktree_dir,db}`;
-`[design].{usage_path,...}`;
+`[design].{usage_path,...}`; `[explain].{required,about,writer_attempts}`;
 `[release].{test_cmd,typecheck,budget_hook,budget_daily,is_pwa,...}`;
 `[build].{in_scope_paths,forbidden_paths,fyi_log,budget,budget_incident,wall_clock_sec,allow_no_ci}`;
 `[medic].{poll_interval_sec,sync_to_build,daily_escalation_cap,restart_systemd,restart_cmd,can_merge,probes[],checks[]}`;

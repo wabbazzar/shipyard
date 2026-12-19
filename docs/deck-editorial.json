@@ -851,6 +851,10 @@
       {
         "claim": "A rename can't break a running fleet",
         "proof": "Legacy names keep resolving until each repo is deliberately re-baked — merging a rename is a no-op for running timers."
+      },
+      {
+        "claim": "A request can be read cold",
+        "proof": "With [explain] required, every proposal carries a plain-language explanation. A deterministic lint refuses code, crew names and undefined jargon, and a writer rewrites a refused one until it passes."
       }
     ],
     "open": []

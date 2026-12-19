@@ -96,6 +96,9 @@ preserves the existing preflight.
 - On shared hosts, [preview release CPU pressure and limit selected Linux
   runners](docs/OPERATIONS.md#release-cpu-budget) with a local policy.
 - Keep the shoulder critic opt-in: `install.sh --wire-shoulder`.
+- Set `[explain] required = true` so every request to the owner carries a
+  [plain-language explanation](docs/OPERATIONS.md#plain-language-explanations)
+  that a script has checked for jargon.
 
 The [operations guide](docs/OPERATIONS.md) covers safety controls, probes,
 notifications, environment compatibility names, and release security. The

@@ -191,9 +191,14 @@ source "$QUARTET_DIR/agents/lib/post-run.sh"
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/spawn.sh"
 # shellcheck disable=SC1091
+source "$QUARTET_DIR/agents/lib/explain.sh"
+# shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/detect-trunk.sh"
 CFG_JSON="$(load_config_json "$CONFIG_FILE")" || \
   { echo "failed to parse $CONFIG_FILE" >&2; exit 2; }
+# [explain] required: a repair proposal carries a plain-language `explain`
+# object for the owner (agents/lib/explain-guide.md). Unset = as before.
+explain_config "$CFG_JSON"
 
 # Cherry-pick fields we need into shell vars (jq -r is fine here).
 PROJECT_NAME="$(echo "$CFG_JSON" | jq -r '.project_name // ""')"
@@ -1440,6 +1445,41 @@ while [ "$i" -lt "$N_CLASS" ]; do
       freeze_handled_repair "$iid"
       push_action "$(jq -n --arg iid "$iid" --arg pid "$PROPOSAL_ID" \
         '{incident_id:$iid, action:"propose_repair", outcome:"proposed", proposal_id:$pid}')"
+
+      # [explain] required: this proposal is a request to the owner, and the
+      # classifier wrote it for the next agent. One single-purpose writer call
+      # produces the owner's version, held to the same lint as a design
+      # proposal's. It runs after the page and the bookkeeping above, so a slow
+      # model never delays either. Only a NEW proposal reaches here, so a unit
+      # that stays red is explained once. Never fatal: without one the
+      # proposal still stands and the event says outcome=missing.
+      if [ "$EXPLAIN_REQUIRED" = "true" ]; then
+        REPAIR_ASK="$(jq -cn --arg project "$PROJECT_NAME" --arg about "$EXPLAIN_ABOUT" \
+          --argjson p "$REPAIR_PROPOSAL" --arg thin "$EV_THIN" --arg iid "$iid" \
+          --slurpfile detected "$INCIDENTS_FILE" \
+          '{project:$project, about:$about,
+            kind:"repair request from the on-call crew, the watcher that checks every few minutes for things that broke",
+            title:$p.title, what_failed:$p.suggested_scope, likely_cause:$p.rationale,
+            cause_confirmed:false, evidence_captured:($thin != "yes"),
+            classified:($p.evidence | .[0:1500]),
+            detected:(([$detected[0][]? | select(.incident_id == $iid)] | first // {})
+                      | tostring | .[0:1500])}' 2>/dev/null)"
+        [ -n "$REPAIR_ASK" ] || REPAIR_ASK="$REPAIR_PROPOSAL"
+        if explain_write "$REPAIR_ASK" --title "$summary" --names "$EXPLAIN_NAMES" \
+            --attempts "$EXPLAIN_ATTEMPTS" --model "$MODEL" --harness "$HARNESS" \
+            --provider "$PROVIDER" --log "$LOG_FILE" --timeout 180 \
+          && explain_store "$MENTAT_RESULT" "$PROPOSAL_ID" "$EXPLAIN_JSON"; then
+          REPAIR_EXPLAIN="written"
+        else
+          REPAIR_EXPLAIN="missing"
+          echo "[medic] no acceptable explanation for $PROPOSAL_ID: $(tr '\n' ' ' <<<"${EXPLAIN_ERRORS:-}")" >> "$LOG_FILE"
+        fi
+        [[ "$TOKENS" =~ ^[0-9]+$ ]] || TOKENS=0
+        TOKENS=$(( TOKENS + ${EXPLAIN_TOKENS:-0} ))
+        [ -x "$LOG_EVENT" ] && QUARTET_ROLE=design "$LOG_EVENT" "$DESIGN_SVC" \
+          design.proposal.explained project="$PROJECT_NAME" proposal_id="$PROPOSAL_ID" \
+          outcome="$REPAIR_EXPLAIN" || true
+      fi
       ;;
 
     *)

@@ -156,6 +156,44 @@ Only the `id` is matched, and it must equal the request's id exactly. With the
 key unset the file is ignored; a missing file or a malformed line closes
 nothing and never fails the run.
 
+### Plain-language explanations
+
+A proposal is written for the agent that will build it. An owner who last
+thought about the project days ago has to decide on it anyway. Set
+
+```toml
+[explain]
+required = true
+about = "A workout app: it turns a training goal into workouts and tracks progress."
+```
+
+and every request to the owner also carries an `explain` object: the request in
+short, what is wrong today, what approving changes, what denying costs, the
+risk, and a definition for each unfamiliar word in the title.
+`agents/lib/explain-guide.md` is the authoring guide. The design crew writes
+the explanation while it drafts; a repair proposal from medic gets one from a
+single-purpose writer call after the page is sent.
+
+`agents/lib/explain.py` accepts or refuses each explanation with no model
+involved: plain sentences inside length limits, nothing shaped like code, no
+crew display names, listed jargon defined, and every unfamiliar title term
+defined. A refused one goes to the writer along with the reasons
+(`writer_attempts`, default `2`; `0` never calls the writer). A proposal is
+never dropped for want of an explanation. `design.proposal.explained` records
+the `outcome` (`inline`, `repaired`, `written` or `missing`), and the writer's
+tokens count against the role's daily budget. `about` is one sentence on what
+the project is, for a cold reader; it falls back to `[design] north_star`.
+
+A host dashboard can get the same object for any other request it shows:
+
+```bash
+agents/lib/explain.sh --ask request.json --title "<title>" --names "<crew names, comma-separated>"
+```
+
+It prints `{"explain":{...},"tokens":N}` and exits 0, or `{"errors":[...]}`
+and exits 1. The request is any JSON object; `project`, `about`, `kind` and
+`title` help most.
+
 Release can opt into its daily dependency, header, and recent-secret sweep via
 `[release.security]`. A blocking gate and `verify_gate` can require the real
 test/typecheck commands after the model verdict. The exact role behavior and

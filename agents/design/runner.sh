@@ -17,7 +17,12 @@
 # <project>/tmp/<project>-mentat-result.json, schema:
 #   {ts, project, proposals:[{id,type,title,rationale,evidence,
 #                             suggested_scope,severity,status:"open",
-#                             signal_ids:[<source signal ids, e.g. fyi ids>]}]}
+#                             signal_ids:[<source signal ids, e.g. fyi ids>],
+#                             approval_action, explain}]}
+# approval_action is the model's one sentence on what approving builds.
+# explain is the plain-language explanation for the owner; it is written only
+# under `[explain] required = true` (agents/lib/explain-guide.md) and only
+# stored once agents/lib/explain.py accepts it.
 # signal_ids marks which source signals a proposal handled; collectors.sh drops
 # those signals next run so mentat never re-proposes already-addressed work.
 # id = mentat:<project>:<8 hex of sha256(ts+title)>.
@@ -175,6 +180,8 @@ COLLECTORS="$SCRIPT_DIR/collectors.sh"
 source "$QUARTET_DIR/agents/lib/load-config.sh"
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/spawn.sh"
+# shellcheck disable=SC1091
+source "$QUARTET_DIR/agents/lib/explain.sh"
 CFG_JSON="$(load_config_json "$CONFIG_FILE")" || \
   { echo "failed to parse $CONFIG_FILE" >&2; exit 2; }
 
@@ -205,6 +212,10 @@ FYI_CLOSURES_LOG="$(jq_from_json "$CFG_JSON" -r '
   then .design.fyi_closures_log else "" end')"
 [[ "$BUDGET_TOKENS" =~ ^[0-9]+$ ]] || BUDGET_TOKENS=1000000
 [[ "$MAX_OPEN" =~ ^[0-9]+$ ]] || MAX_OPEN=1
+# [explain] required: every proposal carries a plain-language `explain` object
+# for the owner, written to agents/lib/explain-guide.md and accepted by
+# agents/lib/explain.py. Unset = the prompt, result file and events of before.
+explain_config "$CFG_JSON"
 
 EVENTS_DIR="${QUARTET_EVENTS_DIR:-$QUARTET_DIR/data/events}"
 
@@ -344,7 +355,25 @@ RUN_CONTEXT="$(jq -n \
   '{project_name:$name, project_dir:$dir, timestamp:$ts, north_star:$north,
     max_new_proposals:$max, telemetry:$summary, config:$cfg}')"
 
-PROMPT="$(cat "$ROLE_FILE")
+EXPLAIN_SECTION=""
+if [ "$EXPLAIN_REQUIRED" = "true" ]; then
+  EXPLAIN_SECTION="
+
+---
+
+PLAIN-LANGUAGE EXPLANATION (one more required key on every proposal)
+
+Add the key \"explain\" to every proposal object, written to the guide below. A
+script checks it before the owner sees the proposal, and one that breaks the
+guide is sent back to be rewritten.
+What this project is, for the cold reader: ${EXPLAIN_ABOUT:-${NORTH_STAR:-(not stated; describe it by what it does)}}
+Crew names this owner may not remember (never in the prose; define one in
+\"words\" only when your title uses it): ${EXPLAIN_NAMES:-none}
+
+$(cat "$QUARTET_DIR/agents/lib/explain-guide.md")"
+fi
+
+PROMPT="$(cat "$ROLE_FILE")$EXPLAIN_SECTION
 
 ---
 
@@ -402,9 +431,14 @@ TOKENS="$SPAWN_TOKENS"
 # preserving existing proposals. Prints the NEW proposals as JSONL; the dropped
 # restatements go to $DEDUPED_FILE as JSONL.
 DEDUPED_FILE="$(mktemp "${TMPDIR:-/tmp}/design-deduped.XXXXXX")"
+# Proposals whose drafted explanation was refused, one JSON object per line:
+# {id, errors:[...], draft}. Filled only under [explain] required.
+EXPLAIN_TODO_FILE="$(mktemp "${TMPDIR:-/tmp}/design-explain.XXXXXX")"
 NEW_PROPOSALS="$(
   RESULT_FILE="$RESULT_FILE" PROJECT_NAME="$PROJECT_NAME" \
   DEDUPED_FILE="$DEDUPED_FILE" PROPOSAL_SIMILARITY="$PROPOSAL_SIMILARITY" \
+  EXPLAIN_REQUIRED="$EXPLAIN_REQUIRED" EXPLAIN_NAMES="$EXPLAIN_NAMES" \
+  EXPLAIN_TODO_FILE="$EXPLAIN_TODO_FILE" \
   PROPOSAL_LIB="$QUARTET_DIR/agents/lib" \
   TS="$(now_iso)" AVAILABLE="$AVAILABLE" CLAUDE_TEXT="$RESULT_TEXT" \
   python3 - <<'PY' 2>>"$LOG_FILE"
@@ -417,11 +451,15 @@ available   = int(os.environ.get("AVAILABLE", "3"))
 raw         = os.environ.get("CLAUDE_TEXT", "")
 sys.path.insert(0, os.environ["PROPOSAL_LIB"])
 from proposal_dedup import find_duplicate
+import explain as explain_lib
 try:
     similarity = float(os.environ.get("PROPOSAL_SIMILARITY", "0.5"))
 except ValueError:
     similarity = 0.5
 deduped = []
+explain_required = os.environ.get("EXPLAIN_REQUIRED") == "true"
+crew_names = [n for n in os.environ.get("EXPLAIN_NAMES", "").split(",") if n]
+explain_todo = []
 
 # strip fenced JSON markers if the model added them
 m = re.search(r"\[.*\]", raw, re.S)
@@ -478,6 +516,19 @@ for p in proposals:
     if duplicate:
         deduped.append({"title": title, "matches": duplicate[0], "reason": duplicate[1]})
         continue
+    # The owner-facing parts. approval_action: the one sentence on what
+    # approving builds. explain: stored only when the lint accepts it; a
+    # refused or absent one is handed to the writer below.
+    action = p.get("approval_action")
+    if isinstance(action, str) and action.strip():
+        obj["approval_action"] = " ".join(action.split())[:400]
+    if explain_required:
+        problems = explain_lib.lint(p.get("explain"), title, crew_names)
+        if problems:
+            explain_todo.append({"id": pid, "errors": problems,
+                                 "draft": explain_lib.clean(p.get("explain"))})
+        else:
+            obj["explain"] = explain_lib.clean(p.get("explain"))
     added.append(obj)
     existing_titles.add(title)
     if len(added) >= max(0, available):
@@ -490,6 +541,11 @@ with open(result_file, "w") as f:
 with open(os.environ["DEDUPED_FILE"], "w") as f:
     for row in deduped:
         f.write(json.dumps(row) + "\n")
+kept = {obj["id"] for obj in added}
+with open(os.environ["EXPLAIN_TODO_FILE"], "w") as f:
+    for row in explain_todo:
+        if row["id"] in kept:
+            f.write(json.dumps(row) + "\n")
 for obj in added:
     sys.stdout.write(json.dumps(obj) + "\n")
 PY
@@ -513,6 +569,44 @@ if [ -n "$NEW_PROPOSALS" ]; then
 fi
 echo "[$SVC] drafted $N_NEW new proposal(s), tokens=$TOKENS" >> "$LOG_FILE"
 
+# --- plain-language explanations the lint refused ---------------------------
+# The drafting model wrote each explanation inline. One that broke the guide
+# (or was left out) gets a single-purpose writer call, told exactly what was
+# refused. A proposal is never dropped for want of one: it is stored without
+# `explain` and a design.proposal.explained event says outcome=missing.
+EXPLAIN_STATUS=""
+if [ "$EXPLAIN_REQUIRED" = "true" ]; then
+  [[ "$TOKENS" =~ ^[0-9]+$ ]] || TOKENS=0
+  while IFS= read -r todo; do
+    [ -n "$todo" ] || continue
+    TODO_ID="$(jq -r '.id' <<<"$todo")"
+    TODO_ERRORS="$(jq -r '.errors[:12][]' <<<"$todo")"
+    TODO_LINE="$(printf '%s\n' "$NEW_PROPOSALS" | jq -c --arg id "$TODO_ID" 'select(.id == $id)' | head -1)"
+    [ -n "$TODO_LINE" ] || continue
+    echo "[$SVC] explanation for $TODO_ID refused: $(tr '\n' ' ' <<<"$TODO_ERRORS")" >> "$LOG_FILE"
+    TODO_ASK="$(jq -cn --arg project "$PROJECT_NAME" \
+      --arg about "${EXPLAIN_ABOUT:-$NORTH_STAR}" --argjson p "$TODO_LINE" \
+      '{project:$project, about:$about,
+        kind:"proposal from the design crew, the nightly job that suggests what to build or fix",
+        title:$p.title, type:$p.type, rationale:$p.rationale, evidence:$p.evidence,
+        suggested_scope:$p.suggested_scope, approval_action:($p.approval_action // ""),
+        severity:$p.severity}')"
+    if explain_write "$TODO_ASK" --title "$(jq -r '.title' <<<"$TODO_LINE")" \
+        --names "$EXPLAIN_NAMES" --draft "$(jq -c '.draft // empty' <<<"$todo")" \
+        --errors "$TODO_ERRORS" --attempts "$EXPLAIN_ATTEMPTS" \
+        --model "$MODEL" --harness "$HARNESS" --provider "$PROVIDER" \
+        --log "$LOG_FILE" --timeout 180 \
+      && explain_store "$RESULT_FILE" "$TODO_ID" "$EXPLAIN_JSON"; then
+      EXPLAIN_STATUS="$EXPLAIN_STATUS$TODO_ID repaired"$'\n'
+    else
+      EXPLAIN_STATUS="$EXPLAIN_STATUS$TODO_ID missing"$'\n'
+      echo "[$SVC] no acceptable explanation for $TODO_ID: $(tr '\n' ' ' <<<"$EXPLAIN_ERRORS")" >> "$LOG_FILE"
+    fi
+    TOKENS=$(( TOKENS + ${EXPLAIN_TOKENS:-0} ))
+  done < "$EXPLAIN_TODO_FILE"
+fi
+rm -f "$EXPLAIN_TODO_FILE"
+
 # --- emit one design.proposal.opened per NEW proposal -----------------------
 # The run's full token usage rides the LAST opened event only, so summing
 # today's design.* tokens for the budget gate never double-counts a run.
@@ -527,6 +621,13 @@ while IFS= read -r line; do
   [ "$i" -eq "$N_NEW" ] && ev_tokens="$TOKENS"
   emit_event design.proposal.opened project="$PROJECT_NAME" \
     proposal_id="$PID" type="$PTYPE" severity="$PSEV" tokens="$ev_tokens"
+  if [ "$EXPLAIN_REQUIRED" = "true" ]; then
+    # inline = the drafting model's own; repaired = rewritten by the writer;
+    # missing = neither was accepted, the owner sees no explanation yet.
+    PEXPLAIN="$(awk -v id="$PID" '$1 == id { print $2; exit }' <<<"$EXPLAIN_STATUS")"
+    emit_event design.proposal.explained project="$PROJECT_NAME" \
+      proposal_id="$PID" outcome="${PEXPLAIN:-inline}"
+  fi
 done <<<"$NEW_PROPOSALS"
 
 finish ok proposals="$N_NEW" tokens="$TOKENS"
