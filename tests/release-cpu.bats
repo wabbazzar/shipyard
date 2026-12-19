@@ -4,6 +4,11 @@ setup() {
   quartet_setup
   make_stub systemctl 0
   make_stub notify.sh 0
+  # The installer refuses to run without its dependencies on PATH, and a
+  # machine that only runs the tests has no model CLI installed.
+  make_stub claude 0
+  make_stub gh 0
+  make_stub crontab 0 ""
   project="$(make_fixture_project sample)"
   { echo 'branch = "main"'; cat "$project/.agents/config.toml"; } > "$project/new"
   mv "$project/new" "$project/.agents/config.toml"
