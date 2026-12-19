@@ -44,7 +44,7 @@ agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   nine shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
-tests/                    bats suite (1087 tests, ~80s)
+tests/                    bats suite (1089 tests, ~80s)
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ```
 
@@ -94,7 +94,7 @@ the pre-change code first. `tests/helpers.bash` gives you a PATH shim
 - Never call bare `claude -p` — a bats case (`tests/token-caps.bats`) asserts
   every invocation carries a wall-clock timeout and a token cap.
 - Generated units inherit nothing from the shell, so any new env knob must be
-  baked into the unit by `install.sh` *and* documented in the README table.
+  baked into the unit by `install.sh` *and* documented in the `docs/OPERATIONS.md` env table.
 
 ## Safety posture
 
