@@ -40,6 +40,7 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           proposal_dedup.py incident-recovery.sh
                           hygiene-section.md work-items.py
                           explain.py explain.sh explain-guide.md
+                          release-cpu.py
 agents/build/work-queue.py  approved work items → tickets → builds (docs/work-items.md)
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   nine shared skills + install skill + gates template
