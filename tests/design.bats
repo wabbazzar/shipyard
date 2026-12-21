@@ -132,6 +132,28 @@ PY
     | .state=="available" and .reason=="ok" and .configured==false' >/dev/null
 }
 
+@test "collectors read a host-managed caddy journal without query strings" {
+  P="$(make_fixture_project caddycol names-spacetime.toml)"
+  printf '\n[[medic.probes]]\nname = "api"\nurl = "https://api.example.test/health"\n' >> "$P/.agents/config.toml"
+  cat > "$SHIM_BIN/journalctl" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in *" --user "*) exit 0 ;; esac
+printf '%s\n' \
+  '{"request":{"host":"example.test","uri":"/login?token=secret"},"status":200}' \
+  '{"request":{"host":"api.example.test","uri":"/api/x"},"status":500}' \
+  '{"request":{"host":"other.test","uri":"/z"},"status":200}' \
+  'not json'
+STUB
+  chmod +x "$SHIM_BIN/journalctl"
+  run bash -c "QUARTET_DIR='$QUARTET_ROOT' QUARTET_EVENTS_DIR='$EVENTS_DIR' \
+    bash '$QUARTET_ROOT/$COLLECTORS' --project '$P' --json"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.sources.caddy
+    | .available and .domain == "api.example.test" and .requests == 2
+      and .paths == {"/login": 1, "/api/x": 1}' >/dev/null
+  [[ "$output" != *secret* ]]
+}
+
 @test "collectors preserve job.end failure reason in examples" {
   P="$(make_fixture_project mentreason names-spacetime.toml)"
   EVENT_SOURCE="$(events_file)"

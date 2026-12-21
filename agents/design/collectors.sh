@@ -7,7 +7,8 @@
 #   source collectors.sh; collect_signals <project-dir> [days]   # -> JSON
 #
 # Sources (ALL read-only; each degrades gracefully when absent):
-#   1. caddy access log via `journalctl --user -u caddy -o cat` — per-path
+#   1. caddy access log via `journalctl --user -u caddy -o cat`, or the system
+#      journal's caddy unit when the user unit has none — per-path
 #      request counts for the project's domain, IF the domain is derivable
 #      from a medic probe URL in the config; otherwise skipped.
 #   2. the quartet event stream ($QUARTET_EVENTS_DIR, else
@@ -381,12 +382,19 @@ collect_signals() {
   if command -v journalctl >/dev/null 2>&1 && [ -n "$domain" ]; then
     local caddy_raw
     caddy_raw="$(journalctl --user -u caddy -o cat --since "24 hours ago" 2>/dev/null || true)"
+    # A host-managed Caddy logs to the system journal (readable through adm).
+    [ -n "$caddy_raw" ] ||
+      caddy_raw="$(journalctl -u caddy -o cat --since "24 hours ago" 2>/dev/null || true)"
     if [ -n "$caddy_raw" ]; then
       caddy_summary="$(printf '%s\n' "$caddy_raw" | jq -R 'fromjson?' 2>/dev/null | jq -s --arg host "$domain" '
-        [ .[] | select((.request.host // "") == $host) ] as $h
+        # The probe host, its subdomains and its parent domain (api.x and x).
+        # Query strings are dropped: they can carry tokens.
+        def path: (.request.uri // "/") | split("?")[0];
+        [ .[] | (.request.host // "") as $req
+          | select($req != "" and ($req == $host or ($req | endswith("." + $host)) or ($host | endswith("." + $req)))) ] as $h
         | { available: true, domain: $host, requests: ($h | length),
-            paths: (reduce $h[] as $e ({}; .[$e.request.uri // "/"] += 1)),
-            examples: [ $h[] | {uri:(.request.uri // null), status:(.status // null)} ] | (.[0:5]) }' \
+            paths: (reduce $h[] as $e ({}; .[$e | path] += 1)),
+            examples: [ $h[] | {uri: path, status:(.status // null)} ] | (.[0:5]) }' \
         2>/dev/null || echo "{\"available\":false,\"reason\":\"parse\"}")"
       # If nothing matched the host, still report available with zeroed counts.
       [ -n "$caddy_summary" ] || caddy_summary="{\"available\":true,\"domain\":\"$domain\",\"requests\":0,\"paths\":{},\"examples\":[]}"
