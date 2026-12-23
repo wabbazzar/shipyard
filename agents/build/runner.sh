@@ -69,6 +69,16 @@ if ! jq_from_json "$CFG_JSON" -e '
 fi
 RECONCILE_TRUNK="$(jq_from_json "$CFG_JSON" -r '.build.reconcile_trunk // false')"
 
+# Replaces the live preflight's `git push origin <trunk>` for projects whose
+# trunk refuses direct pushes (commits must go through CI first).
+if ! jq_from_json "$CFG_JSON" -e '
+  if ((.build // {}) | has("trunk_push_cmd"))
+  then (.build.trunk_push_cmd | type == "string" and length > 0) else true end' >/dev/null; then
+  echo "build.trunk_push_cmd must be a non-empty string" >&2
+  exit 2
+fi
+TRUNK_PUSH_CMD="$(jq_from_json "$CFG_JSON" -r '.build.trunk_push_cmd // ""')"
+
 PROJECT_NAME="$(jq_from_json "$CFG_JSON" -r '.project_name')"
 
 # Canonical role identity + resolved display name (svc string). Legacy
@@ -142,6 +152,14 @@ if [ "$MODE" = "live" ] || [ "$MODE" = "dry-run" ]; then
     mode="$MODE" project="$PROJECT_NAME" || true
 
   cd "$PROJECT_DIR"
+
+  push_trunk() {
+    if [ -n "$TRUNK_PUSH_CMD" ]; then
+      timeout 300 bash -c "$TRUNK_PUSH_CMD"
+    else
+      git push origin "$TRUNK_BRANCH"
+    fi
+  }
 
   # Pre-flight: live only. dry-run does no git ops, so skip.
   if [ "$MODE" = "live" ]; then
@@ -302,7 +320,7 @@ print("; ".join(lines)[:300])'
         exit 1
       }
       if [ -n "$LOCAL_COMMITS" ]; then
-        GIT_OUTPUT="$(git push origin "$TRUNK_BRANCH" 2>&1)"
+        GIT_OUTPUT="$(push_trunk 2>&1)"
         GIT_RC=$?
         printf '%s\n' "$GIT_OUTPUT" >> "$LOG_FILE"
         if [ "$GIT_RC" -ne 0 ]; then
@@ -314,9 +332,10 @@ print("; ".join(lines)[:300])'
     git fetch origin "$TRUNK_BRANCH" --quiet 2>>"$LOG_FILE" || true
     if [ -n "$(git rev-list "origin/$TRUNK_BRANCH..$TRUNK_BRANCH" 2>/dev/null)" ]; then
       echo "[$SVC] pushing local $TRUNK_BRANCH ahead-of-origin commits" >> "$LOG_FILE"
-      git push origin "$TRUNK_BRANCH" >> "$LOG_FILE" 2>&1 || {
+      push_trunk >> "$LOG_FILE" 2>&1 || {
         [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" job.end \
-          mode="$MODE" status="abort" reason="push_failed" || true
+          mode="$MODE" status="abort" reason="push_failed" \
+          ${TRUNK_PUSH_CMD:+detail="$(tail -n 3 "$LOG_FILE" | tr '\n' ' ' | cut -c1-300)"} || true
         exit 1
       }
     fi

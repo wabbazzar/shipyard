@@ -367,3 +367,64 @@ exec "$REAL_GIT" "$@"'
   ! events_json | grep -q SYNTHETIC_POLICY_SECRET
   no_model
 }
+
+# Projects whose trunk only takes CI-tested commits refuse a direct push.
+protect_trunk() {
+  printf '#!/bin/sh\nwhile read -r _ _ ref; do [ "$ref" = refs/heads/main ] && { echo "direct pushes are off" >&2; exit 1; }; done\nexit 0\n' \
+    > "$ORIGIN/hooks/pre-receive"
+  chmod +x "$ORIGIN/hooks/pre-receive"
+}
+
+push_cmd() {
+  fixture_replace_in_place "$P/.agents/config.toml" '^wall_clock_sec = 60$' "wall_clock_sec = 60\ntrunk_push_cmd = $1"
+  git -C "$P" add .agents/config.toml
+  git -C "$P" commit -qm push-cmd
+}
+
+@test "trunk push command: replaces the direct push with and without reconciliation" {
+  push_cmd '"git push -q origin HEAD:refs/heads/land/fixture"'
+  git -C "$P" push -q origin main
+  git -C "$B" pull -q --ff-only
+  for setting in unset true; do
+    if [ "$setting" = true ]; then flag true; fi
+    protect_trunk
+    commit_file "$P" "LOCAL-$setting" local
+    run run_runner build "$P" --mode live
+    [ "$status" -eq 0 ]
+    [ "$(git --git-dir="$ORIGIN" rev-parse land/fixture)" = "$(git -C "$P" rev-parse HEAD)" ]
+    ! event_reason push_failed >/dev/null
+    # Let the fixture stand in for CI landing the commit.
+    rm "$ORIGIN/hooks/pre-receive"
+    git -C "$P" push -q origin main
+    git -C "$B" pull -q --ff-only
+  done
+  no_model
+}
+
+@test "trunk push command: failure is nonzero with the command's detail" {
+  push_cmd '"echo checks failed on the pull request >&2; exit 1"'
+  run run_runner build "$P" --mode live
+  [ "$status" -eq 1 ]
+  event_reason push_failed | jq -e '.detail|contains("checks failed")' >/dev/null
+  no_model
+}
+
+@test "trunk push command: not run when trunk has nothing unpushed" {
+  push_cmd "\"touch '$BATS_TEST_TMPDIR/ran'\""
+  git -C "$P" push -q origin main
+  run run_runner build "$P" --mode live
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TEST_TMPDIR/ran" ]
+  no_model
+}
+
+@test "trunk push command: non-string or empty value is a config error" {
+  push_cmd true
+  run run_runner build "$P" --check-config
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'trunk_push_cmd must be a non-empty string'* ]]
+  fixture_replace_in_place "$P/.agents/config.toml" '^trunk_push_cmd = true$' 'trunk_push_cmd = ""'
+  run run_runner build "$P" --check-config
+  [ "$status" -eq 2 ]
+  no_model
+}
