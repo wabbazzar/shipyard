@@ -82,6 +82,9 @@ never rebased or force-pushed. If reconciliation changes project configuration,
 the run stops so the next invocation loads the new gates. Unset or `false`
 preserves the existing preflight.
 
+If the remote trunk refuses direct pushes, set `[build].trunk_push_cmd` to the
+command that sends local commits through your checks instead.
+
 ## Operate it
 
 - Run `shipyard status` from an installed project to inspect jobs and drift.
