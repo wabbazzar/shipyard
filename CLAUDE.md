@@ -145,6 +145,10 @@ So: **commit to `main`, in this checkout, in small verified steps.** Every gate
 still applies per commit (`bats tests/`, leak-check, deck-fresh, check-syntax);
 "no branches" is not "no gates", and a red gate still never gets committed.
 
+**The build crew is the exception.** From level 4 up its runner gives every build
+a worktree under `.worktrees/` and opens the pull request itself
+(`agents/lib/build-worktree.sh`). A build stays in the folder it was started in.
+
 **Two agents at once → coordinate, don't isolate.** Check `git status` and
 `git log --oneline -3` before you start and before every commit; if another
 session has uncommitted work in the tree, scope your `git add` to your own files
