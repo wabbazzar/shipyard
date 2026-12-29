@@ -111,9 +111,9 @@ PROSE_FIELDS = (
     "required_evidence",
     "remediation",
 )
-# Keep these content signatures exactly aligned with scripts/leak-check.sh.
-# The ledger validator cannot invoke that repository-scoped Git scanner against
-# arbitrary project files, so the shared contract is mirrored deliberately.
+# A copy of the first rules of the gate kit's scanner, kit/gates/shipyard-gates.py.
+# That one reads Git content and cannot be asked about a single ledger record. It
+# has more rules than these; change a rule that both have in both places.
 SECRET_PATTERNS = (
     re.compile(r"\+1(?!555)[0-9]{9}"),
     re.compile(r"/home/(?!user\b|\.local)[a-z][a-z0-9_-]+"),

@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""shipyard-gates.py: the commit, push and CI checks of a Shipyard project.
+
+Shipyard installs this file as scripts/shipyard-gates.py and replaces it on every
+install, so do not edit the copy. Settings go under [gates] in .agents/config.toml.
+
+  secrets [SCOPE]      only scan: --tree (tracked files, the default), --staged or --push [REMOTE URL]
+  commit               scan what is staged for a commit
+  message FILE         scan a commit message; a "fix:" commit must change a test
+  push [REMOTE URL]    scan every commit the remote lacks, then run typecheck and test_cmd
+  ci [--base REV]      scan every tracked file and every commit since REV, then the same
+  self-test            plant one example of each rule and check that it is found
+  hook NAME [ARG...]   what the installed Git hooks run
+
+Exit 0 pass, 1 blocked, 2 could not run. Git stops the commit or push on 1 and 2.
+A finding names the file, line and rule. It never shows the text that matched.
+"""
+import os
+import sys
+
+# scripts/ may hold a file named like a standard module. Never import from there.
+sys.path[:] = [entry for entry in sys.path if entry != os.path.dirname(os.path.realpath(__file__))]
+
+import argparse
+import contextlib
+import functools
+import re
+import subprocess
+import tempfile
+import traceback
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+if sys.version_info < (3, 11):  # no tomllib; a newer Python may be installed beside this one
+    for name in ("python3.13", "python3.12", "python3.11"):
+        with contextlib.suppress(OSError):
+            os.execvp(name, [name, *sys.argv])
+    print("gates: could not run: this needs Python 3.11 or newer on PATH", file=sys.stderr)
+    sys.exit(2)
+
+import tomllib
+
+CONFIG = ".agents/config.toml"
+MARKER = "leak-allow"
+GIT_ENV = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+LONG = "a1B2c3D4e5" * 6
+
+# Rule, the profile it starts at, pattern, example. Examples are split in two so
+# that this file passes its own scan. "private-file" is matched against the path.
+RULES = [
+    ("private-key", "secrets", rb"-----BEGIN[ A-Z0-9]{0,40}PRIVATE KEY(?: BLOCK)?-----",
+     "-----BEGIN RSA PRIVATE" " KEY-----"),
+    ("anthropic-key", "secrets", rb"sk-ant-[\w-]{8,}", "sk-" "ant-" + LONG),
+    ("openai-key", "secrets", rb"(?<![A-Za-z0-9])sk-(?:(?:proj|svcacct|admin)-[\w-]{20,}|[A-Za-z0-9]{32,})",
+     "sk-" "proj-" + LONG),
+    ("github-token", "secrets", rb"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}", "github" "_pat_" + LONG),
+    ("gitlab-token", "secrets", rb"glpat-[\w-]{20,}", "glpat" "-" + LONG),
+    ("aws-key", "secrets", rb"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])", "AK" "IA" + "Q7" * 8),
+    ("google-key", "secrets", rb"AIza[\w-]{35}|GOCSPX-[\w-]{28}", "AI" "za" + LONG[:35]),
+    ("slack-token", "secrets", rb"xox[abeoprs]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/]{30,}",
+     "xox" "b-" + LONG),
+    ("stripe-key", "secrets", rb"[rs]k_live_[A-Za-z0-9]{20,}", "sk_" "live_" + LONG),
+    ("npm-token", "secrets", rb"npm_[A-Za-z0-9]{36}", "npm" "_" + LONG),
+    ("pypi-token", "secrets", rb"pypi-[\w-]{50,}", "pypi" "-" + LONG),
+    ("sendgrid-key", "secrets", rb"SG\.[\w-]{16,32}\.[\w-]{32,64}", "SG" "." + LONG[:22] + "." + LONG[:43]),
+    ("huggingface-token", "secrets", rb"\bhf_[A-Za-z0-9]{30,}", "hf" "_" + LONG),
+    ("telegram-token", "secrets", rb"(?<![0-9])[0-9]{8,10}:AA[\w-]{33}", "123456789" ":AA" + LONG[:33]),
+    # Not a password: a variable, a placeholder, the user name again, or fewer than four characters.
+    ("credential-url", "secrets", rb"(?i)(?<=[a-z0-9])://([^\s/:@\"'`<>]{0,64}):(?![$#{\[<*]|%[sv(]"
+                                  rb"|(?:\1|password|passwd|pass|pwd|secret|token|changeme|x+|\.+|your[\w-]*)@)"
+                                  rb"[^\s/@\"'`<>]{4,128}@", "https://app:" "hunter22@db.example.com"),
+    ("private-file", "secrets",
+     rb"(?i)(?:^|/)(?![^/]*(?:example|sample|template)[^/]*$)(?:\.env(?:[._-][^/]*)?|[^/]+\.env"
+     rb"|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|ppk|p12|pfx|jks|keystore|kdbx?)"
+     rb"|\.(?:netrc|pgpass|pypirc|htpasswd|git-credentials)|(?:credentials|secrets?)\.(?:json|ya?ml|toml|ini)"
+     rb"|(?:client_secret|service[-_]account)[^/]*\.json|(?:cookies|storage[-_]?state)\.(?:json|txt))$", ".env"),
+    ("home-path", "public", rb"/home/(?!user\b|\.local)[a-z][a-z0-9_-]+"
+                            rb"|/Users/(?!(?:you|user|name|username|me|Shared)\b)[A-Za-z][\w.-]+", "/home" "/alice"),
+    ("private-email", "public", rb"(?i)(?<=[\w.%+-])@(?:gmail|googlemail|yahoo|outlook|hotmail|icloud|proton"
+                                rb"|protonmail|aol|gmx|fastmail)\.[a-z]+", "alice" "@gmail.com"),
+    ("real-phone-number", "public", rb"\+1(?!555)[0-9]{9}", "+1" "2065550123"),
+    ("tailnet-host", "public", rb"(?<=[a-z0-9-])\.ts\.net", "box.tail1234" ".ts.net"),
+    ("signal-uuid-pair", "public", rb"sourceUuid.{0,40}[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
+     "sourceUuid=0123" "4567-89ab-cdef-0123-456789abcdef"),
+]
+
+
+class CannotRun(Exception):
+    """The check did not happen, so it must not count as a pass."""
+
+
+def git(*args, data=b"", otherwise=None):
+    """Git's output, or `otherwise` when Git fails. Git's own messages are dropped: they can quote a secret."""
+    try:
+        done = subprocess.run(["git", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=GIT_ENV)
+    except FileNotFoundError:
+        raise CannotRun("git is not on PATH") from None
+    if done.returncode and otherwise is None:
+        raise CannotRun(f"git {args[0]} failed")
+    return otherwise if done.returncode else done.stdout
+
+
+def git_path(*args, otherwise=None):
+    return os.fsdecode(git(*args, otherwise=otherwise).removesuffix(b"\n"))
+
+
+def commit_id(name):
+    """The commit a name stands for, or nothing when this checkout does not have it."""
+    return git("rev-parse", "-q", "--verify", f"{name}^{{commit}}", otherwise=b"").strip()
+
+
+@functools.cache
+def reader():
+    """One process that reads every object."""
+    return subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, env=GIT_ENV)
+
+
+def read(oid):
+    pipe = reader()
+    pipe.stdin.write(oid + b"\n")
+    pipe.stdin.flush()
+    header = pipe.stdout.readline().split()  # "<id> <kind> <size>" or "<id> missing"
+    data = pipe.stdout.read(int(header[2]) + 1) if len(header) == 3 else b""  # Git adds a newline
+    if not data or len(data) <= int(header[2]):
+        raise CannotRun("Git cannot read one of its own objects; run git fsck")
+    return data[:-1]
+
+
+def changed_files(*command, data=b""):
+    """(commit, path, blob id) of each file that a Git diff command says was added or changed."""
+    commit, parts = b"", iter(git(*command, "--raw", "-z", "--no-renames", "--no-abbrev", data=data).split(b"\0")[:-1])
+    for part in parts:
+        if not part.startswith(b":"):
+            commit = part
+            continue
+        path, fields = next(parts), part.lstrip(b":").split()
+        sides = len(fields) // 2  # a merge lists every parent, then the result
+        if fields[sides - 1] not in (b"000000", b"160000"):  # deleted, submodule
+            yield commit, path, fields[-2]
+
+
+def committed_files(commits):
+    # -c lists what a merge itself changed, not what it brought in from either side.
+    return changed_files("diff-tree", "--stdin", "-r", "-c", "--root", data=b"".join(commit + b"\n" for commit in commits))
+
+
+def open_project(profile=None):
+    """Go to the top of the project and read [gates]. typecheck and test_cmd fall back to [release]."""
+    top = git_path("rev-parse", "--show-toplevel", otherwise=b"")
+    if not top:
+        raise CannotRun("no Git working copy here; run it inside the project")
+    os.chdir(top)
+    file = Path(CONFIG)
+    if not file.exists():  # a linked worktree of a project that does not track its config
+        file = Path(git_path("rev-parse", "--git-common-dir")).parent / CONFIG
+    try:
+        config = tomllib.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+    except ValueError:
+        raise CannotRun(f"{CONFIG} is not valid TOML; fix it first") from None
+    gates, release = config.get("gates", {}), config.get("release", {})
+    if not isinstance(gates, dict) or not isinstance(release, dict):
+        raise CannotRun(f"[gates] and [release] in {CONFIG} must be tables")
+    settings = {"profile": "secrets", "hooks": "managed", "allow": [], **gates}
+    for key, values in (("profile", ("secrets", "public")), ("hooks", ("managed", "project"))):
+        if settings[key] not in values:
+            raise CannotRun(f'[gates] {key} in {CONFIG} must be "{values[0]}" or "{values[1]}"')
+    if not isinstance(settings["allow"], list) or not all(isinstance(entry, str) for entry in settings["allow"]):
+        raise CannotRun(f'[gates] allow in {CONFIG} must be a list such as ["private-file:config/dev.pem"]')
+    for key in ("typecheck", "test_cmd"):
+        commands = [table[key] for table in (gates, release) if isinstance(table.get(key), str) and table[key].strip()]
+        settings[key] = commands[0] if commands else None
+    return {**settings, "profile": profile or settings["profile"]}
+
+
+class Scan:
+    def __init__(self, settings):
+        self.rules = {rule: re.compile(pattern) for rule, starts_at, pattern, _ in RULES
+                      if starts_at in ("secrets", settings["profile"])}
+        self.name_rule = self.rules.pop("private-file")
+        self.allow, self.allowed, self.files, self.findings = settings["allow"], 0, 0, []
+
+    def report(self, rule, key, place, marked=False):
+        """Record a match, unless its line or [gates] allow exempts it."""
+        name = f"{rule}:{key}"
+        if marked or any(entry == name or fnmatchcase(name, entry) for entry in self.allow):
+            self.allowed += 1
+        else:
+            self.findings.append(f"LEAK [{rule}] {place}")
+
+    def text(self, data, key, label=None, where=""):
+        """Check content. `key` is what an allow entry names; `label` is what is shown."""
+        for rule, pattern in self.rules.items():
+            if pattern.search(data):
+                for number, line in enumerate(data.split(b"\n"), 1):
+                    if pattern.search(line):
+                        self.report(rule, key, f"{label or key}:{number}{where}", MARKER.encode() in line)
+
+    def file(self, path, data, where=""):
+        """Check a file's type, its name and its content, binary files included."""
+        self.files += 1
+        key, parts = os.fsdecode(path), path.replace(b"/", b"\n")  # so that a folder called home is not a home path
+        in_name = [rule for rule, pattern in self.rules.items() if pattern.search(parts)]
+        plain = re.fullmatch(r"[\w./+@=,~()\[\]{}$% -]+", key, re.ASCII)
+        label = "a file whose name is withheld" if in_name else key if plain else ascii(key)
+        if self.name_rule.search(path):
+            in_name.append("private-file")
+        for rule in in_name:
+            self.report(rule, key, label + where)
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            data = data.decode("utf-16", "replace").encode()
+        self.text(data, key, label, where)
+
+    def staged(self):
+        for _, path, oid in changed_files("diff", "--cached"):
+            self.file(path, read(oid))
+
+    def tree(self):
+        """Every tracked file as it is on disk, or from the index when it is not there."""
+        for row in git("ls-files", "--stage", "-z").split(b"\0")[:-1]:
+            mode, oid, _, path = re.split(rb"[ \t]", row, maxsplit=3)
+            if os.path.islink(path):
+                self.file(path, os.readlink(path))
+            elif os.path.isfile(path):
+                self.file(path, Path(os.fsdecode(path)).read_bytes())
+            elif mode != b"160000":  # submodule
+                self.file(path, read(oid))
+
+    def commits(self, tips, known=()):
+        """The message and files of each commit in tips and not in known. Returns {commit: [paths it changed]}."""
+        # --ignore-missing: the remote can have commits that this clone lacks. The tips are here for certain.
+        revs = b"\n".join([*tips, *(b"^" + oid for oid in known)])
+        changed = {commit: [] for commit in git("rev-list", "--reverse", "--ignore-missing", "--stdin", data=revs).split()}
+        for commit in changed:
+            self.text(read(commit).partition(b"\n\n")[2], "commit message", where=f" in commit {commit[:10].decode()}")
+        seen = set()
+        for commit, path, oid in committed_files(changed):
+            changed[commit].append(path)
+            if (path, oid) not in seen:
+                seen.add((path, oid))
+                self.file(path, read(oid), f" in commit {commit[:10].decode()}")
+        return changed
+
+    def push(self, target, lines):
+        """The names, tag messages and commits that a push sends. `lines` is the list that Git gives a pre-push hook."""
+        if target and not lines:
+            print("gates: note: no push list on stdin, so HEAD is checked. In a hook, run this before what reads stdin.")
+        tips, known = ([], []) if lines else (commit_id("HEAD").split(), [])
+        for line in lines.splitlines():
+            sent = re.fullmatch(rb".* ([0-9a-f]{40,64}) (\S+) ([0-9a-f]{40,64})", line)
+            if not sent:
+                raise CannotRun("this is not the push list that Git gives a pre-push hook")
+            tip, name, old = sent.groups()
+            if not tip.strip(b"0"):
+                continue  # deleting a branch sends nothing
+            self.text(name, "branch or tag name")
+            while (kind := git("cat-file", "-t", tip)) == b"tag\n":
+                header, _, words = read(tip).partition(b"\n\n")
+                self.text(words, "tag message")
+                tip = header.split(b"\n")[0].removeprefix(b"object ")
+            if kind != b"commit\n":
+                raise CannotRun("a pushed name does not point at a commit, so its files have no names to check")
+            tips.append(tip)
+            known.append(old)
+        if not tips:
+            return {}
+        # Skip only what the remote has right now. The remote branches on record can be out of date,
+        # or describe another repository, for example after a private project got a public URL.
+        if target:
+            known += [row.split(b"\t")[0] for row in git("ls-remote", "--", target[-1], otherwise=b"").splitlines()]
+        elif not lines:
+            known = git("for-each-ref", "--format=%(objectname)", "refs/remotes").split()
+        return self.commits(tips, known)
+
+    def finish(self):
+        print(*self.findings, f"gates: files checked: {self.files}, findings: {len(self.findings)}, "
+                              f"allowed: {self.allowed}", sep="\n")
+        if not self.findings:
+            return 0
+        print(f"gates: blocked. Take the value out. If it is not a secret, put {MARKER} on its line, "
+              f'or add "rule:file" to allow under [gates] in {CONFIG}.')
+        if any(" in commit " in finding for finding in self.findings):
+            print("Deleting it in a newer commit does not help: change the commit that added it, for example with git "
+                  "rebase -i. If it was ever pushed, replace the secret. If the remote has that commit, run git fetch.")
+        return 1
+
+
+def push(settings, target, lines):
+    scan = Scan(settings)
+    sent = scan.push(target, lines)
+    if scan.finish():
+        return 1
+    if not sent:
+        print("gates: no new commits to push, so typecheck and test_cmd did not run")
+        return 0
+    if git("status", "--porcelain", "--untracked-files=no") or commit_id("HEAD") not in sent:
+        print("gates: note: typecheck and test_cmd see the working copy, which is not exactly what is pushed "
+              "(uncommitted changes, or another branch)")
+    return run_commands(settings)
+
+
+def run_commands(settings):
+    """The project's own typecheck and tests, judged by their exit codes."""
+    for key in ("typecheck", "test_cmd"):
+        if not settings[key]:
+            raise CannotRun(f"no {key} is set. Add {key} under [gates] in {CONFIG}. "
+                            f'If this project has nothing to run, say so with {key} = "true"')
+    # Tests that use Git must not inherit the repository this hook was started for.
+    local = git("rev-parse", "--local-env-vars").decode().split()
+    env = {name: value for name, value in os.environ.items() if name not in local or name.startswith("GIT_CONFIG")}
+    for key in ("typecheck", "test_cmd"):
+        print(f"gates: running {key}")
+        code = subprocess.run(["bash", "-o", "pipefail", "-c", settings[key]], env=env, stdin=subprocess.DEVNULL).returncode
+        if code:
+            print(f"gates: blocked. {key} failed with exit code {code if code > 0 else 128 - code}. Fix it and try again.")
+            return 1
+    return 0
+
+
+FIX = re.compile(rb"\s*fix(?:\([^)\n]*\))?!?:", re.I)
+NO_TEST = re.compile(rb"^No-test:[ \t]*\S", re.I | re.M)
+TEST_FILE = re.compile(rb"(?i:(?:^|/)(?:tests?|__tests__|spec|e2e)/|(?:^|[/._-])tests?[._-][^/]*$|[._-]spec\.[^/]+$|\.bats$)"
+                       rb"|[a-z0-9](?:Tests?|Spec)\.\w+$")
+NOT_A_TEST = re.compile(rb"^\.github/|\.(?:md|rst)$|spec\.(?:json|ya?ml)$", re.I)
+
+
+def fix_without_test(which, message, paths):
+    """1 when a commit fixes a bug, changes no test and does not say why."""
+    tested = any(TEST_FILE.search(path) and not NOT_A_TEST.search(path) for path in paths)
+    if tested or not FIX.match(message) or NO_TEST.search(message):
+        return 0
+    print(f"gates: blocked. {which} says it fixes a bug but changes no test. Add a test that fails without the fix, "
+          "or add this line to the message: No-test: <reason>")
+    return 1
+
+
+def message(settings, file):
+    text = re.split(rb"(?m)^\S+ -{20,} >8 -{20,}$", Path(file).read_bytes())[0]  # git commit -v adds the diff below this
+    scan = Scan(settings)
+    scan.text(text, "commit message")
+    if (scan.findings or scan.allowed) and scan.finish():
+        return 1
+    text = re.sub(rb"(?m)^#.*$", b"", text).strip()
+    paths, head = [path for _, path, _ in changed_files("diff", "--cached")], commit_id("HEAD")
+    if head and (not paths or text.split(b"\n")[0] == read(head).partition(b"\n\n")[2].split(b"\n")[0]):
+        paths += [path for _, path, _ in committed_files([head])]  # an amend or a reword: that commit's files count
+    return fix_without_test("This commit", text, paths)
+
+
+def ci(settings, base):
+    scan, start = Scan(settings), commit_id(base)
+    if not start:
+        print("gates: note: there is no base commit to compare with, so every commit in this checkout is scanned and "
+              "bug fixes are not checked for a test. In CI, set fetch-depth: 0 and pass --base.")
+    scan.tree()
+    changed = scan.commits([b"HEAD"], [start] if start else [])
+    blocked = scan.finish()
+    for commit, paths in changed.items() if start else ():
+        headers, _, text = read(commit).partition(b"\n\n")
+        if headers.count(b"\nparent ") < 2:  # a merge has its proof in the commits it brings in
+            blocked = fix_without_test(f"commit {commit[:10].decode()}", text, paths) or blocked
+    return blocked or run_commands(settings)
+
+
+def hook(name, *args):
+    """Run the project's own hook of this name as Git would, then the gate. Git reads hooks from one folder only."""
+    lines = sys.stdin.buffer.read() if name == "pre-push" else None
+    folder = git_path("config", "--type=path", "--get", "shipyard.previousHooksPath", otherwise=b"")
+    folder = folder or os.path.join(git_path("rev-parse", "--git-common-dir"), "hooks")
+    own = os.path.join(folder, name)
+    if os.path.isfile(own) and os.access(own, os.X_OK) and not os.path.samefile(folder, os.path.dirname(__file__)):
+        # Through sh, because a hook without a #! line is a shell script, as it is for Git.
+        code = subprocess.run(["/bin/sh", "-c", 'exec "$0" "$@"', own, *args], input=lines).returncode
+        if code:
+            return code if code > 0 else 1
+    gate = {"pre-commit": ["commit"], "commit-msg": ["message", *args], "pre-push": ["push", *args]}.get(name)
+    return run(gate, lines) if gate and lines != b"" else 0  # an empty list: this push sends nothing
+
+
+def self_test():
+    """Stage every rule's example in a scratch repository and scan it like a commit."""
+    for name in git("rev-parse", "--local-env-vars").decode().split():
+        GIT_ENV.pop(name, None)
+    scan = Scan({"profile": "public", "allow": []})
+    with tempfile.TemporaryDirectory(prefix="shipyard-gates-") as folder, contextlib.chdir(folder):
+        for rule, _, _, example in RULES:
+            Path(example if rule == "private-file" else f"{rule}.txt").write_text(example)
+        git("init", "-q")
+        git("add", "-f", ".")
+        reader.cache_clear()
+        scan.staged()
+    missed = [rule for rule, *_ in RULES if f"LEAK [{rule}]" not in "".join(scan.findings)]
+    if missed or len(scan.findings) != len(RULES):
+        print(f"self-test: failed. {len(scan.findings)} findings for {len(RULES)} rules. Missed: {', '.join(missed)}")
+        return 1
+    print(f"self-test: all {len(RULES)} rules find their example")
+    return 0
+
+
+def run(argv, lines=None):
+    if argv[:1] == ["hook"] and len(argv) > 1:
+        return hook(*argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    parsers = {name: commands.add_parser(name) for name in ("secrets", "commit", "message", "push", "ci", "self-test")}
+    parsers["message"].add_argument("file", type=os.path.abspath)
+    parsers["push"].add_argument("target", nargs="*", metavar="REMOTE URL")
+    parsers["ci"].add_argument("--base", default="")
+    parsers["secrets"].add_argument("--profile", choices=("secrets", "public"))
+    scope = parsers["secrets"].add_mutually_exclusive_group()
+    for flag in ("--tree", "--staged"):
+        scope.add_argument(flag, action="store_true")
+    scope.add_argument("--push", dest="target", nargs="*", metavar=("REMOTE", "URL"))
+    asked = parser.parse_args(argv)
+    if asked.command == "self-test":
+        return self_test()
+    settings = open_project(getattr(asked, "profile", None))
+    if asked.command == "message":
+        return message(settings, asked.file)
+    if asked.command == "ci":
+        return ci(settings, asked.base)
+    scan = Scan(settings)
+    if asked.command == "commit" or getattr(asked, "staged", False):
+        scan.staged()
+    elif asked.target is None:
+        scan.tree()
+    else:
+        if lines is None:
+            lines = b"" if sys.stdin.isatty() else sys.stdin.buffer.read()
+        if asked.command == "push":
+            return push(settings, asked.target, lines)
+        scan.push(asked.target, lines)
+    return scan.finish()
+
+
+def main(argv):
+    try:
+        return run(argv)
+    except (Exception, KeyboardInterrupt) as error:
+        # The text of an unexpected error can hold file content, so name only its kind and place.
+        place = traceback.extract_tb(error.__traceback__)[-1].name
+        why = error if isinstance(error, CannotRun) else f"{type(error).__name__} in {place}"
+        print(f"gates: could not run: {why}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)  # keep the order right between this and the commands it runs
+    sys.exit(main(sys.argv[1:]))

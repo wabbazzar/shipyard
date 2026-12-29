@@ -1,16 +1,18 @@
 #!/usr/bin/env bats
 #
-# leak-check.bats — every pattern in scripts/leak-check.sh must catch a planted
-# example. The private-key pattern starts with a dash, so grep read it as an
-# option, failed, and the hidden error read as "clean" (2026-06 to 2026-12).
+# leak-check.bats — scripts/leak-check.sh must catch a planted example of every
+# rule it has ever had. The private-key pattern starts with a dash, so grep read
+# it as an option, failed, and the hidden error read as "clean" (2026-06 to
+# 2026-12). The scan itself is kit/gates/shipyard-gates.py (gate-kit.bats).
 # Samples are assembled at run time so this file never holds a real match.
 
 setup() {
   load helpers
   quartet_setup
   REPO="$BATS_TEST_TMPDIR/repo"
-  mkdir -p "$REPO/scripts"
+  mkdir -p "$REPO/scripts" "$REPO/kit/gates"
   cp "$QUARTET_ROOT/scripts/leak-check.sh" "$REPO/scripts/"
+  cp "$QUARTET_ROOT/kit/gates/shipyard-gates.py" "$REPO/kit/gates/"
   git -C "$REPO" init -q
 }
 
@@ -37,21 +39,17 @@ sample_for() {
   esac
 }
 
-pattern_names() {
-  sed -n "/^PATTERNS=(/,/^)/s/^ *'\([a-z-]*\)|.*/\1/p" "$QUARTET_ROOT/scripts/leak-check.sh"
-}
-
-@test "leak-check: every configured pattern catches a planted example" {
-  local name sample checked=0 missed=""
-  while IFS= read -r name; do
-    sample="$(sample_for "$name")" || { echo "no planted sample for pattern '$name'"; return 1; }
+@test "leak-check: every rule catches a planted example and never prints it" {
+  local name sample missed=""
+  for name in real-phone-number home-path private-email tailnet-host anthropic-key openai-key \
+      github-token aws-key slack-token private-key signal-uuid-pair; do
+    sample="$(sample_for "$name")"
     plant "$sample"
     run bash "$REPO/scripts/leak-check.sh"
-    if [ "$status" -ne 1 ] || ! grep -q "\[$name\]" <<<"$output"; then missed+=" $name"; fi
-    checked=$((checked + 1))
-  done < <(pattern_names)
-  echo "checked=$checked missed=[$missed ]"
-  [ "$checked" -ge 11 ]
+    if [ "$status" -ne 1 ] || ! grep -qF "[$name] planted.txt:1" <<<"$output"; then missed+=" $name"; fi
+    if grep -qF -- "$sample" <<<"$output"; then missed+=" $name(printed)"; fi
+  done
+  echo "missed=[$missed ]"
   [ -z "$missed" ]
 }
 
@@ -61,12 +59,32 @@ pattern_names() {
   [ "$status" -eq 0 ]
 }
 
-@test "leak-check: a pattern grep cannot run fails the check instead of passing it" {
-  fixture_replace_in_place "$REPO/scripts/leak-check.sh" "^PATTERNS=\\($" "PATTERNS=(\n    'broken|(unclosed'"
+@test "leak-check: a scan that cannot run fails the check instead of passing it" {
   plant "nothing to see here"
+  mv "$REPO/.git" "$REPO/not-git"
+  run env GIT_CEILING_DIRECTORIES="$BATS_TEST_TMPDIR" bash "$REPO/scripts/leak-check.sh"
+  [ "$status" -eq 2 ]
+  mv "$REPO/not-git" "$REPO/.git"
+  rm "$REPO/kit/gates/shipyard-gates.py"
   run bash "$REPO/scripts/leak-check.sh"
   [ "$status" -eq 2 ]
-  grep -q "broken" <<<"$output"
+}
+
+@test "leak-check: a line with leak-allow passes, and is counted" {
+  plant "$(sample_for aws-key)  # leak-allow"
+  run bash "$REPO/scripts/leak-check.sh"
+  [ "$status" -eq 0 ]
+  grep -q "allowed: 1" <<<"$output"
+  grep -q "leak-check: clean" <<<"$output"
+}
+
+@test "leak-check: works from any folder, and reads unstaged edits of tracked files" {
+  plant "nothing to see here"
+  sample_for aws-key >"$REPO/planted.txt"
+  cd /
+  run bash "$REPO/scripts/leak-check.sh"
+  [ "$status" -eq 1 ]
+  grep -qF "[aws-key] planted.txt:1" <<<"$output"
 }
 
 @test "leak-check --staged: reads what is staged, not the edited working copy" {
