@@ -84,6 +84,15 @@ For each such change, write BOTH the verify command and the rollback command in
 the ticket **before** making the change (e.g. `nft list table …` + the delete
 command; `docker ps` + the stop command; probe the port + revert).
 
+### Regression proof  — APPLIES: yes (every bug fix)
+A fix without a test that caught the bug is a guess.
+- Write the test first, along the path the user took. Run it on the unfixed code
+  and record the command and its failing output in the Ledger.
+- After the fix, run the same command and record the pass.
+- A test that also passes without the fix is not proof. If no test can reach the
+  bug, say why in the Ledger and record the manual steps with their result before
+  and after the fix.
+
 ### Delegation contract  — APPLIES: yes (always)
 Applies to every ticket on every project — it costs nothing to check and it is
 the difference between a build that spends its budget on work and one that

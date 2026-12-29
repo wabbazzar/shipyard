@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 3 in 1 phase
@@ -52,7 +52,7 @@ creates a `CLAUDE.md` that never mentions the real instructions.
 
 ## Definition of Done
 
-- [ ] Install at level 0 writes the section once; a second install changes nothing.
-- [ ] Bridge-only and `AGENTS.md`-only repos end up with one copy of the text.
-- [ ] Editing the source file makes doctor report drift, and `--relink` fixes it.
-- [ ] A project without a level is untouched, and existing hygiene tests pass.
+- [x] Install at level 0 writes the section once; a second install changes nothing.
+- [x] Bridge-only and `AGENTS.md`-only repos end up with one copy of the text.
+- [x] Editing the source file makes doctor report drift, and `--relink` fixes it.
+- [x] A project without a level is untouched, and existing hygiene tests pass.

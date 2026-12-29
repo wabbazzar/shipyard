@@ -29,10 +29,12 @@
 #                policy, enable `.githooks`, and verify the pending identity.
 #                Email is never printed.
 #   --relink     Repair mode (also writes the worktree hygiene rules section
-#                into CLAUDE.md and AGENTS.md): recreate the skill symlinks and missing skill
+#                into CLAUDE.md and AGENTS.md, and with a level the engineering
+#                principles): recreate the skill symlinks and missing skill
 #                bridge --doctor flags as drift. Deterministic filesystem op —
 #                touches nothing else (no scheduler/config/gate), never clobbers
-#                a real file/dir. Honors --dry-run. Exit 0.
+#                a real file/dir. Honors --dry-run. Exit 0; with a level, 1
+#                when a rules file cannot be read or written.
 #   --uninstall  Remove exactly the installer-owned surface (scheduler jobs
 #                + shared-skill symlinks resolving into $QUARTET_DIR/skills),
 #                then print the deliberate leave-behind (.agents/, data/, tmp/).
@@ -1184,6 +1186,7 @@ run_doctor() {
         || emit "hygiene: $hy_file worktree hygiene section ${hy_state:-unreadable} (run install.sh --relink)"
     done < <(hygiene_rules_files)
   fi
+  doctor_principles
   if git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
     local hy_trunk hy_main hy_path="" hy_head="" hy_branch="" hy_prunable=0 hy_line hy_stashes hy_now
     hy_trunk="$(jq -r '.branch // empty' <<<"$CFG_JSON")"
@@ -1344,54 +1347,123 @@ write_skill_bridge() {
   return 0
 }
 
-# hygiene_section_state <file> — "current" when <file> carries the worktree
-# hygiene section exactly as agents/lib/hygiene-section.md has it, "outdated"
-# when it has a section under that heading with other text, else "missing".
-# write_hygiene_section <file> — make it current: replace the block under the
-# "## Worktree hygiene" heading (up to the next heading of the same or higher
-# level), or append it. Nothing else in a project-owned rules file is touched.
-HYGIENE_SECTION_SRC="$QUARTET_DIR/agents/lib/hygiene-section.md"
-hygiene_section_py() {
-  python3 - "$1" "$2" "$HYGIENE_SECTION_SRC" <<'PY'
+# section_py <action> <file> <heading> <source> [<heading below it>]
+# One section of a project-owned rules file: whatever stands under "## <heading>"
+# (headings are given as patterns).
+#   state   "current" when it is the text of <source>, "outdated" when it is
+#           other text, "missing" when there is no such heading
+#   write   make it current: replace that text, or add the section above the
+#           heading below it, else at the end. The rest of the file is kept.
+#   files   <file> is the project: print which of CLAUDE.md and AGENTS.md the
+#           section belongs in
+# With a level, a section ends at the next heading of the same or higher level.
+# Without one, at any "#" heading, and all else works as it did before levels.
+section_py() {
+  python3 - "$LEVEL" "$@" <<'PY'
 import re, sys
 from pathlib import Path
 
-action, target, source = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-section = source.read_text().strip("\n") + "\n"
-text = target.read_text() if target.exists() else ""
+level, action, target, heading, source = sys.argv[1], sys.argv[2], Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+below = sys.argv[6] if len(sys.argv) > 6 else None
+as_is = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""} if level else {}
+if level:
+    sys.excepthook = lambda kind, error, trace: print(error, file=sys.stderr)
+
+def load(path):
+    with path.open(**as_is) as handle:
+        return handle.read()
+
+def is_end(lines, i):
+    if not level:
+        return re.match(r"#{1,6}\s", lines[i])
+    # A title may also stand between an empty line and a line of = or -.
+    return re.match(r"#{1,2}\s", lines[i]) or (
+        not lines[i - 1].strip() and re.match(r"\w.*\n(=+|-+)\s*$", "".join(lines[i:i + 2])))
+
+def find(lines, name):
+    start = next((i for i, line in enumerate(lines) if re.match(r"##\s+" + name, line)), None)
+    if start is None:
+        return None, None
+    return start, next((i for i in range(start + 1, len(lines)) if is_end(lines, i)), len(lines))
+
+section = load(source).strip("\n") + "\n"
+
+if action == "files":
+    claude, agents = target / "CLAUDE.md", target / "AGENTS.md"
+    if claude.resolve() == agents.resolve():
+        print("CLAUDE.md")
+        sys.exit(0)
+    own, others = (load(path).splitlines(keepends=True) if path.exists() else [] for path in (claude, agents))
+    in_claude, in_agents = (find(lines, heading)[0] is not None for lines in (own, others))
+    # What CLAUDE.md says itself: Shipyard's own sections do not count.
+    for name in (r"Worktree hygiene\b", r"Engineering principles\s*$"):
+        start, end = find(own, name)
+        if start is not None:
+            del own[start:end]
+    own = "".join(own)
+    names_agents = re.compile(r"(?<![\w/.-])(?:\./)?AGENTS\.md\b").search
+    said = [part for part in re.split(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.)\s)", re.sub(r"(?m)^#{1,6}[ \t].*$", "", own))
+            if part.strip()]
+    # A session that reads CLAUDE.md gets to AGENTS.md when CLAUDE.md imports it,
+    # or when every paragraph and list item is about it. Once the section is
+    # there, naming the file is enough, so a rule added to CLAUDE.md later does
+    # not ask for a second copy.
+    leads = (not claude.exists()
+             or re.search(r"(?<![\w`])@(?:\./)?AGENTS\.md\b", own)
+             or (said and all(names_agents(part) for part in said))
+             or (in_agents and names_agents(own)))
+    if in_claude or not leads:
+        print("CLAUDE.md")
+    if in_agents or (leads and not in_claude):
+        print("AGENTS.md")
+    sys.exit(0)
+
+text = load(target) if target.exists() else ""
 lines = text.splitlines(keepends=True)
-start = next((i for i, line in enumerate(lines)
-              if re.match(r"##\s+Worktree hygiene\b", line)), None)
-end = None
+(start, end), state = find(lines, heading), "missing"
 if start is not None:
-    end = next((i for i in range(start + 1, len(lines))
-                if re.match(r"#{1,6}\s", lines[i])), len(lines))
-    current = "".join(lines[start:end]).strip("\n") + "\n"
-    # Text a project added after the section (before the next heading) is its
-    # own; the section is current as long as it is intact at the top.
-    state = "current" if current.startswith(section) else "outdated"
-else:
-    state = "missing"
-if action == "state":
+    current = "".join(lines[start:end]).replace("\r\n", "\n").strip("\n") + "\n"
+    # Text a project added after the last section of a file (before the next
+    # heading) is its own; that section is current as long as it is intact at
+    # the top. A section with another one below it is compared whole.
+    intact = current == section if below else current.startswith(section)
+    state = "current" if intact else "outdated"
+if action == "state" or state == "current":
     print(state)
     sys.exit(0)
-if state == "current":
-    print("current")
-    sys.exit(0)
+eol = "\r\n" if "\r\n" in text else "\n"
 if start is not None:
-    tail = "".join(lines[end:])
-    new = "".join(lines[:start]) + section + ("\n" + tail if tail else "")
+    head, tail = "".join(lines[:start]), "".join(lines[end:])
 else:
-    head = text if not text or text.endswith("\n") else text + "\n"
-    new = head + ("\n" if head and not head.endswith("\n\n") else "") + section
-target.write_text(new)
-print("replaced" if start is not None else ("created" if not text else "appended"))
+    at = find(lines, below)[0] if below else None
+    head, tail = "".join(lines[:at]), "" if at is None else "".join(lines[at:])
+    if head and not head.endswith("\n"):
+        head += eol
+    if head and not head.endswith(eol * 2):
+        head += eol
+new = head + section.replace("\n", eol) + (eol + tail if tail else "")
+with target.open("w", **as_is) as handle:
+    handle.write(new)
+print("replaced" if start is not None else "created" if not text else "added" if below else "appended")
 PY
 }
+
+# section_failed <what> <file>: stop. section_py has already printed the reason.
+section_failed() {
+  echo "could not put the $1 into $2: fix the problem named above, then run this again" >&2
+  exit 1
+}
+
+HYGIENE_SECTION_SRC="$QUARTET_DIR/agents/lib/hygiene-section.md"
+hygiene_section_py() { section_py "$1" "$2" 'Worktree hygiene\b' "$HYGIENE_SECTION_SRC"; }
 hygiene_rules_files() {
   # CLAUDE.md and AGENTS.md, once each (one is often a symlink to the other).
+  # With a level, a CLAUDE.md that leads to AGENTS.md needs no copy of its own.
   local f real seen=" "
   for f in CLAUDE.md AGENTS.md; do
+    if [ -n "$LEVEL" ] && [ "$f" = "CLAUDE.md" ]; then
+      case "$(hygiene_section_py files "$PROJECT_DIR" 2>/dev/null)" in AGENTS.md) continue ;; esac
+    fi
     real="$(readlink -f "$PROJECT_DIR/$f" 2>/dev/null || printf '%s' "$PROJECT_DIR/$f")"
     case "$seen" in *" $real "*) continue ;; esac
     seen="$seen$real "
@@ -1408,10 +1480,68 @@ write_hygiene_sections() {
     elif [ "$DRY_RUN" = "1" ]; then
       echo "  would write worktree hygiene section: $f ($state)"; changed=0
     else
-      echo "  $f: worktree hygiene section $(hygiene_section_py write "$PROJECT_DIR/$f")"; changed=0
+      state="$(hygiene_section_py write "$PROJECT_DIR/$f")" || [ -z "$LEVEL" ] ||
+        section_failed "worktree hygiene section" "$f"
+      echo "  $f: worktree hygiene section $state"; changed=0
     fi
   done < <(hygiene_rules_files)
   return "$changed"
+}
+
+# The engineering principles, for projects with a level. They stand above the
+# hygiene section, so a line someone adds at the end of the file stays theirs.
+PRINCIPLES_SECTION_SRC="$QUARTET_DIR/agents/lib/principles-section.md"
+principles_section_py() {
+  section_py "$1" "$2" 'Engineering principles\s*$' "$PRINCIPLES_SECTION_SRC" 'Worktree hygiene\b'
+}
+principles_failed() { section_failed "engineering principles" "$1"; }
+
+# write_principles: one copy, in CLAUDE.md, or in AGENTS.md when CLAUDE.md only
+# points there. A project without a CLAUDE.md gets one that points there.
+# Returns 0 when something changed, 1 when nothing had to.
+write_principles() {
+  local f files state changed=1
+  files="$(principles_section_py files "$PROJECT_DIR")" || principles_failed "$PROJECT_DIR"
+  if [ ! -e "$PROJECT_DIR/CLAUDE.md" ] && [ "$files" = "AGENTS.md" ]; then
+    changed=0
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  would create: CLAUDE.md (points to AGENTS.md)"
+    else
+      printf 'Read and follow [AGENTS.md](AGENTS.md), which this file imports.\n\n@AGENTS.md\n' \
+        >"$PROJECT_DIR/CLAUDE.md" || principles_failed CLAUDE.md
+      echo "  created: CLAUDE.md (points to AGENTS.md)"
+    fi
+  fi
+  for f in $files; do
+    state="$(principles_section_py state "$PROJECT_DIR/$f")" || principles_failed "$f"
+    if [ "$state" = "current" ]; then
+      echo "  $f: engineering principles section current"
+      continue
+    fi
+    changed=0
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  would write engineering principles section: $f ($state)"
+    else
+      state="$(principles_section_py write "$PROJECT_DIR/$f")" || principles_failed "$f"
+      echo "  $f: engineering principles section $state"
+    fi
+  done
+  return "$changed"
+}
+
+# doctor_principles: a finding for everything write_principles would change.
+doctor_principles() {
+  local f files state
+  [ -n "$LEVEL" ] || return 0
+  files="$(principles_section_py files "$PROJECT_DIR" 2>&1)" ||
+    { emit "principles: could not be checked, fix this first: $files"; return 0; }
+  [ -e "$PROJECT_DIR/CLAUDE.md" ] || [ "$files" != "AGENTS.md" ] ||
+    emit "principles: CLAUDE.md missing, so Claude does not read AGENTS.md (run install.sh --relink)"
+  for f in $files; do
+    state="$(principles_section_py state "$PROJECT_DIR/$f" 2>/dev/null)"
+    [ "$state" = "current" ] ||
+      emit "principles: $f engineering principles section ${state:-unreadable} (run install.sh --relink)"
+  done
 }
 
 # run_relink — repair installer-owned skill links in both the Claude/Hermes and
@@ -1456,6 +1586,9 @@ run_relink() {
     fixed=$((fixed + 1))
   else
     kept=$((kept + 1))
+  fi
+  if [ -n "$LEVEL" ]; then
+    if write_principles; then fixed=$((fixed + 1)); else kept=$((kept + 1)); fi
   fi
   if write_hygiene_sections; then
     fixed=$((fixed + 1))
@@ -2219,6 +2352,12 @@ write_skill_bridge || true
 # the same mandatory section so a dirty tree, a forgotten worktree or a stash
 # is against the project's own rules, whichever harness is driving. Only the
 # block under that heading is managed; the rest of each file is the project's.
+# With a level the engineering principles go first, in one of the two files.
+if [ -n "$LEVEL" ]; then
+  echo ""
+  echo "==> engineering principles"
+  write_principles || true
+fi
 echo ""
 echo "==> worktree hygiene rules"
 write_hygiene_sections || true

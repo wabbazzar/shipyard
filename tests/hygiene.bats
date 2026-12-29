@@ -71,6 +71,47 @@ PY
   [ "$(grep -n '^## After' "$P/CLAUDE.md" | cut -d: -f1)" -gt "$(grep -n '^## Worktree hygiene' "$P/CLAUDE.md" | cut -d: -f1)" ]
 }
 
+@test "without a level any heading ends the section, so deeper headings below it survive" {
+  printf '# P\n\n## Worktree hygiene\nold wording\n\n### Our branches\nkeep-deeper\n\n## After\nkeep-after\n' >"$P/CLAUDE.md"
+  install --relink >/dev/null 2>&1
+  has_section "$P/CLAUDE.md"
+  [ "$(grep -c 'old wording' "$P/CLAUDE.md")" = "0" ]
+  grep -Fxq '### Our branches' "$P/CLAUDE.md"
+  grep -Fxq 'keep-deeper' "$P/CLAUDE.md"
+  grep -Fxq 'keep-after' "$P/CLAUDE.md"
+}
+
+@test "with a level the section ends at the next heading of the same or higher level" {
+  printf '\n[install]\nlevel = 0\n' >>"$P/.agents/config.toml"
+  printf '# P\n\n## Worktree hygiene\nold wording\n\n### Old detail\nold-deeper\n\n## After\nkeep-after\n' >"$P/CLAUDE.md"
+  install --relink >/dev/null 2>&1
+  has_section "$P/CLAUDE.md"
+  [ "$(grep -cE 'old wording|Old detail|old-deeper' "$P/CLAUDE.md")" = "0" ]
+  grep -Fxq 'keep-after' "$P/CLAUDE.md"
+}
+
+@test "with a level an underlined title ends the section too" {
+  local title
+  for title in $'Our rules\n=========' $'Our rules\n---'; do
+    printf '# P\n\n## Worktree hygiene\nold wording\n\n%s\n\n- Use tabs.\n' "$title" >"$P/CLAUDE.md"
+    install --level 0 >/dev/null 2>&1
+    has_section "$P/CLAUDE.md"
+    [ "$(grep -c 'old wording' "$P/CLAUDE.md")" = "0" ]
+    [ "$(tail -n 4 "$P/CLAUDE.md")" = "$title"$'\n\n- Use tabs.' ]
+  done
+}
+
+@test "a project's own text below an intact section is left alone, with or without a level" {
+  install >/dev/null 2>&1
+  printf '\nCommit messages say why.\n' >>"$P/CLAUDE.md"
+  install --relink >/dev/null 2>&1
+  grep -Fxq 'Commit messages say why.' "$P/CLAUDE.md"
+  install --level 0 >/dev/null 2>&1
+  grep -Fxq 'Commit messages say why.' "$P/CLAUDE.md"
+  doctor
+  [[ "$output" != *"DOCTOR hygiene:"* ]]
+}
+
 @test "AGENTS.md that is a symlink to CLAUDE.md gets one section, not two" {
   printf '# P\n' >"$P/CLAUDE.md"
   ln -s CLAUDE.md "$P/AGENTS.md"

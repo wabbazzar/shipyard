@@ -43,7 +43,8 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           incident-classification.sh rules-memory.py
                           job-fail-streak.sh scribe-publish.sh
                           proposal_dedup.py incident-recovery.sh
-                          hygiene-section.md work-items.py
+                          hygiene-section.md principles-section.md
+                          work-items.py
                           explain.py explain.sh explain-guide.md
                           release-cpu.py level.py crew-policy.sh
                           report-only-hooks/ own-skill.sh

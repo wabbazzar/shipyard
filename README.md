@@ -93,7 +93,8 @@ can_merge = false
 The installer is idempotent. Besides scheduler jobs and skill symlinks, it can
 add theme and ticket-lifecycle keys to your config, create missing scaffolding
 (`gates.md`, ticket folders, `AGENTS.md`), append `.gitignore` rules, and manage
-the worktree hygiene section in `CLAUDE.md` and `AGENTS.md`. Existing prompts,
+the worktree hygiene section in `CLAUDE.md` and `AGENTS.md`. With a level it also
+keeps the engineering principles in one of those two files. Existing prompts,
 data, and gates stay project-owned.
 For the full six-layer model, configuration reference, repair, and uninstall
 behavior, read [the installation guide](docs/INSTALL.md).

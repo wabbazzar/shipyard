@@ -17,7 +17,7 @@ the ones before it.
 
 | Level | Name | Adds | Scheduled roles |
 |---|---|---|---|
-| 0 | guide | skills, gate file, ticket folders, worktree rules | none |
+| 0 | guide | engineering principles, skills, gate file, ticket folders, worktree rules | none |
 | 1 | gates | commit, CI and landing checks. Not shipped yet: installs as level 0 | none |
 | 2 | deploy | verified deploys, drift alerts, rollback. Not shipped yet: installs as level 0 | none |
 | 3 | watch | agents that watch and propose | design, release, medic |
@@ -151,7 +151,7 @@ grades against. Asked for at install time; never inferred.
 `coverage-audit`, `shipyard`, `ui-design`, `eda`, `bug-audit`, `llm-eval` —
 **the same files agents load headless and humans invoke in-session.** The
 installer creates the `AGENTS.md` bridge when absent and never rewrites an
-existing one's content, apart from the managed worktree hygiene section (see
+existing one's content, apart from the managed sections (see
 [Repair](#repair-relink)); a core upgrade therefore reaches both discovery roots
 without an agent-only fork. Shipyard guarantees repository-local discovery, not
 registration or labeling in a host-managed/global skill-picker UI.
@@ -215,7 +215,8 @@ recon  →  interview  →  write L2–L5  →  bake units  →  verify
    `.agents/shoulder.env`, and `data/work-items.jsonl` (skipping rules already
    present) so crew runtime state never dirties the build pre-flight. It also
    writes the worktree hygiene
-   section into `CLAUDE.md` and `AGENTS.md`.
+   section into `CLAUDE.md` and `AGENTS.md`, and with a level the engineering
+   principles into one of them (see [Repair](#repair-relink)).
 5. **Verify.** `medic --mode scan --dry-run` loads clean, the release gates
    are green now, the scheduler reports each job loaded, and every shared skill
    symlink resolves.
@@ -418,6 +419,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `memory` | (opt-in only) invalid ledger/config, unavailable embedding backend, absent/stale/corrupt derived index for active rules, or a degraded/stale/invalid latest exact-diff receipt; fix with the emitted validate/query/review action |
 | `lifecycle` | a ticket sitting in a folder its own `Status:` line contradicts — delegated to `scripts/ticket-lifecycle.sh --check` (a flat project with no lifecycle layout is not a finding) |
 | `hygiene` | `CLAUDE.md` or `AGENTS.md` lacks the current worktree hygiene section (`agents/lib/hygiene-section.md`); a git worktree whose directory is gone, or whose branch is already in trunk and which has sat clean and untouched for a day; any leftover stash. Work in progress in the main tree is not a finding |
+| `principles` | (only with a level) the project's copy of the engineering principles is missing or differs from `agents/lib/principles-section.md`, there is no `CLAUDE.md`, or one of the files cannot be read |
 
 It is strictly read-only (no writes, cache rebuilds, receipt touches, model or
 network calls, or scheduler mutation) and finishes in
@@ -456,7 +458,8 @@ any other status breaks the streak. Exit 2 = bad arguments.
 Doctor is read-only, so a missing skill symlink (class `skill`) otherwise waits for
 a manual reinstall. Recreating a symlink is a deterministic, reversible
 filesystem op — not a code change — so `--relink` repairs exactly that drift
-class, plus the `hygiene` rules section, and nothing else:
+class, plus the `hygiene` rules section and, with a level, the `principles`, and
+nothing else:
 
 ```bash
 install.sh --relink --project <project_dir> [--dry-run]
@@ -470,6 +473,25 @@ In `CLAUDE.md` and `AGENTS.md` it writes or replaces only the block under the
 files is the project's. It touches nothing else — no scheduler, config, or gate
 file — and exits 0 even when nothing needed fixing. `--dry-run` prints the plan
 without writing.
+
+With an [automation level](#automation-levels), install and `--relink` also keep
+the twelve engineering principles in the project, under
+`## Engineering principles`. The text comes from
+`agents/lib/principles-section.md`.
+
+- **One copy.** It goes into `CLAUDE.md`, or into `AGENTS.md` when `CLAUDE.md`
+  only points there: it imports the file with `@AGENTS.md`, or says nothing
+  except to read it. It stays there as long as `CLAUDE.md` names that file. A
+  project without a `CLAUDE.md` gets one that imports `AGENTS.md`. A `CLAUDE.md`
+  that leads to `AGENTS.md` needs no copy of the worktree hygiene section either.
+  Codex reads only `AGENTS.md`: when `CLAUDE.md` has rules of its own, Codex sees
+  the principles only if `AGENTS.md` sends it to `CLAUDE.md`.
+- **The section belongs to Shipyard.** With a level, a managed section runs to
+  the next `#` or `##` heading, and an update replaces everything in it. Put
+  project rules under a heading of their own. If the project already has a
+  section titled `Engineering principles`, rename it before you set a level.
+- **A file that cannot be read or written stops the run** with exit 1 and the
+  reason.
 
 ## Uninstall
 
