@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** In progress
+- **Status:** Built
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 9 across 2 phases (each ≤5)
@@ -45,10 +45,10 @@ audited at all.
   the release critic included.
 - Every refusal comes before the first write (exit 2). A key that contradicts
   the level is refused and reported by doctor.
-- Below level 4 git refuses commits, branch changes, stashes, rebases and pushes
-  that a crew run makes in this project. People working in the same checkout and
-  other repositories are not affected. This stops accidents; what it cannot stop
-  is listed in `docs/INSTALL.md`.
+- At level 3 git refuses commits, branch changes, rebases and pushes that a crew
+  run makes in this project. People working in the same checkout and other
+  repositories are not affected. This stops accidents; what it cannot stop is
+  listed in `docs/INSTALL.md`.
 - Skill updates reach projects that have no crew job.
 - Levels are always written with their name ("level 3, watch"). `L0` to `L5` in
   the install guide already means the six configuration layers.
@@ -72,14 +72,23 @@ findings, project registry for the relinker, status that counts only crew jobs.
 
 ## Definition of Done
 
-- [ ] `install.sh --project <bare repo> --level 1` works in one command without
+- [x] `install.sh --project <bare repo> --level 1` works in one command without
       `gh`, `claude` or a scheduler, and doctor is clean afterwards.
-- [ ] Levels 3, 4 and 5 schedule exactly their roles; lowering the level removes
+- [x] Levels 3, 4 and 5 schedule exactly their roles; lowering the level removes
       the rest.
-- [ ] A commit, branch, stash or push attempted by a level 3 crew run fails, also
+- [x] A commit, branch change or push attempted by a level 3 crew run fails, also
       with `--no-verify`, while a commit made by a person during that run works.
-- [ ] Contradicting keys are refused by install and reported by doctor.
-- [ ] With no level set, the existing suite passes unchanged.
+- [x] Contradicting keys are refused by install and reported by doctor.
+- [x] With no level set, the existing suite passes unchanged.
+
+## As built
+
+- A level 3 run may stash. Refusing it was worse: the `git stash pop` that follows
+  a refused stash takes a person's own changes. The branch, index and stash list
+  are compared around every model call instead, and a difference is reported.
+- Checked with: the whole suite; the whole suite again as a level 3 crew run; and
+  the effective configuration, install and doctor output of every project that
+  has this crew, before and after, without a level.
 
 ## Out of scope
 
