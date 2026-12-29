@@ -58,7 +58,7 @@ kit/gates/                what level 1 copies into a project: the gate script,
                           one shim for every Git hook, the CI workflow
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
-tests/                    bats suite (1317 tests)
+tests/                    bats suite
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ```
 

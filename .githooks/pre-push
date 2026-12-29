@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 #
-# pre-push — cascade the deck to the wabbazzar.com "writing" mirror whenever
+# pre-push — check the author, scan every commit the remote lacks (what a public
+# repository has received cannot be taken back), then cascade the deck.
+#
+# The cascade copies the deck to the wabbazzar.com "writing" mirror whenever
 # `main` is pushed. The deck served at wabbazzar.com/shipyard/ is main:/docs of
 # this repo; this keeps wabbazzar.com/writing/the-shipyard/ a deterministic copy.
 #
-# Fires ONLY for a real update to refs/heads/main; any other branch is a no-op.
+# It fires ONLY for a real update to refs/heads/main; any other branch is a no-op.
 # It is best-effort: a cascade failure warns but NEVER blocks the shipyard push
 # (the /shipyard/ deck is the primary; the mirror can be re-synced by hand).
 #
@@ -25,6 +28,9 @@ cat >"$_updates" || {
 
 "$QUARTET_DIR/scripts/check-git-identity.sh" \
   --pre-push "${1:-}" "${2:-}" --project "$QUARTET_DIR" \
+  <"$_updates" || exit $?
+
+python3 "$QUARTET_DIR/scripts/shipyard-gates.py" secrets --profile public --push "${1:-}" "${2:-}" \
   <"$_updates" || exit $?
 
 main_sha=""

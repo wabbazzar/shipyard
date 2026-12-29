@@ -112,6 +112,7 @@ install_identity_hooks() {
   cp "$PRE_COMMIT" "$project/.githooks/pre-commit"
   cp "$OLD_PRE_PUSH" "$project/.githooks/pre-push"
   cp "$CHECKER" "$project/scripts/check-git-identity.sh"
+  cp "$QUARTET_ROOT/scripts/shipyard-gates.py" "$project/scripts/shipyard-gates.py"
   chmod +x "$project/.githooks/pre-commit" \
     "$project/.githooks/pre-push" "$project/scripts/check-git-identity.sh"
 }
@@ -904,7 +905,7 @@ refs/heads/new-ref $new_sha refs/heads/new-ref $zero"
   input="refs/heads/main $tip refs/heads/main $base"
 
   run bash -c \
-    'printf "%s\n" "$1" | env HOOK_MARKER="$2" QUARTET_DIR="$3" \
+    'cd "$3"; printf "%s\n" "$1" | env HOOK_MARKER="$2" QUARTET_DIR="$3" \
       bash "$3/.githooks/pre-push" origin local' \
     _ "$input" "$marker" "$project"
 
