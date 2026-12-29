@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built 2026-12-29
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 5 in 1 phase
@@ -53,9 +53,30 @@ old and new decision with every difference explained.
 
 ## Definition of Done
 
-- [ ] With no level set anywhere, a replay of at least 50 recent pull requests
+- [x] With no level set anywhere, a replay of at least 50 recent pull requests
       gives the same decisions as before.
-- [ ] A held pull request produces exactly one message over 100 cycles.
-- [ ] A pull request that raises the level in its own diff is still held.
-- [ ] One repository's broken config does not stop the others.
-- [ ] Shipyard is registered at level 4, and a crew pull request there is held.
+- [x] A held pull request produces exactly one message over 100 cycles.
+- [x] A pull request that raises the level in its own diff is still held.
+- [x] One repository's broken config does not stop the others.
+- [x] Shipyard is registered at level 4, and a crew pull request there is held.
+
+## As built
+
+- The replay covered 363 pull requests in 13 situations each: 4719 decisions,
+  none different while no level is set. With Shipyard at level 4, 111 differ,
+  all on 21 Shipyard pull requests that did not come from `land/*`.
+- Rule 5 runs right after rule 2, so a repository without a level keeps its own
+  rule for landings and documentation too.
+- Rule 2 applies without a level as well: a pull request opened by a bot now
+  waits for the owner. None of the replayed ones was.
+- A missing config file means no level. A file that cannot be read, or a level
+  that is not 0 to 5, counts as level 4.
+- The message goes out the second time in a row the watcher finds the pull
+  request held, so one failed read does not page the owner.
+- `CLAUDE.md` counts as code, because it steers agents. A nightly refresh that
+  touches it waits for the owner: 11 of the last 16 in this repository.
+- The watcher reads its code and registry when it starts, so the rule takes
+  effect at its next restart.
+- A person's landing takes along any crew commit already on the shared trunk.
+  Below level 5 the hold is complete only once crew builds run in worktrees of
+  their own (ticket `crew-isolation-and-fences`).

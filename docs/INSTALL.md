@@ -50,8 +50,9 @@ the ones before it.
   can also clear its environment, push from another clone or call the GitHub
   API. For a guarantee, give the crew credentials that cannot write.
 - **`can_merge` reports the decision; it does not merge.** Merging is done by
-  whatever watches your pull requests, which should read it with
-  `agents/<role>/runner.sh --project <dir> --check-config`.
+  whatever watches your pull requests. It should read `[install] level` from
+  `.agents/config.toml` on the remote base branch, where a pull request cannot
+  raise it, and below level 5 leave crew pull requests to the owner.
 
 Projects with a level are listed in `~/.config/shipyard/projects`, which is how
 skill updates reach the ones that have no scheduler jobs.
