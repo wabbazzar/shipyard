@@ -7,6 +7,10 @@
 # helldiver). `--mode ticket` drives execute-ticket on a ratified ticket,
 # gated behind [build] ticket_mode (default false → no-op).
 #
+# At [install] level 4 and 5 a live or ticket build runs in a worktree of its
+# own, and this code, not the model, checks its diff and opens the pull request
+# (agents/lib/build-worktree.sh). With no level it runs in the shared checkout.
+#
 # Usage:
 #   runner.sh --project DIR --mode live
 #   runner.sh --project DIR --mode dry-run
@@ -39,7 +43,7 @@ while [ $# -gt 0 ]; do
     --ticket-file|--ticket) TICKET_FILE="$2"; shift 2 ;;
     --upstream-work-id) UPSTREAM_WORK_ID="$2"; shift 2 ;;
     --check-config)   CHECK_CONFIG=1; shift ;;
-    -h|--help)        sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help)        sed -n '2,20p' "$0"; exit 0 ;;
     *)                echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -115,6 +119,17 @@ outcome_lineage_start_run "$CFG_JSON" || {
   exit 2
 }
 
+ISOLATED=false
+if [ "$MODE" != "dry-run" ] && jq_from_json "$CFG_JSON" -e '._shipyard_level.crew_commits' >/dev/null; then
+  ISOLATED=true
+  if ! jq_from_json "$CFG_JSON" -e '.build.worktree_setup // "" | type == "string"' >/dev/null; then
+    echo "build.worktree_setup must be one shell command, written as text" >&2
+    exit 2
+  fi
+  # shellcheck source=agents/lib/build-worktree.sh
+  source "$QUARTET_DIR/agents/lib/build-worktree.sh"
+fi
+
 RESULT_DIR="$PROJECT_DIR/$RESULT_DIR_REL"
 WORKTREE_DIR="$PROJECT_DIR/$WORKTREE_DIR_REL"
 mkdir -p "$RESULT_DIR" "$WORKTREE_DIR"
@@ -145,7 +160,7 @@ if [ "$MODE" = "live" ] || [ "$MODE" = "dry-run" ]; then
   cd "$PROJECT_DIR"
 
   # Pre-flight: live only. dry-run does no git ops, so skip.
-  if [ "$MODE" = "live" ]; then
+  if [ "$MODE" = "live" ] && [ "$ISOLATED" = false ]; then
     # Enumerate files beneath otherwise-wholly-untracked discovery directories;
     # default porcelain output may collapse them to a single `?? .claude/` row.
     PORCELAIN="$(git status --porcelain --untracked-files=all)"
@@ -350,13 +365,22 @@ print("; ".join(lines)[:300])'
     exit 0
   fi
 
+  RUN_MODEL=(spawn_model)
+  MODEL_RESULT="$RESULT_FILE"
+  if [ "$ISOLATED" = true ]; then
+    RUN_MODEL=(build_worktree_run "nightly-$(date -u +%Y%m%d-%H%M%S)" "" ""
+      "One item from the project's feedback, named in the text above.")
+    # Some harnesses may write only in the worktree and the temp folder.
+    MODEL_RESULT="$(mktemp)" || { echo "no temporary file could be made; check the disk and TMPDIR" >&2; exit 2; }
+  fi
+
   RUN_CONTEXT="$(jq -n \
     --arg mode "$MODE" \
     --arg name "$PROJECT_NAME" \
     --arg dir "$PROJECT_DIR" \
     --arg owner "$PROJECT_OWNER" \
     --arg ts "$(now_iso)" \
-    --arg result_file "$RESULT_FILE" \
+    --arg result_file "$MODEL_RESULT" \
     --arg fyi_log "$FYI_LOG" \
     --arg worktree_dir "$WORKTREE_DIR" \
     --argjson cfg "$CFG_JSON" \
@@ -372,7 +396,7 @@ $(cat "$PROJECT_PROMPT")
 
 ---
 
-RUN CONTEXT (write your result to $RESULT_FILE — JSON only, no prose):
+RUN CONTEXT (write your result to $MODEL_RESULT — JSON only, no prose):
 
 $RUN_CONTEXT"
 
@@ -383,7 +407,7 @@ $RUN_CONTEXT"
 
   # The json envelope gives real token usage for the daily gate; timeout
   # stays as the per-invocation runaway guard.
-  spawn_model --harness "$HARNESS" --model "$MODEL" --provider "$PROVIDER" \
+  "${RUN_MODEL[@]}" --harness "$HARNESS" --model "$MODEL" --provider "$PROVIDER" \
     --prompt "$PROMPT" --log "$LOG_FILE" --timeout "$WALL_CLOCK" \
     --skip-perms --json
   CLAUDE_OUT="$SPAWN_RAW"; EXIT="$SPAWN_RC"; TOKENS="$SPAWN_TOKENS"
@@ -393,7 +417,7 @@ $RUN_CONTEXT"
 
   # Live mode only — clean up any worktrees the build agent left behind. Belt-and-
   # suspenders for the case where claude crashed mid-run.
-  if [ "$MODE" = "live" ]; then
+  if [ "$MODE" = "live" ] && [ "$ISOLATED" = false ]; then
     while read -r wt; do
       [ -z "$wt" ] && continue
       path="$(awk '{print $1}' <<<"$wt")"
@@ -436,6 +460,14 @@ $RUN_CONTEXT"
     RUN_CLASS="actionable"
     JOB_STATUS="fail"
   fi
+  FINISH=()
+  if [ "$ISOLATED" = true ]; then
+    SUMMARY="${BW_REASON:-$SUMMARY${BW_PR_URL:+ Pull request: $BW_PR_URL}}"
+    [ "$BW_CLASS" = routine ] || RUN_CLASS="$BW_CLASS"
+    FINISH=(${BW_FIELDS[@]+"${BW_FIELDS[@]}"})
+    # The owner gets the reason and the next step here; medic would repeat it.
+    [ -z "$BW_REASON" ] || FINISH+=(--no-escalate)
+  fi
   RUN_EPISODE="$(agent_episode "$PROJECT_NAME" "$ROLE" "$MODE" "$RUN_CAUSE" "$RESULT_FILE")"
   if [ "$PASS" = "true" ]; then
     quartet_notify --class "$RUN_CLASS" --episode "$RUN_EPISODE" \
@@ -453,6 +485,7 @@ $RUN_CONTEXT"
   fi
   agent_finish "$SVC" "$PROJECT_DIR" "$JOB_STATUS" "$JOB_DUR" \
     --episode "$RUN_EPISODE" mode="$MODE" exit_code="$EXIT" tokens="$TOKENS" \
+    ${FINISH[@]+"${FINISH[@]}"} \
     >> "$LOG_FILE" 2>&1
 
   echo "[$SVC] done pass=$PASS exit=$EXIT" >> "$LOG_FILE"
@@ -471,6 +504,18 @@ if [ "$MODE" = "ticket" ]; then
   fi
   [ -z "$TICKET_FILE" ] && { echo "--ticket-file required for ticket mode" >&2; exit 2; }
   [ -f "$TICKET_FILE" ] || { echo "ticket file not found: $TICKET_FILE" >&2; exit 2; }
+
+  RUN_MODEL=(spawn_model)
+  TICKET_REL="" MODEL_RESULT=""
+  if [ "$ISOLATED" = true ]; then
+    TICKET_REL="$(cd "$(dirname "$TICKET_FILE")" && pwd -P)/$(basename "$TICKET_FILE")"
+    TICKET_REL="${TICKET_REL#"$(cd "$PROJECT_DIR" && pwd -P)/"}"
+    [ "${TICKET_REL#/}" = "$TICKET_REL" ] || { echo "--ticket-file must be inside the project: $TICKET_FILE" >&2; exit 2; }
+    TICKET_TITLE="$(sed -n 's/^##* *//p' "$TICKET_FILE" | head -n 1)"
+    TICKET_TITLE="${TICKET_TITLE:-$(basename "$TICKET_REL" .md)}"
+    RUN_MODEL=(build_worktree_run "$(basename "$TICKET_REL" .md)" "$TICKET_REL" "$TICKET_TITLE"
+      "Ticket \`$TICKET_REL\`. Its Definition of Done is the list to check.")
+  fi
 
   TICKET_ID=""
   TICKET_LINEAGE=()
@@ -504,21 +549,32 @@ if [ "$MODE" = "ticket" ]; then
   MODEL="${BUILD_MODEL:-sonnet}"
   HARNESS="${BUILD_HARNESS:-claude}"
   PROVIDER="${BUILD_PROVIDER:-}"
-  PROMPT="Use the execute-ticket skill to build the ticket at $TICKET_FILE to completion. It is a ratified ticket; build it phase-by-phase and verify each phase on the real system per the project's gate file (.agents/gates.md)."
+  PROMPT="Use the execute-ticket skill to build the ticket at ${TICKET_REL:-$TICKET_FILE} to completion. It is a ratified ticket; build it phase-by-phase and verify each phase on the real system per the project's gate file (.agents/gates.md)."
 
   cd "$PROJECT_DIR"
-  spawn_model --harness "$HARNESS" --model "$MODEL" --provider "$PROVIDER" \
+  "${RUN_MODEL[@]}" --harness "$HARNESS" --model "$MODEL" --provider "$PROVIDER" \
     --prompt "$PROMPT" --log "$LOG_FILE" --timeout "$WALL_CLOCK" \
     --skip-perms --json
   CLAUDE_OUT="$SPAWN_RAW"; EXIT="$SPAWN_RC"; TOKENS="$SPAWN_TOKENS"
   echo "[$SVC] execute-ticket exit=$EXIT" >> "$LOG_FILE"
   jq -r '.result // empty' <<<"$CLAUDE_OUT" >> "$LOG_FILE" 2>/dev/null || true
 
+  if [ "$ISOLATED" = true ]; then
+    case "$BW_OUTCOME" in opened) EXIT=0 ;; timed_out) EXIT=124 ;; *) EXIT=1 ;; esac
+    TICKET_NEWS="${BW_REASON:-Pull request: $BW_PR_URL}"
+    quartet_notify --class "$BW_CLASS" \
+      --episode "$(agent_episode "$PROJECT_NAME" "$ROLE" ticket "$TICKET_REL $TICKET_NEWS" "")" \
+      "$PROJECT_NAME $DISPLAY_TITLE$([ "$EXIT" = 0 ] || echo " FAILED") (ticket)" \
+      "$TICKET_TITLE: $TICKET_NEWS" || true
+    echo "$TICKET_NEWS" # the work queue keeps this as the reason
+  fi
+
   JOB_DUR=$(( $(date +%s) - JOB_START ))
   JOB_STATUS=$([ "$EXIT" = "0" ] && echo "ok" || echo "fail")
   RESULT_LINEAGE=(${TICKET_LINEAGE[@]+"${TICKET_LINEAGE[@]}"})
   if outcome_lineage_enabled; then
     BUILD_COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+    [ "$ISOLATED" = false ] || BUILD_COMMIT_SHA="$BW_HEAD"
     if [[ "$BUILD_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
       RESULT_LINEAGE+=("commit_sha=$BUILD_COMMIT_SHA")
     fi
@@ -528,7 +584,7 @@ if [ "$MODE" = "ticket" ]; then
   fi
   [ -x "$LOG_EVENT" ] && "$LOG_EVENT" "$SVC" job.end \
     mode="ticket" status="$JOB_STATUS" duration_s="$JOB_DUR" exit_code="$EXIT" \
-    tokens="$TOKENS" project="$PROJECT_NAME" \
+    tokens="$TOKENS" project="$PROJECT_NAME" ${BW_FIELDS[@]+"${BW_FIELDS[@]}"} \
     ${RESULT_LINEAGE[@]+"${RESULT_LINEAGE[@]}"} || true
   exit "$EXIT"
 fi

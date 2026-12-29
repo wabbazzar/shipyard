@@ -15,7 +15,7 @@ the important defaults to preserve.
 | PR reviewer | `project_owner` | required |
 | Self-merge | `[medic] can_merge` | `false` |
 | Merge with no CI | `[build] allow_no_ci` | `false` |
-| Protected paths | `[build] forbidden_paths` | `[]` |
+| Protected paths | `[build] forbidden_paths`, checked by code at level 4 and 5 and only written in the prompt otherwise | `[]` |
 | Rules-memory review | `[memory]` | off |
 | Shoulder stop gate | `CRITIC_BLOCK=1` | disarmed |
 | Per-consumer token caps | role budget settings | 1M tokens/day |

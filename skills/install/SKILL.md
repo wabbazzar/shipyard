@@ -126,7 +126,7 @@ others): `project_name, project_dir, project_owner, branch, dev_port`;
 `[gates].{profile,hooks,landing,allow,test_cmd,typecheck}` (level 1 and up);
 `[design].{usage_path,...}`; `[explain].{required,about,writer_attempts}`;
 `[release].{test_cmd,typecheck,budget_hook,budget_daily,is_pwa,...}`;
-`[build].{in_scope_paths,forbidden_paths,fyi_log,budget,budget_incident,wall_clock_sec,allow_no_ci}`;
+`[build].{in_scope_paths,forbidden_paths,worktree_setup,fyi_log,budget,budget_incident,wall_clock_sec,allow_no_ci}`;
 `[medic].{poll_interval_sec,sync_to_build,daily_escalation_cap,restart_systemd,restart_cmd,can_merge,probes[],checks[]}`;
 `[scribe].{content_paths,budget,wall_clock_sec,commit_message_prefix,auto_commit,auto_push,...}`.
 

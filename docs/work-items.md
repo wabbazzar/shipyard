@@ -79,7 +79,8 @@ ticket_write_grace_min = 20          # wait this long for a session to write the
   with `runner.sh --mode ticket`. `nightly` builds only inside the window;
   `approval` builds on the next pass. A `build_requested` event ("build now")
   builds on the next pass under either trigger.
-- **Guards.** No build on a dirty checkout. A busy live session in the project
+- **Guards.** No build on a dirty checkout, except at `[install] level` 4 and 5,
+  where a build has a worktree of its own. A busy live session in the project
   defers the build (`QUARTET_SESSIONS_CMD` prints `NAME<TAB>STATE<TAB>DIR`);
   "build now" skips that wait. One automatic attempt per item per day. A failed
   build is not retried until someone reopens it.

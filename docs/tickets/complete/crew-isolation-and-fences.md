@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built 2026-12-29
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 5 in 1 phase
@@ -47,9 +47,33 @@ additivity.
 
 ## Definition of Done
 
-- [ ] A stubbed model that edits a forbidden file, renames one, or edits the
+- [x] A stubbed model that edits a forbidden file, renames one, or edits the
       fence never gets a pull request, in all three build modes.
-- [ ] The shared checkout has the same branch, commit and files before and after
+- [x] The shared checkout has the same branch, commit and files before and after
       a level 4 build, including a build that crashes or is killed.
-- [ ] No worktree is left behind after success, failure or timeout.
-- [ ] With no level set the existing build tests pass unchanged.
+- [x] No worktree is left behind after success, failure or timeout.
+- [x] With no level set the existing build tests pass unchanged.
+
+## As built
+
+- The worktree, the publishing and the cleaning up are in
+  `agents/lib/build-worktree.sh`. `agents/build/runner.sh` calls it at level 4
+  and 5 only.
+- Incident mode was retired before this ticket: it exits 3 and starts no model.
+  Repairs arrive as tickets, so they take the ticket path and its fence.
+- One nightly run makes one branch and one pull request, so it takes one item.
+- The rules that count are the project's config when the run started and the one
+  committed on the remote trunk. A file must be inside both. If the config
+  changes during the run, no pull request opens.
+- While the model runs, git refuses its pushes, any change to another branch,
+  new stashes, and every command in the shared checkout. If commits of the run
+  turn up on origin anyway, the run fails with an urgent notice.
+- The runner commits what the model left uncommitted. Work that is not published
+  stays on `build/<ticket>`, and the next try gets `build/<ticket>-2`.
+- A stopped build cleans up after itself. After one that was killed outright, the
+  next level 4 or 5 build of the project saves the work and removes the worktree.
+- A worktree stays only when git cannot save the work in it or the system refuses
+  to delete a file. The notice then says where it is and what to do.
+- Not covered: files a model writes elsewhere on the machine, calls to the GitHub
+  API, and the queue's ticket-writing step, which still works in the shared
+  checkout.

@@ -17,6 +17,8 @@ An item the owner marked "build now" is built on the next pass either way.
 A build never starts on a dirty checkout, and waits while a live session is
 busy in the project (QUARTET_SESSIONS_CMD prints NAME<TAB>STATE<TAB>DIR per
 session; unset = no such check). "Build now" skips the busy-session wait only.
+At [install] level 4 and 5 the runner builds in a worktree of its own, so the
+state of the checkout does not matter and nothing is ever parked from it.
 
 At most --max-builds builds and --max-tickets ticket runs per pass, fleet-wide,
 so an unattended queue cannot pile work onto the box. Run it from a timer.
@@ -246,7 +248,8 @@ def build(project_dir, item, cfg, dry, snapshot):
             append(project_dir, item["id"], "blocked", "queue", {
                 "reason": "built %d days ago but its change has not merged" % (age_h // 24)}, dry)
         return False
-    if checkout_dirty(project_dir):
+    isolated = bool((cfg.get("_shipyard_level") or {}).get("crew_commits"))
+    if not isolated and checkout_dirty(project_dir):
         block(project_dir, item, "checkout has uncommitted changes", dry)
         return False
     busy = busy_sessions(project_dir)
@@ -264,14 +267,18 @@ def build(project_dir, item, cfg, dry, snapshot):
     if snapshot:
         wi.fleet(snapshot[0], snapshot[1])
     runner = os.path.join(QUARTET_DIR, "agents", "build", "runner.sh")
-    rc = subprocess.run(["bash", runner, "--project", project_dir, "--mode", "ticket",
-                         "--ticket-file", item["ticket"]["path"],
-                         "--upstream-work-id", item["id"]], cwd=project_dir).returncode
+    ran = subprocess.run(["bash", runner, "--project", project_dir, "--mode", "ticket",
+                          "--ticket-file", item["ticket"]["path"],
+                          "--upstream-work-id", item["id"]], cwd=project_dir,
+                         stdout=subprocess.PIPE if isolated else None, text=True, errors="replace")
+    rc = ran.returncode
     outcome = "ok" if rc == 0 else "fail"
     data = {"outcome": outcome, "exit_code": rc}
     if rc != 0:
         data["reason"] = "the build ran out of time" if rc == 124 else "the build run exited %s" % rc
-        parked = park_leftovers(project_dir, item, cfg)
+        if isolated:            # the runner prints the reason, with the branch it kept
+            data["reason"] = " ".join(ran.stdout.split()) or data["reason"]
+        parked = None if isolated else park_leftovers(project_dir, item, cfg)
         if parked:
             data["parked"] = parked
             data["reason"] += "; unfinished work is on branch %s" % parked
