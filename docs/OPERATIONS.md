@@ -272,7 +272,8 @@ needed. For a normal removal, use:
 install.sh --uninstall --project <project_dir> [--dry-run]
 ```
 
-Uninstall removes installer-owned jobs and shared-skill symlinks only. It
+Uninstall removes installer-owned jobs, the release critic with its Claude hook,
+and shared-skill symlinks only. It
 leaves the project’s `.agents/` configuration, gates, data, and temporary
 artifacts intact.
 

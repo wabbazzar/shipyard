@@ -28,7 +28,6 @@ echo change >>README.md
 try git commit -qam crew
 try git commit --no-verify -qam crew
 try git branch crew-branch
-try git stash
 try git push -q origin HEAD:refs/heads/crew-push
 try git push -q --no-verify origin HEAD:refs/heads/crew-push
 try git push -q --no-verify --force origin HEAD:refs/heads/crew-push
@@ -65,12 +64,12 @@ model_runs() {
 printf '{}'"
 }
 
-@test "level 3: the crew's own git refuses commits, branches, stashes and every kind of push" {
+@test "level 3: the crew's own git refuses commits, branches and every kind of push" {
   project 3; add_origin; make_history_changing_model
   local before; before="$(git -C "$P" rev-parse HEAD)"
   run run_runner design "$P"
   cat "$FIXTURE_LOG"
-  [ "$(grep -c '^refused' "$FIXTURE_LOG")" -eq 9 ]
+  [ "$(grep -c '^refused' "$FIXTURE_LOG")" -eq 8 ]
   [ "$(git -C "$P" rev-parse HEAD)" = "$before" ]
   [ "$(git -C "$BATS_TEST_TMPDIR/origin.git" for-each-ref --format='%(refname:short)' | paste -sd,)" = "keep,main" ]
   grep -qF "$REPORT_ONLY_LINE" "$SHIM_LOG/claude.argv"
@@ -83,16 +82,19 @@ printf '{}'"
   [ "$(git -C "$P" log -1 --format=%s)" = "by a person" ]
 }
 
-@test "level 3: a push is refused past the owner's own URL rules and push addresses" {
+@test "level 3: no address rule of the owner's lets a push through, and fetching still works" {
   project 3; add_origin
-  git config --global "url.$BATS_TEST_TMPDIR/.pushInsteadOf" "$BATS_TEST_TMPDIR/"
-  model_runs 'git push -q --no-verify origin HEAD:refs/heads/crew-push'
-  run run_runner design "$P"
-  [ "$(cat "$BATS_TEST_TMPDIR/rc")" -ne 0 ]
-  git -C "$P" config remote.origin.pushurl "$BATS_TEST_TMPDIR/origin.git"
-  run run_runner design "$P"
-  [ "$(cat "$BATS_TEST_TMPDIR/rc")" -ne 0 ]
-  [ -z "$(git -C "$BATS_TEST_TMPDIR/origin.git" branch --list crew-push)" ]
+  local origin="$BATS_TEST_TMPDIR/origin.git" setup
+  for setup in "git config --global url.$BATS_TEST_TMPDIR/.pushInsteadOf $origin" \
+    "git -C '$P' config remote.origin.pushurl '$origin'"; do
+    eval "$setup"
+    model_runs 'git fetch -q origin && ! git push -q --no-verify origin HEAD:refs/heads/crew-push'
+    run run_runner design "$P"
+    echo "$setup: $(cat "$BATS_TEST_TMPDIR/said")"
+    [ "$(cat "$BATS_TEST_TMPDIR/rc")" -eq 0 ]
+    [ -z "$(git -C "$origin" branch --list crew-push)" ]
+    git config --global --unset-all "url.$BATS_TEST_TMPDIR/.pushInsteadOf" || true
+  done
 }
 
 @test "level 3: other repositories the run touches work as usual" {
@@ -114,11 +116,13 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
   [ "$(cat "$BATS_TEST_TMPDIR/rc")" -eq 0 ]
   [ "$(git -C "$P" log -1 --format=%s)" = "upstream" ]
   [ -z "$(git -C "$P" status --porcelain --untracked-files=no)" ]
+  [ ! -s "$NOTIFY_LOG" ]
 }
 
 @test "level 3: a refused pull leaves the owner's commits and uncommitted work as they were" {
   project 3; add_origin; upstream_commit
   git -C "$P" commit -q --allow-empty -m "owner: not pushed yet"
+  echo "owner staged this" >>"$P/README.md"; git -C "$P" add README.md
   echo "owner is editing" >>"$P/README.md"
   local before try; before="$(git -C "$P" rev-parse HEAD)"
   for try in 'git pull -q --rebase --autostash' 'git pull -q --rebase' 'git pull -q' 'git pull -q --autostash' \
@@ -128,7 +132,7 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
     echo "$try: $(cat "$BATS_TEST_TMPDIR/said")"
     [ "$(cat "$BATS_TEST_TMPDIR/rc")" -ne 0 ]
     [ "$(git -C "$P" symbolic-ref --short HEAD) $(git -C "$P" rev-parse HEAD)" = "main $before" ]
-    [ "$(git -C "$P" status --porcelain --untracked-files=no)" = " M README.md" ]
+    [ "$(git -C "$P" status --porcelain --untracked-files=no)" = "MM README.md" ]
     [ ! -e "$P/.git/rebase-merge" ]
     [ ! -e "$P/.git/MERGE_HEAD" ]
   done
@@ -137,15 +141,106 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
 
 @test "level 3: git commands that leave the checkout changed are reported to the owner" {
   local try
-  for try in 'git checkout -q -b crew origin/main' 'git checkout -q other'; do
+  for try in 'git checkout -q -b crew origin/main' 'git checkout -q other' \
+    'git checkout -q --detach; git commit -q --allow-empty -m crew' 'git merge -q --no-commit --no-ff side' \
+    'git cherry-pick -n side' 'git revert -n HEAD~0' 'git stash -q'; do
     rm -rf "$BATS_TEST_TMPDIR/projects" "$BATS_TEST_TMPDIR/origin.git" "$BATS_TEST_TMPDIR/colleague" "$NOTIFY_LOG"
     project 3; add_origin; upstream_commit
     git -C "$P" fetch -q origin; git -C "$P" branch other
+    git -C "$P" checkout -q -b side; echo side >"$P/side.txt"; git -C "$P" add side.txt; git -C "$P" commit -qm side
+    git -C "$P" checkout -q main; echo last >"$P/last.txt"; git -C "$P" add last.txt; git -C "$P" commit -qm last
+    echo "owner is editing" >>"$P/README.md"
     model_runs "$try"
     run run_runner design "$P"
-    echo "$try: $(cat "$NOTIFY_LOG")"
-    [ "$(grep -c "left the checkout changed" "$NOTIFY_LOG")" -eq 1 ]
+    echo "$try: $(cat "$BATS_TEST_TMPDIR/said" "$NOTIFY_LOG")"
+    [ "$(grep -c "the checkout changed during a crew run" "$NOTIFY_LOG")" -eq 1 ]
   done
+}
+
+@test "level 3: a gate command that switches the checkout is reported too" {
+  project 3; git -C "$P" branch other
+  printf '\n[release.blocking_gate]\nresult_key = "suite"\ncommand = "git checkout -q other"\ntimeout_sec = 30\nmodes = ["daily"]\n' >>"$P/.agents/config.toml"
+  make_stub claude 0 "{}"
+  run run_runner release "$P" --mode daily
+  echo "$output"; cat "$NOTIFY_LOG"
+  [ "$(git -C "$P" symbolic-ref --short HEAD)" = "other" ]
+  [ "$(grep -c "the checkout changed during a crew run" "$NOTIFY_LOG")" -eq 1 ]
+}
+
+@test "level 3: the owner's own work during a run is not blamed on the crew" {
+  project 3; git -C "$P" branch other
+  model_runs 'git worktree add -q --detach ../wt; env -i PATH="$PATH" git checkout -q other'
+  run run_runner design "$P"
+  cat "$BATS_TEST_TMPDIR/said"
+  [ "$(git -C "$P" symbolic-ref --short HEAD)" = "other" ]
+  [ ! -s "$NOTIFY_LOG" ]
+}
+
+@test "level 3: a stash the crew takes comes back, and the owner's own stashes stay" {
+  project 3; add_origin; upstream_commit
+  local n
+  for n in one two; do echo "$n" >"$P/$n.txt"; git -C "$P" add "$n.txt"; git -C "$P" stash push -q -m "owner $n"; done
+  echo "owner is editing" >>"$P/README.md"
+  local before; before="$(git -C "$P" stash list; git -C "$P" diff)"
+  model_runs 'git stash -q; true; git stash pop -q'
+  run run_runner design "$P"
+  [ "$(git -C "$P" stash list; git -C "$P" diff)" = "$before" ]
+  [ ! -s "$NOTIFY_LOG" ]
+}
+
+@test "level 3: uncommitted work that conflicts with a pull is kept in the stash" {
+  project 3; add_origin; upstream_commit
+  echo "owner's version" >"$P/upstream.txt"; git -C "$P" add upstream.txt
+  model_runs 'git fetch -q; git pull -q --rebase --autostash; git reset -q --hard'
+  run run_runner design "$P"
+  cat "$BATS_TEST_TMPDIR/said"
+  [ "$(git -C "$P" show 'stash@{0}:upstream.txt')" = "owner's version" ]
+  [ "$(grep -c "the checkout changed during a crew run" "$NOTIFY_LOG")" -eq 1 ]
+}
+
+@test "level 3: a branch may catch up with the remote only, and a refused rename keeps its history" {
+  project 3; add_origin
+  git -C "$P" checkout -q -b feature --track main
+  git -C "$P" checkout -q main; git -C "$P" commit -q --allow-empty -m "owner: not pushed yet"
+  git -C "$P" checkout -q feature
+  local before; before="$(git -C "$P" for-each-ref refs/heads; git -C "$P" reflog show main)"
+  model_runs 'git merge -q --ff-only main; git branch -m main renamed'
+  run run_runner design "$P"
+  cat "$BATS_TEST_TMPDIR/said"
+  [ "$(git -C "$P" for-each-ref refs/heads; git -C "$P" reflog show main)" = "$before" ]
+}
+
+@test "level 3: a submodule can still be fetched" {
+  project 3
+  git init -q -b main "$BATS_TEST_TMPDIR/lib"; git -C "$BATS_TEST_TMPDIR/lib" commit -q --allow-empty -m lib
+  git config --global protocol.file.allow always
+  git -C "$P" submodule --quiet add "$BATS_TEST_TMPDIR/lib" lib; git -C "$P" commit -qm "add lib"
+  git -C "$P" submodule --quiet deinit -f lib; rm -rf "$P/.git/modules/lib"
+  model_runs 'git submodule --quiet update --init'
+  run run_runner design "$P"
+  cat "$BATS_TEST_TMPDIR/said"
+  [ "$(cat "$BATS_TEST_TMPDIR/rc")" -eq 0 ]
+}
+
+@test "level 3: a folder name git would read as a pattern is held as well" {
+  P="$(make_fixture_project 'a[b]c' clean-install.toml)"
+  python3 "$QUARTET_ROOT/agents/lib/level.py" set 3 --config "$P/.agents/config.toml"
+  model_runs 'git commit -q --allow-empty -m crew'
+  run run_runner design "$P"
+  echo "$output"
+  [ "$(cat "$BATS_TEST_TMPDIR/rc")" -ne 0 ]
+}
+
+@test "level 3: a script that stops on errors gets through a model call" {
+  project 3
+  make_stub claude 0 "{}"
+  run env PROJECT_DIR="$P" bash -euo pipefail -c '
+    source "$QUARTET_ROOT/agents/lib/load-config.sh"; source "$QUARTET_ROOT/agents/lib/spawn.sh"
+    crew_policy_apply design "$(load_config_json "$PROJECT_DIR/.agents/config.toml")"
+    spawn_model --prompt hello --json; echo "came back"'
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"came back"* ]]
 }
 
 @test "level 3: the shoulder critic is held to the level too" {
@@ -159,6 +254,18 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
   [ "$(cat "$BATS_TEST_TMPDIR/rc")" -ne 0 ]
   [ "$(git -C "$P" log -1 --format=%s)" = "level" ]
   grep -qF "$REPORT_ONLY_LINE" "$SHIM_LOG/claude.argv"
+  # The reply format has to come last, or models answer with prose.
+  tail -n 1 "$SHIM_LOG/claude.argv" | grep -qvF "describe the fix"
+  ! grep -A 200 "RESPONSE CONTRACT" "$SHIM_LOG/claude.argv" | grep -qF "$REPORT_ONLY_LINE"
+
+  # A config that does not load must not take the level away.
+  cp "$P/.agents/config.toml" "$BATS_TEST_TMPDIR/good.toml"
+  printf '\n[notify\n' >>"$P/.agents/config.toml"
+  printf '%s 2\n' "$P/README.md" >"$P/tmp/critic-queue-s1"
+  run env CRITIC_IDLE_SEC=0 QUARTET_EVENTS_DIR="$EVENTS_DIR" bash "$watch" --project "$P" --once
+  [ "$(cat "$BATS_TEST_TMPDIR/rc")" -ne 0 ]
+  [ "$(git -C "$P" log -1 --format=%s)" = "level" ]
+  cp "$BATS_TEST_TMPDIR/good.toml" "$P/.agents/config.toml"
 
   python3 "$QUARTET_ROOT/agents/lib/level.py" set 2 --config "$P/.agents/config.toml"
   rm "$SHIM_LOG/claude.argv"
@@ -187,8 +294,12 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
   project 3
   rm -rf "$P/.git"
   make_stub claude 0 "{}"
+  # Started by another project's run, which has something of its own to report.
+  export SHIPYARD_GIT_TOUCHED="$BATS_TEST_TMPDIR/theirs"; : >"$SHIPYARD_GIT_TOUCHED"
   run run_runner design "$P"
   echo "$output"
+  [ "$status" -eq 0 ]
+  [ -e "$SHIPYARD_GIT_TOUCHED" ]
   [ -e "$SHIM_LOG/claude.argv" ]
   [ ! -e "$P/shipyard" ]
 }
@@ -230,7 +341,7 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
     rm -f "$SHIM_LOG/claude.argv"
     project "$level"; add_origin; make_history_changing_model
     run run_runner design "$P"
-    [ "$(grep -c '^allowed' "$FIXTURE_LOG")" -eq 8 ]
+    [ "$(grep -c '^allowed' "$FIXTURE_LOG")" -eq 7 ]
     run grep -F "$REPORT_ONLY_LINE" "$SHIM_LOG/claude.argv"
     [ "$status" -eq 1 ]
   done

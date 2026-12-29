@@ -196,7 +196,7 @@ if [ "$BLOCKING_GATE_CONFIGURED" -eq 1 ] && \
   # Same directory/filesystem as RESULT_FILE. The suffix remains recognizable
   # to existing harness stubs that locate "*-release-result.json" in prompts.
   WORK_RESULT_FILE="$RESULT_DIR/.$SVC-stage-$$-release-result.json"
-  trap 'rm -f -- "$WORK_RESULT_FILE"' EXIT
+  trap 'rm -f -- "$WORK_RESULT_FILE"; report_only_check' EXIT
 fi
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }

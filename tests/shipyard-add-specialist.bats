@@ -78,6 +78,16 @@ PY
   [ "$output" = "True" ]
 }
 
+@test "extends a [write_ticket] table that has a comment after its header" {
+  P="$(make_fixture_project p4_comment)"
+  printf '\n[write_ticket]  # ours\nstyle = "short"\n\n[other]  # theirs\ncontext_files = []\n' >>"$P/.agents/config.toml"
+  run run_shipyard add-specialist payments --project "$P"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  run python3 -c "import tomllib;c=tomllib.load(open('$P/.agents/config.toml','rb'));print(c['write_ticket'], c['other'])"
+  [ "$output" = "{'context_files': ['docs/payments-decisions.md'], 'style': 'short'} {'context_files': []}" ]
+}
+
 @test "wires a gates note and a HUNK-KEYED release block (not membership)" {
   P="$(make_fixture_project p5)"
   run run_shipyard add-specialist payments --project "$P"

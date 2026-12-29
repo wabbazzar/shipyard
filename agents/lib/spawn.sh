@@ -115,19 +115,19 @@ spawn_model() {
   done
 
   # Below level 4 git refuses this run's commits (crew-policy.sh). Say so up
-  # front, so the model reports the fix instead of attempting it.
-  local checkout_before=""
+  # front, so the model reports the fix instead of attempting it. In front of
+  # the prompt: the critic's has to end with its reply format.
   if [ "${SHIPYARD_REPORT_ONLY:-0}" = "1" ]; then
-    prompt+="
+    prompt="REPORT ONLY: at this project's level the crew watches and proposes. Do not edit
+tracked files, commit, branch, merge, rebase, reset, push, or open or merge pull
+requests; git refuses most of them. To see what is new on the remote, run git
+fetch and read origin's branches. Where your role says to fix something,
+describe the fix in your result instead.
 
 ---
 
-REPORT ONLY: at this project's level the crew watches and proposes. Do not edit
-tracked files, commit, branch, stash, merge, rebase, reset, push, or open or
-merge pull requests; git refuses them. To see what is new on the remote, run
-git fetch and read origin's branches. Where your role says to fix something,
-describe the fix in your result instead."
-    checkout_before="$(report_only_state)"
+$prompt"
+    report_only_check
   fi
 
   SPAWN_RAW=""; SPAWN_RC=0; SPAWN_TEXT=""; SPAWN_TOKENS=0
@@ -156,7 +156,7 @@ describe the fix in your result instead."
     hermes) _spawn_hermes ;;
     *) echo "spawn_model: unknown harness '$harness'" >&2; SPAWN_RC=2; return 2 ;;
   esac
-  [ "${SHIPYARD_REPORT_ONLY:-0}" != "1" ] || report_only_check "$checkout_before"
+  [ "${SHIPYARD_REPORT_ONLY:-0}" != "1" ] || report_only_check
   _normalize_outcome_usage
 }
 

@@ -1,6 +1,5 @@
 #!/bin/bash
 # Used by crew runs below level 4 (agents/lib/crew-policy.sh). Git cannot be
-# told to refuse a switch to another branch, so note it for the check after the
-# model call.
-[ "${3:-}" = "1" ] && : >"${SHIPYARD_GIT_TOUCHED:-/dev/null}"
+# told to refuse a switch to another branch.
+[ "${3:-}" != "1" ] || "$(dirname "$0")/note-change"
 exit 0

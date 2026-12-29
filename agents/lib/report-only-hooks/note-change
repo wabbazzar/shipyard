@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called by the hooks beside it, not by git: a command of this run may have
+# changed the project's own checkout, so report_only_check should look.
+[ "$(git rev-parse --absolute-git-dir)" != "${SHIPYARD_GIT_DIR:-}" ] || : >"$SHIPYARD_GIT_TOUCHED"
+exit 0

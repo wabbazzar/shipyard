@@ -131,6 +131,7 @@ scheduler_manifest_dir() {
 
 launchd_label() { printf 'com.shipyard.%s\n' "$1"; }
 
+shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: & below is a plain &
 xml_escape() {
   local s="$1"
   s="${s//&/&amp;}"
@@ -411,7 +412,8 @@ run_configure_git_identity() {
 manifest_matches_project() {
   local manifest="$1" claimed claimed_real
   grep -Fq -- "--project $PROJECT_DIR " "$manifest" 2>/dev/null && return 0
-  grep -Fq "<string>$PROJECT_DIR</string>" "$manifest" 2>/dev/null && return 0
+  grep -Fxq "WorkingDirectory=$PROJECT_DIR" "$manifest" 2>/dev/null && return 0
+  grep -Fq "<string>$(xml_escape "$PROJECT_DIR")</string>" "$manifest" 2>/dev/null && return 0
 
   while IFS= read -r claimed; do
     [ -d "$claimed" ] || continue
@@ -419,8 +421,9 @@ manifest_matches_project() {
     [ "$claimed_real" = "$(cd "$PROJECT_DIR" && pwd -P)" ] && return 0
   done < <(
     {
-      sed -n 's#.*--project \([^ ]*\) .*#\1#p' "$manifest"
-      sed -n 's#.*<string>\([^<]*\)</string>.*#\1#p' "$manifest"
+      sed -n 's#.*--project \([^ ]*\).*#\1#p' "$manifest"
+      sed -n 's#.*<string>\([^<]*\)</string>.*#\1#p' "$manifest" |
+        sed "s/&lt;/</g; s/&gt;/>/g; s/&quot;/\"/g; s/&apos;/'/g; s/&amp;/\&/g"
     } 2>/dev/null
   )
   return 1
@@ -446,6 +449,33 @@ crew_units_for_role() {
       done
       ;;
   esac
+}
+
+# critic_units: the release critic's jobs of this project, one per line. Found
+# by what they run: the name changes with the theme.
+critic_units() {
+  local manifest
+  for manifest in "$(scheduler_manifest_dir)/$PROJECT_NAME-"*-watch.*; do
+    [ -f "$manifest" ] && manifest_matches_project "$manifest" || continue
+    grep -Fq "agents/release/critic-watch.sh" "$manifest" || continue
+    manifest="${manifest##*/}"; printf '%s\n' "${manifest%.*}"
+  done
+}
+
+# legacy_launchers: the names a launcher from before the crew may have, as a
+# pattern. A role the level leaves out replaces nothing, so its name is the
+# project's own.
+legacy_launchers() {
+  local pair role names=""
+  for pair in Design:Mentat Build:Helldiver Release:Proctor Medic:Suk Scribe:Chronicler; do
+    role="$(printf '%s' "${pair%%:*}" | tr '[:upper:]' '[:lower:]')"
+    ! crew_role_runs "$role" "$CFG_JSON" || names+="|${pair%%:*}|${pair#*:}"
+  done
+  names="${names:-|^\$}"   # none: a pattern that matches nothing
+  printf '%s' "${names#|}"
+}
+legacy_cron_pattern() {
+  printf '%s' "$PROJECT_DIR/scripts/${PROJECT_NAME}-($(legacy_launchers | tr '[:upper:]' '[:lower:]'))\.sh"
 }
 
 # timer_enabled <unit-base> — success if the scheduler job is loaded/enabled.
@@ -482,18 +512,12 @@ remove_crew_unit() {
 # crew_jobs_above_level — "<role> <unit>" for every job of a role the level
 # does not run. Nothing when no level is set.
 crew_jobs_above_level() {
-  local role unit watcher
+  local role unit
   for role in $QUARTET_ROLES; do
     crew_role_runs "$role" "$CFG_JSON" && continue
     while IFS= read -r unit; do
       [ -z "$unit" ] || printf '%s %s\n' "$role" "$unit"
-    done <<<"$(crew_units_for_role "$role")"
-    [ "$role" = "release" ] || continue
-    watcher="$PROJECT_NAME-$(role_display release "$CFG_JSON")-watch"
-    case "$SCHEDULER" in
-      systemd) [ ! -f "$SYSTEMD_DIR/$watcher.service" ] || printf 'release %s\n' "$watcher" ;;
-      launchd) [ ! -f "$LAUNCHD_DIR/$watcher.plist" ] || printf 'release %s\n' "$watcher" ;;
-    esac
+    done <<<"$(crew_units_for_role "$role"; [ "$role" != "release" ] || critic_units)"
   done
 }
 
@@ -520,33 +544,44 @@ remove_jobs_above_level() {
   done <<<"$(crew_jobs_above_level)"
 
   # What only the critic reads goes once the critic itself is gone.
-  [ -f "$PROJECT_DIR/.agents/shoulder.env" ] && ! crew_role_runs release "$CFG_JSON" || return 0
-  if [ "$DRY_RUN" = "1" ] || [ -z "$(crew_jobs_above_level)" ]; then unwire_shoulder; fi
+  crew_role_runs release "$CFG_JSON" && return 0
+  if [ "$DRY_RUN" = "1" ] || [ -z "$(crew_jobs_above_level)" ]; then unwire_shoulder || problems=1; fi
+}
+
+# restart_critic: a running critic keeps the level it was started with.
+restart_critic() {
+  local unit
+  while IFS= read -r unit; do
+    [ -n "$unit" ] || continue
+    if [ "$DRY_RUN" = "1" ]; then echo "  would restart: $unit, so that it runs at this level"; continue; fi
+    case "$SCHEDULER" in
+      systemd) systemctl --user try-restart "$unit.service" ;;
+      launchd) ! timer_enabled "$unit" || launchctl kickstart -k "$LAUNCHD_DOMAIN/$(launchd_label "$unit")" ;;
+    esac && echo "  restarted: $unit, so that it runs at this level" ||
+      { echo "  could not restart $unit, which still runs at the old level" >&2; problems=1; }
+  done <<<"$(critic_units)"
+}
+
+# critic_hook_files: the project's Claude settings that still call the critic.
+critic_hook_files() {
+  grep -Fl "agents/release/critic-queue.sh" "$PROJECT_DIR"/.claude/settings.json "$PROJECT_DIR"/.claude/settings.local.json 2>/dev/null || true
 }
 
 unwire_shoulder() {
-  local harness config old_ifs="$IFS"
+  local config harness env="$PROJECT_DIR/.agents/shoulder.env"
   # shellcheck source=agents/lib/shoulder-wire.sh
   . "$QUARTET_DIR/agents/lib/shoulder-wire.sh"
-  if [ "$DRY_RUN" = "1" ]; then
-    echo "  would remove: $PROJECT_DIR/.agents/shoulder.env"
-  else
-    rm -f "${PROJECT_DIR:?}/.agents/shoulder.env"
-  fi
-  IFS=,
-  for harness in $SHOULDER_HARNESSES; do
-    IFS="$old_ifs"
-    config="$(sw_config_path "$harness" "$PROJECT_DIR")"
-    if [ "$harness" != "claude" ]; then
-      echo "  NOTICE: $config still has Shipyard's critic hooks. Other projects may use them; remove them by hand if not."
-    elif [ "$DRY_RUN" = "1" ]; then
-      echo "  would remove: the critic's hook in $config"
-    else
-      sw_unwire_claude "$config" "$QUARTET_DIR/agents/release/critic-queue.sh" || problems=1
-    fi
-    IFS=,
+  while IFS= read -r config; do
+    if [ -z "$config" ]; then continue
+    elif [ "$DRY_RUN" = "1" ]; then echo "  would remove: the critic's hook in $config"
+    else sw_unwire_claude "$config" || return 1; fi
+  done <<<"$(critic_hook_files)"
+  [ -f "$env" ] || return 0
+  for harness in ${SHOULDER_HARNESSES//,/ }; do
+    [ "$harness" = "claude" ] ||
+      echo "  NOTICE: $(sw_config_path "$harness" "$PROJECT_DIR") still has Shipyard's critic hooks. Other projects may use them; remove them by hand if not."
   done
-  IFS="$old_ifs"
+  if [ "$DRY_RUN" = "1" ]; then echo "  would remove: $env"; else rm -f "$env"; fi
 }
 
 # resolve_effective_roles — print the role set shared by install and Doctor.
@@ -778,6 +813,11 @@ run_doctor() {
   while IFS= read -r contradiction; do
     [ -z "$contradiction" ] || emit "level: $contradiction"
   done <<<"$(level_py check)"
+  if ! crew_role_runs release "$CFG_JSON"; then
+    while IFS= read -r above; do
+      [ -z "$above" ] || emit "level: the release critic's hook is still in $above, but level $LEVEL ($LEVEL_NAME) does not run it (re-run install.sh)"
+    done <<<"$(critic_hook_files)"
+  fi
 
   # (b) more than one crew unit per role for this project = stale duplicate
   #     (an old display-name unit left beside its successor — the sweep target).
@@ -929,9 +969,9 @@ run_doctor() {
 
   # (h) legacy per-project launcher scripts / crontab lines.
   #     Without a crew the project's own scripts may have any name.
-  local legacy_name legacy dir legacy_roles="$QUARTET_ROLES"
-  [ "$HAS_CREW" = "1" ] || legacy_roles=""
-  for role in $legacy_roles; do
+  local legacy_name legacy dir
+  for role in $QUARTET_ROLES; do
+    crew_role_runs "$role" "$CFG_JSON" || continue
     dir="$(dir_for_role "$role")"
     legacy_name="$(role_display "$role" '{}')"
     legacy="$PROJECT_DIR/scripts/${PROJECT_NAME}-${legacy_name}.sh"
@@ -940,7 +980,7 @@ run_doctor() {
     emit "launcher: legacy $legacy (not a shim) — pre-crew launcher"
   done
   local cron_pat cron_hit
-  cron_pat="$PROJECT_DIR/scripts/${PROJECT_NAME}-(design|build|release|medic|scribe|mentat|helldiver|proctor|suk|chronicler)\.sh"
+  cron_pat="$(legacy_cron_pattern)"
   while IFS= read -r cron_hit; do
     [ -z "$cron_hit" ] && continue
     emit "cron: legacy launcher entry — $cron_hit"
@@ -1263,8 +1303,8 @@ run_doctor() {
 }
 
 # run_uninstall — remove exactly the installer-owned surface for this project:
-# its scheduler jobs (any role, enabled or not) and the shared-skill
-# symlinks that resolve into $QUARTET_DIR/skills. Everything else (.agents/
+# its scheduler jobs (any role, enabled or not), the release critic with its
+# hook, and the shared-skill symlinks that resolve into $QUARTET_DIR/skills. Everything else (.agents/
 # incl. config + prompts + gates.md, data/, tmp/) is deliberately left.
 # Honors --dry-run (prints the identical plan, writes nothing). Invariant:
 # `--uninstall` then a normal install reproduces a fresh install's unit set.
@@ -1292,13 +1332,14 @@ run_uninstall() {
           launchd) echo "  removed: $u.plist" ;;
         esac
       fi
-    done <<<"$(crew_units_for_role "$role")"
+    done <<<"$(crew_units_for_role "$role"; [ "$role" != "release" ] || critic_units)"
   done
   [ "$touched" = "0" ] && echo "  (no crew units found for $PROJECT_NAME)"
   if [ "$SCHEDULER" = "systemd" ] && [ "$HAS_CREW$touched" != "00" ]; then
     if [ "$DRY_RUN" = "1" ]; then echo "  would: systemctl --user daemon-reload"
     else systemctl --user daemon-reload; fi
   fi
+  unwire_shoulder || true
 
   # 2. shared-skill symlinks in both discovery roots — only ones that resolve
   #    into $QUARTET_DIR/skills.
@@ -1345,10 +1386,14 @@ PROJECT_REAL="$(cd "$PROJECT_DIR" && pwd -P)"
 registry_line() { printf '%s\t%s\n' "$(cd "$QUARTET_DIR" && pwd -P)" "$PROJECT_REAL"; }
 registered_lines() { P="$PROJECT_REAL" awk -F'\t' '$2 == ENVIRON["P"]' "$PROJECT_REGISTRY" 2>/dev/null; }
 write_registry() { # <this project's line, or nothing>
-  local scratch
+  local scratch lock="$PROJECT_REGISTRY.lock" tries=0 rc=0
   mkdir -p "$(dirname "$PROJECT_REGISTRY")" && scratch="$(mktemp "$PROJECT_REGISTRY.XXXXXX")" || return 1
+  # Another install may be writing. After 5 seconds the lock is a leftover.
+  until mkdir "$lock" 2>/dev/null || [ "$((tries += 1))" -gt 50 ]; do sleep 0.1; done
   { [ ! -f "$PROJECT_REGISTRY" ] || P="$PROJECT_REAL" awk -F'\t' '$2 != ENVIRON["P"]' "$PROJECT_REGISTRY"
-    [ -z "$1" ] || printf '%s\n' "$1"; } >"$scratch" && mv "$scratch" "$PROJECT_REGISTRY"
+    [ -z "$1" ] || printf '%s\n' "$1"; } >"$scratch" && mv "$scratch" "$PROJECT_REGISTRY" || rc=1
+  rmdir "$lock"
+  return "$rc"
 }
 register_project() { [ "$(registered_lines)" = "$(registry_line)" ] || write_registry "$(registry_line)"; }
 unregister_project() { [ -z "$(registered_lines)" ] || write_registry ""; }
@@ -1673,6 +1718,27 @@ preflight_unit_timeouts() {
 }
 preflight_unit_timeouts || exit $?
 
+# Wiring the critic edits files that are not Shipyard's. Try it on copies.
+preflight_shoulder() {
+  local harness config copies refused=0 release="$QUARTET_DIR/agents/release"
+  # shellcheck source=agents/lib/shoulder-wire.sh
+  . "$QUARTET_DIR/agents/lib/shoulder-wire.sh"
+  copies="$(mktemp -d)" || return 1
+  for harness in ${SHOULDER_HARNESSES//,/ }; do
+    config="$(sw_config_path "$harness" "$PROJECT_DIR")"
+    [ ! -f "$config" ] || cp "$config" "$copies/$harness"
+    case "$harness" in
+      claude) sw_wire claude "$copies/claude" "$release/critic-queue.sh" ;;
+      codex) sw_wire_codex_bundle "$copies/codex" "$PROJECT_DIR" "$release/critic-queue-codex.sh" \
+        "$release/critic-codex-feedback.sh" "$release/critic-stop-gate-codex.sh" ;;
+      *) sw_wire "$harness" "$copies/$harness" "$release/critic-queue-$harness.sh" ;;
+    esac >/dev/null 2>&1 && continue
+    echo "cannot add the critic's hook to $config: fix that file, or add the hook by hand (docs/shoulder-mode.md)" >&2
+    refused=1
+  done
+  rm -rf "$copies"
+  return "$refused"
+}
 if ! level_conflicts="$(level_py check)"; then
   printf 'install: fix %s first\n%s\n' "$CFG" "$level_conflicts" >&2
   exit 2
@@ -1681,8 +1747,11 @@ if [ "$WIRE_SHOULDER" = "1" ] && ! crew_role_runs release "$CFG_JSON"; then
   echo "--wire-shoulder starts the release critic, and level $LEVEL ($LEVEL_NAME) does not run release here" >&2
   exit 2
 fi
-if [ -n "$LEVEL_ARG" ]; then
-  "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" set "$LEVEL_ARG" --config "$CFG_READ" --dry-run || exit 2
+if [ "$LEVEL" != "$LEVEL_BEFORE" ]; then
+  "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" set "$LEVEL" --config "$CFG_READ" --dry-run || exit 2
+fi
+if [ -n "$LEVEL" ] && { [ "$WIRE_SHOULDER" = "1" ] || [ "$SHOULDER_AUTO" = "true" ]; }; then
+  preflight_shoulder || exit 2
 fi
 
 if [[ " $ROLES_LIST " == *" release "* && -f "$HOME/.config/shipyard/release-cpu.toml" ]]; then
@@ -1917,6 +1986,15 @@ if [ "$SCHEDULER" = "launchd" ]; then
   done
 fi
 
+# replace_config <new file>: only with a config that still loads, all at once,
+# and through a link to a shared file.
+replace_config() {
+  local target scratch
+  [ -n "$(load_config_json "$1" 2>/dev/null | jq -r '.project_name // empty')" ] || return 1
+  target="$(readlink -f "$CFG")" && [ -w "$target" ] && scratch="$(mktemp "$target.XXXXXX")" || return 1
+  cp -p "$target" "$scratch" && cat "$1" >"$scratch" && mv "$scratch" "$target" || { rm -f "$scratch"; return 1; }
+}
+
 # ---------- apply the level -------------------------------------------------
 # Every check has passed. Nothing above this line writes to the project, the
 # scheduler or the registry.
@@ -1925,7 +2003,7 @@ if [ "$CFG_READ" != "$CFG" ]; then
   if [ "$DRY_RUN" = "1" ]; then
     echo "would create: $CFG (project_name = \"$PROJECT_NAME\")"
   else
-    mkdir -p "$PROJECT_DIR/.agents" && cat "$CFG_READ" >"$CFG" || exit 2
+    mkdir -p "$PROJECT_DIR/.agents" && cat "$CFG_READ" >"$CFG" || { rm -f "$CFG"; exit 2; }
     echo "==> created $CFG"
   fi
 fi
@@ -1976,8 +2054,9 @@ else
   ' > "$tmp_cfg"
   # Drop trailing blank lines to keep spacing stable, then append the block.
   printf '\n%s' "$names_block" >> "$tmp_cfg"
-  mv "$tmp_cfg" "$CFG"
-  echo "  wrote [names] ($THEME)"
+  if replace_config "$tmp_cfg"; then echo "  wrote [names] ($THEME)"
+  else echo "  could not write [names] to $CFG" >&2; problems=1; fi
+  rm -f "$tmp_cfg"
 fi
 
 fi  # names only matter to scheduled roles
@@ -2161,13 +2240,13 @@ fi
 echo ""
 echo "==> crontab cleanup"
 # Match any line invoking <project_dir>/scripts/<project_name>-<agent>.sh.
-CRON_PATTERN="$PROJECT_DIR/scripts/${PROJECT_NAME}-(design|build|release|medic|scribe|mentat|helldiver|proctor|suk|chronicler)\.sh"
+CRON_PATTERN="$(legacy_cron_pattern)"
 
 # Box-drawing section-header comments (e.g. `# ── Project Release ──`)
 # we leave behind when removing their entries. Match: starts with `# ─`,
 # mentions the project name (case-insensitive) and one of the agent words.
 PROJECT_CAP="$(tr '[:lower:]' '[:upper:]' <<<"${PROJECT_NAME:0:1}")${PROJECT_NAME:1}"
-COMMENT_PATTERN="^# ─.*(${PROJECT_NAME}|${PROJECT_CAP}).*(Design|Build|Release|Medic|Scribe|Mentat|Helldiver|Proctor|Suk|Chronicler).*─"
+COMMENT_PATTERN="^# ─.*(${PROJECT_NAME}|${PROJECT_CAP}).*($(legacy_launchers)).*─"
 
 # Without a crew nothing here replaces them, so a match is the project's own.
 current_crontab="$([ "$HAS_CREW" = "0" ] || crontab -l 2>/dev/null || true)"
@@ -2358,13 +2437,12 @@ else
     # A [write_ticket] section may exist with other keys — insert into it rather
     # than appending a second header (duplicate TOML tables are a parse error).
     tmp_cfg="$(mktemp)"
-    awk -v keys="$lifecycle_keys" '
+    KEYS="$lifecycle_keys" awk '
       { print }
-      !ins && /^[[:space:]]*\[[[:space:]]*write_ticket[[:space:]]*\][[:space:]]*(#.*)?$/ { printf "%s", keys; ins=1 }
-      END { if (!ins) printf "\n[write_ticket]\n%s", keys }
+      !ins && /^[[:space:]]*\[[[:space:]]*write_ticket[[:space:]]*\][[:space:]]*(#.*)?$/ { printf "%s", ENVIRON["KEYS"]; ins=1 }
+      END { if (!ins) printf "\n[write_ticket]\n%s", ENVIRON["KEYS"] }
     ' "$CFG" >"$tmp_cfg"
-    if load_config_json "$tmp_cfg" >/dev/null 2>&1; then
-      cat "$tmp_cfg" >"$CFG"
+    if replace_config "$tmp_cfg"; then
       echo "  wrote [write_ticket] (lifecycle_dirs = true) in $CFG"
     else
       echo "  could not add these keys to $CFG; put them under write_ticket by hand:" >&2
@@ -2402,6 +2480,7 @@ write_hygiene_sections || true
 # independently configured.
 sh_auto="$SHOULDER_AUTO"
 if [ "$WIRE_SHOULDER" = "1" ] || [ "$sh_auto" = "true" ]; then
+  ( # what fails in here ends the wiring, not the install
   # shellcheck source=agents/lib/shoulder-wire.sh
   . "$QUARTET_DIR/agents/lib/shoulder-wire.sh"
   sh_harness="$SHOULDER_HARNESS"
@@ -2721,6 +2800,20 @@ ${sh_watch_launchd_env}  </dict>
     shoulder_multi_discard_backups
     trap - EXIT
   fi
+  # Two critics would answer every edit twice.
+  while IFS= read -r old_base; do
+    if [ -z "$old_base" ] || [ "$old_base" = "$sh_watch_base" ]; then continue
+    elif [ "$DRY_RUN" = "1" ]; then echo "  would remove: $old_base (the critic under an old name)"
+    else remove_crew_unit "$old_base"; echo "  removed: $old_base (the critic under an old name)"; fi
+  done <<<"$(critic_units)"
+  )
+  sh_rc=$?
+  if [ "$sh_rc" != "0" ]; then
+    [ -n "$LEVEL" ] || exit "$sh_rc"
+    problems=1
+  fi
+elif [ -n "$LEVEL" ]; then
+  restart_critic
 fi
 
 # ---------- step 5: verification --------------------------------------------

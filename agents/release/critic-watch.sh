@@ -77,8 +77,12 @@ if [ -f "$PROJECT_DIR/.agents/config.toml" ]; then
       echo "critic-watch: failed to validate project config" >&2
       exit 2
     fi
-    # Preserve shoulder mode's legacy tolerance of generally malformed TOML.
+    # Preserve shoulder mode's legacy tolerance of generally malformed TOML,
+    # but not by dropping a level the file sets.
     CFG_JSON="{}"
+    if grep -Eq '(^|[^[:alnum:]_-])level"?[[:space:]]*=' "$PROJECT_DIR/.agents/config.toml"; then
+      report_only_guard || exit 2
+    fi
   fi
 fi
 if ! crew_role_runs release "$CFG_JSON"; then

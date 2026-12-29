@@ -34,21 +34,25 @@ the ones before it.
   one.
 - **Changing the level:** run the installer again. Going down stops the jobs the
   new level does not run, a run in progress included, and removes them. The
-  release critic (`--wire-shoulder`) goes when `release` does.
+  release critic (`--wire-shoulder`) goes when `release` does, and is restarted
+  when it stays.
 - **Contradictions are refused.** The installer stops before writing anything,
   and doctor reports, when a key disagrees with the level: `can_merge = true`
   below 5 or `false` at 5, `allow_no_ci = true` from 1 up, `[scribe] publish =
   "push"` from 4 up, `[shoulder] auto_wire = true` where `release` does not run.
 - **At level 3 git enforces "propose only".** A crew run cannot commit, change a
-  branch, stash, rebase or push in this project, `--no-verify` included. It can
-  fetch, and fast-forward to what the remote already has. People working in the
-  same checkout and other repositories the run touches are not affected. This
-  needs git 2.31 or newer; without it the run refuses to start.
-- **That stops accidents, not a model working around it.** Git has no way to
-  refuse a switch to another branch, a commit on a detached HEAD or `git branch
-  -c`; if a command does leave the checkout changed, you are notified. A command
-  can also clear its environment, push from another clone or call the GitHub
-  API. For a guarantee, give the crew credentials that cannot write.
+  branch, rebase or push in this project, `--no-verify` included. It can stash,
+  fetch, and fast-forward to what the remote already has, but not fetch straight
+  into a local branch (`git fetch origin main:main`). People working in the same
+  checkout and other repositories the run touches are not affected. This needs
+  git 2.31 or newer; without it the run refuses to start.
+- **That stops accidents, not a model working around it.** Git cannot refuse a
+  switch to another branch, a commit on a detached HEAD or a merge left
+  unfinished. When a git command of the run leaves the branch, the index or the
+  stash list different, you are notified. Not covered: `git branch -c`, `git
+  stash drop`, edits to files, and commands that clear their environment, push
+  from another clone or call the GitHub API. For a guarantee, give the crew
+  credentials that cannot write.
 - **`can_merge` reports the decision; it does not merge.** Merging is done by
   whatever watches your pull requests. It should read `[install] level` from
   `.agents/config.toml` on the remote base branch, where a pull request cannot
@@ -521,6 +525,7 @@ install.sh --uninstall --project <project_dir> [--dry-run]
 ```
 
 It disables + removes this project's systemd units or LaunchAgent plists,
+the release critic with its hook in the project's Claude settings included,
 removes the shared skill symlinks that resolve into `$QUARTET_DIR/skills`
 (a real dir or a symlink pointing elsewhere is left untouched), and prints
 the deliberate leave-behind: `.agents/` (config, prompts, gates.md), `data/`,

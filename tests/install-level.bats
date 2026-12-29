@@ -26,6 +26,10 @@ exit 0'
   make_stub_script crontab 'case "${1:-}" in -l) cat "$HOME/crontab" 2>/dev/null ;; -) cat >"$HOME/crontab" ;; esac'
   make_stub gh 0
   make_stub claude 0
+  # The awk macOS ships takes no newline in a -v value.
+  make_stub_script awk "
+for a in \"\$@\"; do case \"\${prev:-} \$a\" in '-v '*\$'\\n'*) echo 'awk: newline in string' >&2; exit 2 ;; esac; prev=\$a; done
+exec $(command -v awk) \"\$@\""
 }
 
 inst() {
@@ -319,6 +323,109 @@ no_crew_tools_path() {
   done
 }
 
+@test "the release critic is found whatever theme it was installed under, and only in its own project" {
+  local scheduler
+  for scheduler in systemd launchd; do
+    [ "$scheduler" = "systemd" ] || use_launchd
+    rm -rf "$BATS_TEST_TMPDIR/projects"; crew_project
+    inst --level 3 --wire-shoulder; ok
+    # A second checkout of the same project, on its own level.
+    cp -R "$P" "$BATS_TEST_TMPDIR/projects/copy"
+    P="$BATS_TEST_TMPDIR/projects/copy"; inst --level 0; ok
+    ls "$RUNNING" | grep -q 'lvl-release-watch'
+    P="$BATS_TEST_TMPDIR/projects/lvl"
+    inst --theme spacetime; ok
+    inst --wire-shoulder; ok
+    [ "$(ls "$RUNNING" | grep -c -- '-watch')" -eq 1 ]
+    inst --theme plain; ok
+    inst --level 1; ok
+    ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
+    inst --doctor; ok
+  done
+}
+
+@test "uninstall takes the release critic too" {
+  crew_project
+  inst --level 3 --wire-shoulder; ok
+  inst --uninstall; ok
+  ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
+  ! grep -rq critic-queue "$P/.claude" --include='settings*.json'
+}
+
+@test "a running release critic is restarted, so that it runs at the new level" {
+  crew_project
+  inst --level 5 --wire-shoulder; ok
+  : >"$SHIM_LOG/systemctl.argv"
+  inst --level 3; ok
+  grep -q 'restart lvl-release-watch.service' "$SHIM_LOG/systemctl.argv"
+  use_launchd
+  inst --level 5 --wire-shoulder; ok
+  : >"$SHIM_LOG/launchctl.argv"
+  inst --level 3; ok
+  grep -q 'kickstart -k .*com.shipyard.lvl-release-watch' "$SHIM_LOG/launchctl.argv"
+}
+
+@test "critic wiring that cannot work is refused before the level or any job changes" {
+  local bad
+  for bad in '{ bad' '{"hooks": []}'; do
+    rm -rf "$BATS_TEST_TMPDIR/projects"; crew_project
+    inst --level 5; ok
+    mkdir -p "$P/.claude"; echo "$bad" >"$P/.claude/settings.json"
+    local before; before="$(snapshot)"
+    for dry in "" --dry-run; do
+      inst --level 3 --wire-shoulder $dry
+      echo "$output"
+      [ "$status" -eq 2 ]
+      [[ "$output" == *"$P/.claude/settings.json"* ]]
+      [ "$(snapshot)" = "$before" ]
+    done
+  done
+}
+
+@test "critic wiring that fails late leaves an install that says so" {
+  crew_project
+  ln -s "$BATS_TEST_TMPDIR/elsewhere" "$P/.agents/shoulder.env"
+  inst --level 3 --wire-shoulder
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"install: incomplete"* ]]
+}
+
+@test "lowering the level removes every hook of the critic, or says that it could not" {
+  # Two harnesses: the hook then carries settings in front of the script.
+  crew_project
+  export XDG_STATE_HOME="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/state" CODEX_HOME="$BATS_TEST_TMPDIR/codex"
+  (umask 077; mkdir "$XDG_STATE_HOME"); make_stub codex 0
+  printf '\n[shoulder]\nharnesses = ["codex", "claude"]\n' >>"$P/.agents/config.toml"
+  inst --level 3 --wire-shoulder; ok
+  inst --level 1; ok
+  ! grep -rq critic-queue "$P/.claude" --include='settings*.json'
+
+  # Beside an entry of the project's own, and in the file that is no longer
+  # the one a new hook would go to.
+  rm -rf "$BATS_TEST_TMPDIR/projects"; crew_project
+  mkdir -p "$P/.claude"; echo '{"hooks":{"PostToolUse":[{"matcher":"Mine"}]}}' >"$P/.claude/settings.json"
+  inst --level 3 --wire-shoulder; ok
+  git -C "$P" add -f .claude/settings.json; git -C "$P" commit -qm "settings"
+  inst --level 1; ok
+  [ "$(jq -c . "$P/.claude/settings.json")" = '{"hooks":{"PostToolUse":[{"matcher":"Mine"}]}}' ]
+
+  inst --level 3 --wire-shoulder; ok
+  chmod a-w "$P"/.claude/settings*.json
+  local again
+  for again in 1 2; do
+    inst --level 1
+    echo "$output"
+    [ "$status" -eq 1 ]
+  done
+  inst --doctor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"hook"* ]]
+  chmod u+w "$P"/.claude/settings*.json
+  inst; ok
+  inst --doctor; ok
+}
+
 @test "doctor names a release critic the level does not run" {
   crew_project
   inst --level 3 --wire-shoulder; ok
@@ -373,6 +480,74 @@ no_crew_tools_path() {
   inst --doctor; ok
 }
 
+@test "a crew level leaves the project's own job alone where the crew has none by that name" {
+  crew_project
+  mkdir -p "$P/scripts"; echo 'echo mine' >"$P/scripts/lvl-build.sh"
+  git -C "$P" add -A; git -C "$P" commit -qm "my build"
+  printf '# ── lvl Build ──\n0 3 * * * %s/scripts/lvl-build.sh\n' "$P" >"$HOME/crontab"
+  inst --level 3; ok
+  [ "$(wc -l <"$HOME/crontab")" -eq 2 ]
+  inst --doctor; ok
+  inst --level 4
+  [ ! -s "$HOME/crontab" ]
+}
+
+@test "projects installed at the same moment are all recorded" {
+  local i round
+  for round in 1 2 3; do
+    rm -rf "$HOME/.config/shipyard" "$BATS_TEST_TMPDIR/projects"
+    for i in 1 2 3 4 5 6 7 8; do
+      P="$BATS_TEST_TMPDIR/projects/p$i"; mkdir -p "$P"; echo x >"$P/README.md"; _git_init_repo "$P"
+      env QUARTET_DIR="$QUARTET_ROOT" bash "$QUARTET_ROOT/install.sh" --project "$P" --level 0 >/dev/null 2>&1 3>&- &
+    done
+    wait
+    [ "$(wc -l <"$HOME/.config/shipyard/projects")" -eq 8 ]
+  done
+}
+
+@test "macOS: jobs of a folder with & or a quote in its name are found again" {
+  use_launchd
+  local name
+  for name in 'R&D' "a'b"; do
+    rm -rf "$BATS_TEST_TMPDIR/projects"; crew_project
+    mv "$P" "$BATS_TEST_TMPDIR/projects/$name"; P="$BATS_TEST_TMPDIR/projects/$name"
+    inst --level 5; ok
+    ls "$RUNNING" | grep -q 'lvl-build'
+    inst --level 1; ok
+    ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
+  done
+}
+
+@test "the config survives a step that cannot write it" {
+  crew_project
+  cp "$P/.agents/config.toml" "$BATS_TEST_TMPDIR/before"
+  chmod a-w "$P/.agents/config.toml"
+  inst
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"  wrote [write_ticket]"* ]]
+  cmp "$BATS_TEST_TMPDIR/before" "$P/.agents/config.toml"
+
+  # A disk that fills up while the first config is written.
+  bare_repo
+  make_stub_script cat "[ \"\$#\" -ne 1 ] || [ \"\$(<\"\$1\")\" != 'project_name = \"bare\"' ] || { echo 'cat: write error' >&2; exit 1; }
+exec $(command -v cat) \"\$@\""
+  inst --level 1
+  echo "$output"
+  [ "$status" -eq 2 ]
+  [ ! -e "$P/.agents/config.toml" ]
+}
+
+@test "a level the config already has, in whatever spelling, is accepted" {
+  local spelled
+  for spelled in 'install.level = 1' 'install = { level = 1 }' '[install]\n"level" = 1'; do
+    rm -rf "$BATS_TEST_TMPDIR/projects"; bare_repo
+    mkdir "$P/.agents"
+    printf "$spelled\n" | { [ "${spelled#\[}" = "$spelled" ] && { cat; echo 'project_name = "bare"'; } || { echo 'project_name = "bare"'; cat; }; } >"$P/.agents/config.toml"
+    inst --level 1; ok
+  done
+}
+
 @test "a link that could not be made is not reported as an install" {
   bare_repo
   mkdir "$P/.claude"; chmod a-w "$P/.claude"
@@ -421,7 +596,14 @@ no_crew_tools_path() {
   mkdir "$P/.agents"; ln -s "$shared" "$P/.agents/config.toml"
   python3 "$QUARTET_ROOT/agents/lib/level.py" set 1 --config "$P/.agents/config.toml"
   [ -L "$P/.agents/config.toml" ]
-  [ "$(cat -A "$shared")" = "$(printf 'project_name = "bare"^M$\n^M$\n[install]^M$\nlevel = 1^M$\npaused = false^M$')" ]
+  printf 'project_name = "bare"\r\n\r\n[install]\r\nlevel = 1\r\npaused = false\r\n' | cmp - "$shared"
+
+  crew_project
+  mv "$P/.agents/config.toml" "$shared"; ln -s "$shared" "$P/.agents/config.toml"
+  inst --level 4; ok
+  [ -L "$P/.agents/config.toml" ]
+  grep -Fxq 'lifecycle_dirs = true' "$shared"
+  grep -Fxq '[names]' "$shared"
 }
 
 @test "an [install] table the level cannot be written into is refused in plain words" {

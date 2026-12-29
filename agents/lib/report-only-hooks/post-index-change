@@ -1,0 +1,5 @@
+#!/bin/bash
+# Used by crew runs below level 4 (agents/lib/crew-policy.sh). 1 means git also
+# changed files: a merge, a cherry-pick, a reset.
+[ "${1:-}" != "1" ] || "$(dirname "$0")/note-change"
+exit 0

@@ -613,7 +613,7 @@ if rel in txt:            # idempotent
     sys.exit(0)
 lines = txt.split("\n")
 hdr = next((i for i, l in enumerate(lines)
-            if re.match(r'\s*\[write_ticket\]\s*$', l)), None)
+            if re.match(r'\s*\[\s*write_ticket\s*\]\s*(#.*)?$', l)), None)
 entry = '"%s"' % rel
 if hdr is None:
     if txt and not txt.endswith("\n"):
@@ -622,7 +622,7 @@ if hdr is None:
     open(path, "w", encoding="utf-8").write(txt); sys.exit(0)
 cf = None
 for i in range(hdr + 1, len(lines)):
-    if re.match(r'\s*\[[^\]]+\]\s*$', lines[i]):
+    if re.match(r'\s*\[[^\]]+\]\s*(#.*)?$', lines[i]):
         break
     if re.match(r'\s*context_files\s*=', lines[i]):
         cf = i; break
