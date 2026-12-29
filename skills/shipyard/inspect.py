@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 from xml.parsers.expat import ExpatError
 
 
+sys.dont_write_bytecode = True  # read-only means no __pycache__ either
 # agents/lib/level.py is the one owner of what [install] level allows.
 _level_spec = importlib.util.spec_from_file_location(
     "shipyard_level", Path(__file__).resolve().parents[2] / "agents" / "lib" / "level.py"
@@ -1177,8 +1178,8 @@ def _systemd_adapter(
     )
     if not eligible_roles:
         eligible_roles.update(("build", "release", "medic", "scribe"))
-    if isinstance(config, dict) and "policy" in config:
-        eligible_roles = set(config["policy"]["roles"])
+    if isinstance(config, dict) and "_shipyard_level" in config:
+        eligible_roles = set(config["_shipyard_level"]["roles"])
     fault_ids = [
         evidence_id
         for role in ROLE_ORDER

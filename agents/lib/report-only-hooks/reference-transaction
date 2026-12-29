@@ -1,12 +1,22 @@
 #!/bin/bash
-# Used by crew runs below level 4 (agents/lib/crew-policy.sh). Unlike pre-commit,
-# --no-verify does not skip this hook. Fetches and detached checkouts still work.
+# Used by crew runs below level 4 (agents/lib/crew-policy.sh). Unlike
+# pre-commit, --no-verify does not skip this hook.
 [ "${1:-}" = "prepared" ] || exit 0
-while read -r _ _ ref; do
-  case "$ref" in
-    refs/heads/*|refs/tags/*|refs/stash)
-      echo "shipyard: at this project's level the crew watches and proposes; $ref was not changed" >&2
-      exit 1 ;;
-  esac
+while read -r _ new ref; do
+  case "$ref" in refs/heads/*|refs/stash) ;; *) continue ;; esac
+  # A branch may catch up with its remote, or be written with the value it
+  # already has. All zeros is a deletion.
+  if [ -n "${new//0/}" ]; then
+    now="$(git rev-parse -q --verify "$ref")"
+    [ "$new" != "$now" ] || continue
+    remote="$(git for-each-ref --format='%(upstream)' "$ref")"
+    if [ -n "$now" ] && git merge-base --is-ancestor "$now" "$new" &&
+      git merge-base --is-ancestor "$new" "${remote:-refs/remotes/origin/${ref#refs/heads/}}" 2>/dev/null; then
+      continue
+    fi
+  fi
+  : >"${SHIPYARD_GIT_TOUCHED:-/dev/null}"
+  echo "shipyard: at this project's level the crew watches and proposes; $ref was not changed" >&2
+  exit 1
 done
 exit 0

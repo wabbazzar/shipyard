@@ -452,6 +452,18 @@ detect_scan_runners() {
     name="$(jq -r '.name' <<<"$item")"
     local id; id="$(stable_id "$kind" "$name" "$DAY")"
 
+    # The level leaves this role out, so its leftover job exits 3 on purpose.
+    # install.sh --doctor names it.
+    local role above=""
+    for role in $QUARTET_ROLES; do
+      [ "$name" != "$PROJECT_NAME-$(role_display "$role" "$CFG_JSON")" ] ||
+        crew_role_runs "$role" "$CFG_JSON" || above="$role"
+    done
+    if [ -n "$above" ]; then
+      echo "[medic] skip $name ($kind) — $above does not run at this project's level" >> "$LOG_FILE"
+      i=$((i+1)); continue
+    fi
+
     # Dedupe: skip if already in cooldown today.
     local cool; cool="$(state_get ".cooldowns[\"$id\"] // null")"
     if [ "$cool" != "null" ]; then

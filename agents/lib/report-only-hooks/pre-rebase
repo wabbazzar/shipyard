@@ -1,0 +1,11 @@
+#!/bin/bash
+# Used by crew runs below level 4 (agents/lib/crew-policy.sh). Refuses before
+# the first file changes. Git before 2.47 does not put back what --autostash
+# set aside when this hook refuses, so do it here.
+for kind in rebase-merge rebase-apply; do
+  dir="$(git rev-parse --git-path "$kind")"
+  [ -s "$dir/autostash" ] || continue
+  git stash apply -q "$(cat "$dir/autostash")" >&2 && rm -f "$dir/autostash" && rmdir "$dir"
+done
+echo "shipyard: at this project's level the crew watches and proposes; nothing was rebased" >&2
+exit 1

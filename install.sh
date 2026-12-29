@@ -165,7 +165,8 @@ while [ $# -gt 0 ]; do
     --dry-run)   DRY_RUN=1; shift ;;
     --agents)    AGENTS="$2"; AGENTS_EXPLICIT=1; shift 2 ;;
     --theme)     THEME="$2"; THEME_EXPLICIT=1; shift 2 ;;
-    --level)     LEVEL_ARG="${2:-}"; shift 2 || usage ;;
+    --level)     [ -n "${2:-}" ] || { echo "--level needs a number from 0 to 5" >&2; exit 2; }
+                 LEVEL_ARG="$2"; shift 2 ;;
     --doctor)    MODE="doctor"; shift ;;
     --configure-git-identity) MODE="configure-git-identity"; shift ;;
     --relink)    MODE="relink"; shift ;;
@@ -213,36 +214,37 @@ PROJECT_DIR="$(cd "$PROJECT_DIR" 2>/dev/null && pwd)" || \
   { echo "project_dir not found: $PROJECT_DIR" >&2; exit 2; }
 
 CFG="$PROJECT_DIR/.agents/config.toml"
+# A first install without a crew needs only the project's name. The new config
+# is a scratch file until every check has passed, so a refusal leaves nothing.
+CFG_READ="$CFG"
 if [ ! -f "$CFG" ] && [[ "$LEVEL_ARG" =~ ^[0-2]$ ]]; then
-  # A first install without a crew needs only the project's name.
   new_name="$(basename "$PROJECT_DIR")"
   [[ "$new_name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || {
     echo "cannot use '$new_name' as a project name; create $CFG with project_name = \"...\"" >&2; exit 2; }
-  if [ "$DRY_RUN" = "1" ]; then
-    echo "would create: $CFG (project_name = \"$new_name\", [install] level = $LEVEL_ARG)"
-    echo "Then add the skills, gate file and rules for that level. Nothing written."
-    exit 0
-  fi
-  mkdir -p "$PROJECT_DIR/.agents"
-  printf 'project_name = "%s"\n' "$new_name" >"$CFG"
-  echo "==> created $CFG"
+  scratch_cfg="$(mktemp)" || exit 2
+  trap 'rm -f "$scratch_cfg"' EXIT
+  printf 'project_name = "%s"\n' "$new_name" >"$scratch_cfg"
+  CFG_READ="$scratch_cfg"
 fi
-[ -f "$CFG" ] || { echo "config not found: $CFG" >&2; exit 2; }
+[ -f "$CFG_READ" ] || { echo "config not found: $CFG" >&2; exit 2; }
 
 # ---------- load config -----------------------------------------------------
+# shellcheck source=agents/lib/toml-python.sh
+source "$QUARTET_DIR/agents/lib/toml-python.sh"
+toml_python_bin >/dev/null || {
+  echo "missing dependency: Python 3.11 or newer (the python3 on PATH cannot read TOML)" >&2; exit 2; }
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/load-config.sh"
-CFG_JSON="$(load_config_json "$CFG")" || { echo "failed to parse $CFG" >&2; exit 2; }
+CFG_JSON="$(load_config_json "$CFG_READ")" || { echo "failed to parse $CFG" >&2; exit 2; }
 
 # ---------- automation level ------------------------------------------------
 # agents/lib/level.py decides what a level allows. LEVEL is empty when unset,
 # and every branch on it below is then the behavior from before levels.
-# shellcheck source=agents/lib/toml-python.sh
-source "$QUARTET_DIR/agents/lib/toml-python.sh"
-level_py() { "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" "$@" --config "$CFG" ${LEVEL_ARG:+--level $LEVEL_ARG}; }
+level_py() { "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" "$@" --config "$CFG_READ" ${LEVEL_ARG:+--level $LEVEL_ARG}; }
+LEVEL_BEFORE="$(jq_from_json "$CFG_JSON" -r '._shipyard_level.level // empty')"
 if [ -n "$LEVEL_ARG" ]; then CFG_JSON="$(level_py effective)" || exit 2; fi
-LEVEL="$(jq_from_json "$CFG_JSON" -r '.policy.level // empty')"
-LEVEL_NAME="$(jq_from_json "$CFG_JSON" -r '.policy.name // empty')"
+LEVEL="$(jq_from_json "$CFG_JSON" -r '._shipyard_level.level // empty')"
+LEVEL_NAME="$(jq_from_json "$CFG_JSON" -r '._shipyard_level.name // empty')"
 HAS_CREW=1
 if [ -n "$LEVEL" ] && [ "$LEVEL" -lt 3 ]; then HAS_CREW=0; fi
 if [ "$HAS_CREW" = "1" ]; then
@@ -450,33 +452,97 @@ timer_enabled() {
   esac
 }
 
+# stop_crew_unit <unit-base> — disable one job. The shoulder critic is a
+# service without a timer.
+stop_crew_unit() {
+  local main="$1.timer"
+  case "$SCHEDULER" in
+    systemd)
+      [ -f "$SYSTEMD_DIR/$main" ] || main="$1.service"
+      systemctl --user disable --now "$main" >/dev/null 2>&1 ;;
+    launchd)
+      launchctl bootout "$LAUNCHD_DOMAIN/$(launchd_label "$1")" >/dev/null 2>&1 || ! timer_enabled "$1" ;;
+  esac
+}
+
 # remove_crew_unit <unit-base> — stop one crew job and delete its files.
 remove_crew_unit() {
   local unit="${1:?remove_crew_unit needs a unit name}"
+  stop_crew_unit "$unit" || true
   case "$SCHEDULER" in
-    systemd)
-      systemctl --user disable --now "$unit.timer" >/dev/null 2>&1 || true
-      rm -f "${SYSTEMD_DIR:?}/${unit:?}.service" "${SYSTEMD_DIR:?}/${unit:?}.timer"
-      ;;
-    launchd)
-      launchctl bootout "$LAUNCHD_DOMAIN/$(launchd_label "$unit")" >/dev/null 2>&1 || true
-      rm -f "${LAUNCHD_DIR:?}/${unit:?}.plist"
-      ;;
+    systemd) rm -f "${SYSTEMD_DIR:?}/${unit:?}.service" "${SYSTEMD_DIR:?}/${unit:?}.timer" ;;
+    launchd) rm -f "${LAUNCHD_DIR:?}/${unit:?}.plist" ;;
   esac
 }
 
 # crew_jobs_above_level — "<role> <unit>" for every job of a role the level
 # does not run. Nothing when no level is set.
 crew_jobs_above_level() {
-  local role unit allowed
-  [ -n "$LEVEL" ] || return 0
-  allowed=" $(jq_from_json "$CFG_JSON" -r '.policy.roles | join(" ")') "
+  local role unit watcher
   for role in $QUARTET_ROLES; do
-    case "$allowed" in *" $role "*) continue ;; esac
+    crew_role_runs "$role" "$CFG_JSON" && continue
     while IFS= read -r unit; do
       [ -z "$unit" ] || printf '%s %s\n' "$role" "$unit"
     done <<<"$(crew_units_for_role "$role")"
+    [ "$role" = "release" ] || continue
+    watcher="$PROJECT_NAME-$(role_display release "$CFG_JSON")-watch"
+    case "$SCHEDULER" in
+      systemd) [ ! -f "$SYSTEMD_DIR/$watcher.service" ] || printf 'release %s\n' "$watcher" ;;
+      launchd) [ ! -f "$LAUNCHD_DIR/$watcher.plist" ] || printf 'release %s\n' "$watcher" ;;
+    esac
   done
+}
+
+# remove_jobs_above_level — a run already under way keeps the rights it started
+# with, so it is stopped too. A job that cannot be stopped keeps its files, so
+# running the installer again can finish.
+remove_jobs_above_level() {
+  local role unit
+  while read -r role unit; do
+    [ -n "$unit" ] || continue
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  would remove: $unit ($role does not run at this level)"
+      continue
+    fi
+    [ "$SCHEDULER" != "systemd" ] || systemctl --user stop "$unit.service" >/dev/null 2>&1 || true
+    if stop_crew_unit "$unit"; then
+      remove_crew_unit "$unit"
+      echo "  removed: $unit ($role does not run at this level)"
+      [ "$SCHEDULER" != "systemd" ] || systemctl --user daemon-reload
+    else
+      echo "  could not stop $unit, so its files are kept; run this again" >&2
+      problems=1
+    fi
+  done <<<"$(crew_jobs_above_level)"
+
+  # What only the critic reads goes once the critic itself is gone.
+  [ -f "$PROJECT_DIR/.agents/shoulder.env" ] && ! crew_role_runs release "$CFG_JSON" || return 0
+  if [ "$DRY_RUN" = "1" ] || [ -z "$(crew_jobs_above_level)" ]; then unwire_shoulder; fi
+}
+
+unwire_shoulder() {
+  local harness config old_ifs="$IFS"
+  # shellcheck source=agents/lib/shoulder-wire.sh
+  . "$QUARTET_DIR/agents/lib/shoulder-wire.sh"
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  would remove: $PROJECT_DIR/.agents/shoulder.env"
+  else
+    rm -f "${PROJECT_DIR:?}/.agents/shoulder.env"
+  fi
+  IFS=,
+  for harness in $SHOULDER_HARNESSES; do
+    IFS="$old_ifs"
+    config="$(sw_config_path "$harness" "$PROJECT_DIR")"
+    if [ "$harness" != "claude" ]; then
+      echo "  NOTICE: $config still has Shipyard's critic hooks. Other projects may use them; remove them by hand if not."
+    elif [ "$DRY_RUN" = "1" ]; then
+      echo "  would remove: the critic's hook in $config"
+    else
+      sw_unwire_claude "$config" "$QUARTET_DIR/agents/release/critic-queue.sh" || problems=1
+    fi
+    IFS=,
+  done
+  IFS="$old_ifs"
 }
 
 # resolve_effective_roles — print the role set shared by install and Doctor.
@@ -491,7 +557,7 @@ resolve_effective_roles() {
       echo "--agents is not used with a level; list the roles in [install] agents" >&2
       return 2
     }
-    jq_from_json "$CFG_JSON" -r '.policy.roles | join(" ")'
+    jq_from_json "$CFG_JSON" -r '._shipyard_level.roles | join(" ")'
     return 0
   fi
   if [ "$AGENTS_EXPLICIT" = "1" ]; then
@@ -681,16 +747,14 @@ run_doctor() {
   done
 
   # (a2) the level: a job it does not run, and keys that contradict it.
-  if [ -n "$LEVEL" ]; then
-    local above contradiction
-    while read -r role above; do
-      [ -n "$above" ] && timer_enabled "$above" &&
-        emit "level: '$role' job $above is still enabled, but level $LEVEL ($LEVEL_NAME) does not run it (re-run install.sh)"
-    done <<<"$(crew_jobs_above_level)"
-    while IFS= read -r contradiction; do
-      [ -z "$contradiction" ] || emit "level: $contradiction"
-    done <<<"$(level_py check)"
-  fi
+  local above contradiction
+  while read -r role above; do
+    [ -z "$above" ] ||
+      emit "level: '$role' job $above is still installed, but level $LEVEL ($LEVEL_NAME) does not run it (re-run install.sh)"
+  done <<<"$(crew_jobs_above_level)"
+  while IFS= read -r contradiction; do
+    [ -z "$contradiction" ] || emit "level: $contradiction"
+  done <<<"$(level_py check)"
 
   # (b) more than one crew unit per role for this project = stale duplicate
   #     (an old display-name unit left beside its successor — the sweep target).
@@ -830,8 +894,10 @@ run_doctor() {
   fi
 
   # (h) legacy per-project launcher scripts / crontab lines.
-  local legacy_name legacy dir
-  for role in $QUARTET_ROLES; do
+  #     Without a crew the project's own scripts may have any name.
+  local legacy_name legacy dir legacy_roles="$QUARTET_ROLES"
+  [ "$HAS_CREW" = "1" ] || legacy_roles=""
+  for role in $legacy_roles; do
     dir="$(dir_for_role "$role")"
     legacy_name="$(role_display "$role" '{}')"
     legacy="$PROJECT_DIR/scripts/${PROJECT_NAME}-${legacy_name}.sh"
@@ -844,7 +910,7 @@ run_doctor() {
   while IFS= read -r cron_hit; do
     [ -z "$cron_hit" ] && continue
     emit "cron: legacy launcher entry — $cron_hit"
-  done <<<"$(crontab -l 2>/dev/null | grep -E "$cron_pat" || true)"
+  done <<<"$([ "$HAS_CREW" = "0" ] || crontab -l 2>/dev/null | grep -E "$cron_pat" || true)"
 
   # (i) hub-only: the design-loop decision ledger mirror. When this project
   #     holds the dispatch's hub ledger (data/news/decisions.jsonl), every
@@ -883,8 +949,8 @@ run_doctor() {
       sh_watch_path="$LAUNCHD_DIR/$sh_watch_base.plist"
       ;;
   esac
-  if [ "$sh_auto" = "true" ] || [ -f "$sh_env" ] ||
-     [ -f "$sh_watch_path" ]; then
+  if crew_role_runs release "$CFG_JSON" &&
+     { [ "$sh_auto" = "true" ] || [ -f "$sh_env" ] || [ -f "$sh_watch_path" ]; }; then
     # shellcheck source=agents/lib/shoulder-wire.sh
     . "$QUARTET_DIR/agents/lib/shoulder-wire.sh"
     local sh_h sh_critic sh_cfg sh_q sh_feedback sh_stop sh_namespace sh_command
@@ -1187,10 +1253,9 @@ run_uninstall() {
     done <<<"$(crew_units_for_role "$role")"
   done
   [ "$touched" = "0" ] && echo "  (no crew units found for $PROJECT_NAME)"
-  if [ "$DRY_RUN" = "1" ]; then
-    [ "$SCHEDULER" = "systemd" ] && echo "  would: systemctl --user daemon-reload"
-  else
-    [ "$SCHEDULER" = "systemd" ] && [ "$HAS_CREW$touched" != "00" ] && systemctl --user daemon-reload
+  if [ "$SCHEDULER" = "systemd" ] && [ "$HAS_CREW$touched" != "00" ]; then
+    if [ "$DRY_RUN" = "1" ]; then echo "  would: systemctl --user daemon-reload"
+    else systemctl --user daemon-reload; fi
   fi
 
   # 2. shared-skill symlinks in both discovery roots — only ones that resolve
@@ -1214,7 +1279,8 @@ run_uninstall() {
     done
   done
 
-  [ "$DRY_RUN" = "1" ] || unregister_project
+  if [ "$DRY_RUN" = "0" ]; then unregister_project
+  elif [ -n "$(registered_lines)" ]; then echo "  would remove: this project's line in $PROJECT_REGISTRY"; fi
 
   # 3. the deliberate leave-behind — NOT installer-owned.
   echo "  left in place (not installer-owned):"
@@ -1230,20 +1296,20 @@ run_uninstall() {
 }
 
 # Projects without a crew job are invisible to scripts/reconcile-skills.sh --all,
-# which finds the others through their scheduler jobs. One line each:
-# <this checkout><TAB><project>.
+# which finds the others through their scheduler jobs. One line per project:
+# <the checkout it was last installed from><TAB><project>.
 PROJECT_REGISTRY="$HOME/.config/shipyard/projects"
-registry_line() { printf '%s\t%s\n' "$(cd "$QUARTET_DIR" && pwd -P)" "$PROJECT_DIR"; }
-register_project() {
-  grep -qxF "$(registry_line)" "$PROJECT_REGISTRY" 2>/dev/null && return 0
-  mkdir -p "$(dirname "$PROJECT_REGISTRY")" && registry_line >>"$PROJECT_REGISTRY"
+PROJECT_REAL="$(cd "$PROJECT_DIR" && pwd -P)"
+registry_line() { printf '%s\t%s\n' "$(cd "$QUARTET_DIR" && pwd -P)" "$PROJECT_REAL"; }
+registered_lines() { P="$PROJECT_REAL" awk -F'\t' '$2 == ENVIRON["P"]' "$PROJECT_REGISTRY" 2>/dev/null; }
+write_registry() { # <this project's line, or nothing>
+  local scratch
+  mkdir -p "$(dirname "$PROJECT_REGISTRY")" && scratch="$(mktemp "$PROJECT_REGISTRY.XXXXXX")" || return 1
+  { [ ! -f "$PROJECT_REGISTRY" ] || P="$PROJECT_REAL" awk -F'\t' '$2 != ENVIRON["P"]' "$PROJECT_REGISTRY"
+    [ -z "$1" ] || printf '%s\n' "$1"; } >"$scratch" && mv "$scratch" "$PROJECT_REGISTRY"
 }
-unregister_project() {
-  local rest
-  [ -f "$PROJECT_REGISTRY" ] || return 0
-  rest="$(grep -vxF "$(registry_line)" "$PROJECT_REGISTRY" || true)"
-  printf '%s' "${rest:+$rest$'\n'}" >"$PROJECT_REGISTRY"
-}
+register_project() { [ "$(registered_lines)" = "$(registry_line)" ] || write_registry "$(registry_line)"; }
+unregister_project() { [ -z "$(registered_lines)" ] || write_registry ""; }
 
 # write_skill_bridge — create the cross-harness discovery bridge without
 # touching a project-owned AGENTS.md. Shared by full install and --relink.
@@ -1436,31 +1502,16 @@ preflight_unit_timeouts() {
 }
 preflight_unit_timeouts || exit $?
 
-if [ -n "$LEVEL" ]; then
-  if ! level_conflicts="$(level_py check)"; then
-    printf 'install: the config contradicts level %s (%s)\n%s\n' "$LEVEL" "$LEVEL_NAME" "$level_conflicts" >&2
-    exit 2
-  fi
-  echo "==> level $LEVEL ($LEVEL_NAME)"
-  if [ "$DRY_RUN" = "0" ]; then
-    [ -z "$LEVEL_ARG" ] || "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" set "$LEVEL_ARG" --config "$CFG" || exit 2
-    register_project
-  fi
-  while read -r role unit; do
-    [ -n "$unit" ] || continue
-    if [ "$DRY_RUN" = "1" ]; then
-      echo "  would remove: $unit ($role does not run at this level)"
-    else
-      remove_crew_unit "$unit"
-      echo "  removed: $unit ($role does not run at this level)"
-      [ "$SCHEDULER" != "systemd" ] || systemctl --user daemon-reload
-    fi
-  done <<<"$(crew_jobs_above_level)"
-  watcher="${PROJECT_NAME}-$(role_display release "$CFG_JSON")-watch.service"
-  if [ "$HAS_CREW" = "0" ] && [ "$SCHEDULER" = "systemd" ] && [ -f "$SYSTEMD_DIR/$watcher" ] && [ "$DRY_RUN" = "0" ]; then
-    systemctl --user disable --now "$watcher" >/dev/null 2>&1 || true
-    echo "  stopped: $watcher (no agents run at this level)"
-  fi
+if ! level_conflicts="$(level_py check)"; then
+  printf 'install: fix %s first\n%s\n' "$CFG" "$level_conflicts" >&2
+  exit 2
+fi
+if [ "$WIRE_SHOULDER" = "1" ] && ! crew_role_runs release "$CFG_JSON"; then
+  echo "--wire-shoulder starts the release critic, and level $LEVEL ($LEVEL_NAME) does not run release here" >&2
+  exit 2
+fi
+if [ -n "$LEVEL_ARG" ]; then
+  "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" set "$LEVEL_ARG" --config "$CFG_READ" --dry-run || exit 2
 fi
 
 if [[ " $ROLES_LIST " == *" release "* && -f "$HOME/.config/shipyard/release-cpu.toml" ]]; then
@@ -1519,43 +1570,6 @@ names_block="[names]"$'\n'
 for role in $QUARTET_ROLES; do
   names_block+="$role = \"$(theme_name "$role")\""$'\n'
 done
-
-if [ -n "$ROLES_LIST" ]; then
-echo "==> theme '$THEME' → [names] block in $CFG"
-# Resolve the effective names into CFG_JSON in-memory NOW, so unit-name
-# resolution (role_display) sees the theme in BOTH dry-run and real runs —
-# a dry-run must show the same unit names the real run will write.
-names_json="$(for role in $QUARTET_ROLES; do
-    printf '%s\t%s\n' "$role" "$(theme_name "$role")"
-  done | jq -R 'split("\t") | {(.[0]): .[1]}' | jq -s 'add')"
-names_unchanged="$(jq_from_json "$CFG_JSON" --argjson n "$names_json" '.names == $n')"
-CFG_JSON="$(jq_from_json "$CFG_JSON" --argjson n "$names_json" '.names = $n')"
-if [ "$names_unchanged" = "true" ]; then
-  echo "  [names] unchanged"
-elif [ "$DRY_RUN" = "1" ]; then
-  echo "  would write:"; printf '%s' "$names_block" | sed 's/^/    /'
-else
-  # Idempotent: strip any existing [names] block, then append the new one.
-  tmp_cfg="$(mktemp)"
-  awk '
-    /^[[:space:]]*\[names\]/ { skip=1; next }
-    skip && /^[[:space:]]*\[/ { skip=0 }
-    !skip { print }
-  ' "$CFG" | awk '
-    { line[NR]=$0 }
-    END {
-      last=NR
-      while (last > 0 && line[last] ~ /^[[:space:]]*$/) last--
-      for (i=1; i<=last; i++) print line[i]
-    }
-  ' > "$tmp_cfg"
-  # Drop trailing blank lines to keep spacing stable, then append the block.
-  printf '\n%s' "$names_block" >> "$tmp_cfg"
-  mv "$tmp_cfg" "$CFG"
-  echo "  wrote [names] ($THEME)"
-fi
-
-fi  # names only matter to scheduled roles
 
 # ---------- defaults (keyed by canonical role) ------------------------------
 default_schedule() {
@@ -1721,6 +1735,82 @@ EOF
   return 2
 }
 
+role_schedule() {
+  local schedule
+  schedule="$(jq_from_json "$CFG_JSON" -r --arg r "$1" '.install.timers[$r] // empty')"
+  printf '%s\n' "${schedule:-$(default_schedule "$1")}"
+}
+if [ "$SCHEDULER" = "launchd" ]; then
+  for role in $ROLES_LIST; do
+    launchd_schedule_xml "$(role_schedule "$role")" >/dev/null || exit $?
+  done
+fi
+
+# ---------- apply the level -------------------------------------------------
+# Every check has passed. Nothing above this line writes to the project, the
+# scheduler or the registry.
+problems=0   # a step below that failed; the install then ends as incomplete
+if [ "$CFG_READ" != "$CFG" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "would create: $CFG (project_name = \"$PROJECT_NAME\")"
+  else
+    mkdir -p "$PROJECT_DIR/.agents" && cat "$CFG_READ" >"$CFG" || exit 2
+    echo "==> created $CFG"
+  fi
+fi
+if [ -n "$LEVEL" ]; then
+  echo "==> level $LEVEL ($LEVEL_NAME)"
+  if [ "$DRY_RUN" = "1" ]; then
+    [ "$LEVEL" = "$LEVEL_BEFORE" ] || echo "  would set: [install] level = $LEVEL in $CFG"
+    [ "$(registered_lines)" = "$(registry_line)" ] || echo "  would record this project in $PROJECT_REGISTRY"
+  else
+    [ "$LEVEL" = "$LEVEL_BEFORE" ] ||
+      "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" set "$LEVEL" --config "$CFG" || exit 2
+    register_project || {
+      echo "  could not write $PROJECT_REGISTRY, so skill updates will not reach this project" >&2; problems=1; }
+  fi
+  remove_jobs_above_level
+elif [ "$DRY_RUN" = "0" ]; then
+  unregister_project || true   # its crew jobs name it
+fi
+
+if [ -n "$ROLES_LIST" ]; then
+echo "==> theme '$THEME' → [names] block in $CFG"
+# Resolve the effective names into CFG_JSON in-memory NOW, so unit-name
+# resolution (role_display) sees the theme in BOTH dry-run and real runs —
+# a dry-run must show the same unit names the real run will write.
+names_json="$(for role in $QUARTET_ROLES; do
+    printf '%s\t%s\n' "$role" "$(theme_name "$role")"
+  done | jq -R 'split("\t") | {(.[0]): .[1]}' | jq -s 'add')"
+names_unchanged="$(jq_from_json "$CFG_JSON" --argjson n "$names_json" '.names == $n')"
+CFG_JSON="$(jq_from_json "$CFG_JSON" --argjson n "$names_json" '.names = $n')"
+if [ "$names_unchanged" = "true" ]; then
+  echo "  [names] unchanged"
+elif [ "$DRY_RUN" = "1" ]; then
+  echo "  would write:"; printf '%s' "$names_block" | sed 's/^/    /'
+else
+  # Idempotent: strip any existing [names] block, then append the new one.
+  tmp_cfg="$(mktemp)"
+  awk '
+    /^[[:space:]]*\[names\]/ { skip=1; next }
+    skip && /^[[:space:]]*\[/ { skip=0 }
+    !skip { print }
+  ' "$CFG" | awk '
+    { line[NR]=$0 }
+    END {
+      last=NR
+      while (last > 0 && line[last] ~ /^[[:space:]]*$/) last--
+      for (i=1; i<=last; i++) print line[i]
+    }
+  ' > "$tmp_cfg"
+  # Drop trailing blank lines to keep spacing stable, then append the block.
+  printf '\n%s' "$names_block" >> "$tmp_cfg"
+  mv "$tmp_cfg" "$CFG"
+  echo "  wrote [names] ($THEME)"
+fi
+
+fi  # names only matter to scheduled roles
+
 # ---------- step 1+2: scheduler jobs ---------------------------------------
 if [ -n "$ROLES_LIST" ]; then
 echo "==> $SCHEDULER jobs (project=$PROJECT_NAME dir=$PROJECT_DIR)"
@@ -1731,11 +1821,8 @@ if [ "$DRY_RUN" = "0" ]; then
 fi
 
 for role in $ROLES_LIST; do
-  # Timer schedule: config's [install.timers] wins (accept role id OR the
-  # legacy display key), else the baked-in default.
-  schedule="$(jq_from_json "$CFG_JSON" -r --arg r "$role" \
-    '.install.timers[$r] // empty')"
-  [ -z "$schedule" ] && schedule="$(default_schedule "$role")"
+  # Timer schedule: config's [install.timers] wins, else the baked-in default.
+  schedule="$(role_schedule "$role")"
   [ -z "$schedule" ] && { echo "  skip $role: no schedule"; continue; }
   mode="$(default_mode "$role")"
   desc="$(description "$role")"
@@ -1818,7 +1905,8 @@ ExecStart=/bin/bash $QUARTET_DIR/agents/$dir/runner.sh --project $PROJECT_DIR --
 Environment=PATH=$SYSTEMD_CREW_PATH
 Environment=HOME=$HOME
 ${quartet_env}TimeoutStartSec=$unit_timeout
-"
+${LEVEL:+SuccessExitStatus=3
+}"
   timer_content="[Unit]
 Description=$desc (timer)
 
@@ -1910,7 +1998,8 @@ CRON_PATTERN="$PROJECT_DIR/scripts/${PROJECT_NAME}-(design|build|release|medic|s
 PROJECT_CAP="$(tr '[:lower:]' '[:upper:]' <<<"${PROJECT_NAME:0:1}")${PROJECT_NAME:1}"
 COMMENT_PATTERN="^# ─.*(${PROJECT_NAME}|${PROJECT_CAP}).*(Design|Build|Release|Medic|Scribe|Mentat|Helldiver|Proctor|Suk|Chronicler).*─"
 
-current_crontab="$(crontab -l 2>/dev/null || true)"
+# Without a crew nothing here replaces them, so a match is the project's own.
+current_crontab="$([ "$HAS_CREW" = "0" ] || crontab -l 2>/dev/null || true)"
 conflicting_lines="$(echo "$current_crontab" | grep -E "$CRON_PATTERN" || true)"
 orphan_headers="$(echo "$current_crontab" | grep -E "$COMMENT_PATTERN" || true)"
 if [ -z "$conflicting_lines" ] && [ -z "$orphan_headers" ]; then
@@ -1989,7 +2078,7 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
       elif [ "$DRY_RUN" = "1" ]; then
         echo "  would relink: $dest -> $src"
       else
-        ln -sfn "$src" "$dest"; echo "  relinked:  $dest -> $src"
+        ln -sfn "$src" "$dest" && echo "  relinked:  $dest -> $src" || problems=1
       fi
     elif [ -e "$dest" ]; then
       # A real dir/file is there — do NOT clobber; the operator put it there.
@@ -1997,7 +2086,7 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
     elif [ "$DRY_RUN" = "1" ]; then
       echo "  would symlink: $dest -> $src"
     else
-      ln -s "$src" "$dest"; echo "  symlinked: $dest -> $src"
+      ln -s "$src" "$dest" && echo "  symlinked: $dest -> $src" || problems=1
     fi
   done
 done
@@ -2014,6 +2103,7 @@ if [ -f "$PROJECT_DIR/.gitignore" ]; then
     elif [ "$DRY_RUN" = "1" ]; then
       echo "  would gitignore: $ignore_rule"
     else
+      [ -z "$(tail -c1 "$PROJECT_DIR/.gitignore")" ] || echo >>"$PROJECT_DIR/.gitignore"
       printf '%s\n' "$ignore_rule" >> "$PROJECT_DIR/.gitignore"
       echo "  gitignored: $ignore_rule"
     fi
@@ -2089,19 +2179,24 @@ else
   if [ "$DRY_RUN" = "1" ]; then
     echo "  would write into [write_ticket] in $CFG:"
     printf '%s' "$lifecycle_keys" | sed 's/^/    /'
-  elif grep -qE '^[[:space:]]*\[write_ticket\][[:space:]]*$' "$CFG"; then
-    # A [write_ticket] section exists with other keys — insert into it rather
+  else
+    # A [write_ticket] section may exist with other keys — insert into it rather
     # than appending a second header (duplicate TOML tables are a parse error).
     tmp_cfg="$(mktemp)"
     awk -v keys="$lifecycle_keys" '
       { print }
-      !ins && /^[[:space:]]*\[write_ticket\][[:space:]]*$/ { printf "%s", keys; ins=1 }
+      !ins && /^[[:space:]]*\[[[:space:]]*write_ticket[[:space:]]*\][[:space:]]*(#.*)?$/ { printf "%s", keys; ins=1 }
+      END { if (!ins) printf "\n[write_ticket]\n%s", keys }
     ' "$CFG" >"$tmp_cfg"
-    mv "$tmp_cfg" "$CFG"
-    echo "  wrote lifecycle keys into the existing [write_ticket] in $CFG"
-  else
-    printf '\n[write_ticket]\n%s' "$lifecycle_keys" >>"$CFG"
-    echo "  wrote [write_ticket] (lifecycle_dirs = true) in $CFG"
+    if load_config_json "$tmp_cfg" >/dev/null 2>&1; then
+      cat "$tmp_cfg" >"$CFG"
+      echo "  wrote [write_ticket] (lifecycle_dirs = true) in $CFG"
+    else
+      echo "  could not add these keys to $CFG; put them under write_ticket by hand:" >&2
+      printf '%s' "$lifecycle_keys" | sed 's/^/    /' >&2
+      problems=1
+    fi
+    rm -f "$tmp_cfg"
   fi
 fi
 
@@ -2451,6 +2546,7 @@ fi
 echo ""
 echo "==> verification"
 all_ok=1
+[ "$problems" = "0" ] || all_ok=0
 for role in $ROLES_LIST; do
   display="$(role_display "$role" "$CFG_JSON")"
   unit="${PROJECT_NAME}-${display}"
@@ -2477,7 +2573,7 @@ for role in $ROLES_LIST; do
   esac
 done
 
-remaining="$(crontab -l 2>/dev/null | grep -E "$CRON_PATTERN" || true)"
+remaining="$([ "$HAS_CREW" = "0" ] || crontab -l 2>/dev/null | grep -E "$CRON_PATTERN" || true)"
 if [ -n "$remaining" ]; then
   echo "  WARNING: crontab still contains:"
   echo "$remaining" | sed 's/^/    /'

@@ -30,20 +30,31 @@ the ones before it.
   `gh`, `claude`, scheduler, role prompts or existing config. On a repository
   without `.agents/config.toml`, `--level 0` to `--level 2` creates it.
 - **Fewer roles:** `[install] agents = ["scribe"]` keeps only the listed roles
-  of those the level allows. `--agents` is refused when a level is set.
-- **Changing the level:** run the installer again. Going down stops and removes
-  the jobs the new level does not run.
+  of those the level allows. It needs a level, and `--agents` is refused next to
+  one.
+- **Changing the level:** run the installer again. Going down stops the jobs the
+  new level does not run, a run in progress included, and removes them. The
+  release critic (`--wire-shoulder`) goes when `release` does.
 - **Contradictions are refused.** The installer stops before writing anything,
   and doctor reports, when a key disagrees with the level: `can_merge = true`
   below 5 or `false` at 5, `allow_no_ci = true` from 1 up, `[scribe] publish =
-  "push"` from 4 up, `[shoulder] auto_wire = true` below 3.
-- **At level 3 git enforces "propose only".** Commits, branches, tags, stashes
-  and pushes made by a crew run are refused, `--no-verify` included. People
-  working in the same checkout are not affected. This does not cover calls to
-  the GitHub API, so give a level 3 crew a token that cannot write.
+  "push"` from 4 up, `[shoulder] auto_wire = true` where `release` does not run.
+- **At level 3 git enforces "propose only".** A crew run cannot commit, change a
+  branch, stash, rebase or push in this project, `--no-verify` included. It can
+  fetch, and fast-forward to what the remote already has. People working in the
+  same checkout and other repositories the run touches are not affected. This
+  needs git 2.31 or newer; without it the run refuses to start.
+- **That stops accidents, not a model working around it.** Git has no way to
+  refuse a switch to another branch, a commit on a detached HEAD or `git branch
+  -c`; if a command does leave the checkout changed, you are notified. A command
+  can also clear its environment, push from another clone or call the GitHub
+  API. For a guarantee, give the crew credentials that cannot write.
 - **`can_merge` reports the decision; it does not merge.** Merging is done by
   whatever watches your pull requests, which should read it with
   `agents/<role>/runner.sh --project <dir> --check-config`.
+
+Projects with a level are listed in `~/.config/shipyard/projects`, which is how
+skill updates reach the ones that have no scheduler jobs.
 
 `agents/lib/level.py` is the only place these rules live. Levels are always
 written with their name, because `L0` to `L5` below are the configuration
@@ -107,7 +118,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[design].fyi_closures_log` | Project-relative JSONL file that closes owner requests handled outside the proposal path (a direct fix, a hand-written ticket). Each row is `{id, ts, reason, ref}`; a request in `data/fyi-requests.jsonl` whose `id` equals a row's `id` exactly is no longer shown to the design crew | unset: no closures, even when such a file exists. A missing or unreadable file, malformed lines, an absolute path, or a `..` segment all mean no closures, never a failed run. `design --check-config` prints the value. |
 | `[design].failure_detail` | When `true`, a `claude_failed` design run adds `exit_code` and `cause` (`empty_output`, `stall_exhausted`, `timeout`, `exit_nonzero`) to `job.end` and appends the stderr to `tmp/<svc>-last-failure.log`, which later runs do not truncate | `false`: `job.end` and files are byte-identical to before |
 | `[explain].required`, `.about`, `.writer_attempts` | When `required = true`, every design proposal and medic repair proposal carries a plain-language `explain` object for the owner, accepted or refused by `agents/lib/explain.py`. `about` is one sentence on what the project is; `writer_attempts` bounds the rewrite calls. See [Operations](OPERATIONS.md#plain-language-explanations) | `false`: prompts, result files and events are as before. `about` falls back to `[design].north_star`; `writer_attempts` defaults to `2` |
-| `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
+| `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles, which needs a level. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
 | `[install].paused` | Switch a project's **scheduled** crew off on purpose while keeping its skills installed. `install.sh` refuses to write or enable any job (exit 2, even `--dry-run`); Doctor reports only jobs or a shoulder watcher that are *still* enabled, never the intentionally absent ones. Disable the live timers yourself when you set it (`systemctl --user disable --now <project>-*.timer <project>-<release>-watch.service`); remove the key to reinstall | `false` |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
 | `[scribe].publish` | Where a nightly scribe commit goes: `local` (stays on the trunk checkout), `push` (straight to trunk), or `pr` (moved to a `scribe/<utc-stamp>` branch, pushed, opened as a PR with Acceptance/Verification evidence; the trunk checkout is reset back with `git reset --keep` so unrelated local edits survive; older open `scribe/*` PRs are closed as superseded). A fleet PR watcher then merges it when CI is green. Checked before the run starts: with `push` or `pr`, a checkout that is not on trunk skips the run (`job.end status=skipped reason=not_on_trunk`, nothing written); with `pr`, a local trunk ahead of origin keeps the refresh as a local trunk commit (`commit_outcome=committed_local_trunk_ahead`) so it ships with the trunk it documents. With `auto_commit`, content paths that already hold uncommitted edits skip the run (`reason=content_paths_dirty`), and a run whose output does not land (lifecycle gate or commit failed) has that output saved as `<result_dir>/<unit>-uncommitted.patch` and the content paths restored, so a run never leaves the tree dirtier than it found it | unset → `push` if the legacy `auto_push = true`, else `local` |

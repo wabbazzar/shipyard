@@ -26,8 +26,8 @@ load_config_json() {
   # shellcheck source=agents/lib/toml-python.sh
   source "$lib/toml-python.sh"
   toml_python="$(toml_python_bin)" || return 1
-  # With an [install] level the result also carries `policy`, and the keys the
-  # level decides hold its answer (agents/lib/level.py).
+  # With an [install] level the result also carries `_shipyard_level`, and the
+  # keys the level decides hold its answer (agents/lib/level.py).
   raw="$("$toml_python" "$lib/level.py" effective --config "$cfg_file")" || return 1
   [ -n "$raw" ] || return 1
 

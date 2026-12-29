@@ -466,20 +466,22 @@ cmd_status() {
     launchd)
       unit_dir="$HOME/Library/LaunchAgents"; pattern="$PROJECT_NAME-*.plist"; suffix=".plist" ;;
   esac
-  # A job that runs something else, such as the project's own deploy, is not crew.
+  local level
+  level="$(_level_line)"
+  # With a level the answer must match it, so the project's own jobs, such as a
+  # deploy, are left out.
   local timers=() t manifest
   if [ -d "$unit_dir" ]; then
     while IFS= read -r t; do
       [ -n "$t" ] || continue
       manifest="$t"; [ "$suffix" = ".timer" ] && manifest="${t%.timer}.service"
-      if grep -qE 'ExecStart=|ProgramArguments' "$manifest" 2>/dev/null &&
-         ! grep -qE 'agents/[a-z]+/runner\.sh' "$manifest"; then continue; fi
+      [ -z "$level" ] ||
+        grep -qE 'agents/([a-z]+/runner|release/critic-watch)\.sh|agents/build/work-queue\.py' "$manifest" 2>/dev/null ||
+        continue
       timers+=("$t")
     done < <(find "$unit_dir" -maxdepth 1 -name "$pattern" 2>/dev/null | sort)
   fi
 
-  local level
-  level="$(_level_line)"
   [ -z "$level" ] || echo "shipyard: '$PROJECT_NAME' is at $level"
 
   if [ "${#timers[@]}" -eq 0 ]; then

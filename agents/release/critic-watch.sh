@@ -81,6 +81,12 @@ if [ -f "$PROJECT_DIR/.agents/config.toml" ]; then
     CFG_JSON="{}"
   fi
 fi
+if ! crew_role_runs release "$CFG_JSON"; then
+  echo "critic-watch: this project's level does not run the release crew; run install.sh to remove this watcher" >&2
+  [ "$ONCE" = "0" ] || exit 3
+  while :; do sleep 3600; done   # exiting would only get it started again
+fi
+crew_policy_apply release "$CFG_JSON"
 outcome_lineage_configure "$CFG_JSON" || exit 2
 PROJECT_NAME="$(jq_from_json "$CFG_JSON" -r '.project_name // empty')"
 [ -n "$PROJECT_NAME" ] || PROJECT_NAME="$(basename "$PROJECT_DIR")"

@@ -19,7 +19,8 @@ Usage:
   level.py policy    --config FILE   the policy as JSON, or null when unset
   level.py check     --config FILE   one line per key that contradicts the level
   level.py set N     --config FILE   write [install] level and change nothing else
---level N answers for that level instead of the one in the file.
+--level N answers for that level instead of the one in the file. With --dry-run,
+set only checks that the file can take the edit.
 
 Exit: 0 ok, 1 a contradiction was found (check), 2 bad invocation or level.
 """
@@ -85,7 +86,7 @@ def effective(config: dict) -> dict:
     rules = policy(config)
     if rules is None:
         return config
-    result = dict(config, policy=rules)
+    result = dict(config, _shipyard_level=rules)
     result["medic"] = dict(table(config, "medic"), can_merge=rules["crew_prs"] == "merge")
     result["build"] = dict(table(config, "build"), allow_no_ci=False)
     if rules["crew_commits"]:
@@ -97,6 +98,8 @@ def contradictions(config: dict) -> list[str]:
     """Keys that answer the level's own questions with a different answer."""
     level = level_of(config)
     if level is None:
+        if "agents" in table(config, "install"):
+            return ["[install] agents is set, but it only narrows a level; add [install] level, or use --agents"]
         return []
     found = []
     can_merge = table(config, "medic").get("can_merge")
@@ -108,8 +111,8 @@ def contradictions(config: dict) -> list[str]:
                      "remove can_merge or set level = 4")
     if table(config, "build").get("allow_no_ci") is True and level >= 1:
         found.append(f"[build] allow_no_ci = true, but level {level} needs CI on every change; remove allow_no_ci")
-    if table(config, "shoulder").get("auto_wire") is True and level < 3:
-        found.append(f"[shoulder] auto_wire = true, but level {level} runs no agents; remove auto_wire or set level = 3")
+    if table(config, "shoulder").get("auto_wire") is True and "release" not in crew_of(config, level):
+        found.append(f"[shoulder] auto_wire = true, but level {level} does not run release here; remove auto_wire")
     scribe = table(config, "scribe")
     publish = scribe.get("publish") or ("push" if scribe.get("auto_push") is True else None)
     if publish == "push" and level >= 4:
@@ -118,47 +121,58 @@ def contradictions(config: dict) -> list[str]:
     return found
 
 
-def load(path: str) -> dict:
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib  # Python before 3.11
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib  # Python before 3.11
+
+
+def load(path: str | Path) -> dict:
     with open(path, "rb") as handle:
         return tomllib.load(handle)
 
 
+def parsed(text: str) -> dict | None:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+
+
 def with_level(text: str, level: int) -> str:
     """Set the key inside [install], adding the table when there is none."""
+    newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
-    header = next((i for i, line in enumerate(lines) if re.match(r"\s*\[install\]\s*(#.*)?$", line)), None)
+    header = next((i for i, line in enumerate(lines) if re.match(r"\s*\[\s*install\s*\]\s*(#.*)?$", line)), None)
     if header is None:
-        gap = "" if not text else "\n" if text.endswith("\n") else "\n\n"
-        return f"{text}{gap}[install]\nlevel = {level}\n"
+        gap = "" if not text else newline if text.endswith("\n") else newline * 2
+        return f"{text}{gap}[install]{newline}level = {level}{newline}"
     end = next((i for i in range(header + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
     for i in range(header + 1, end):
         if re.match(r"\s*level\s*=", lines[i]):
-            comment = re.search(r"\s*#.*$", lines[i].rstrip("\n"))
-            lines[i] = f"level = {level}{comment.group(0) if comment else ''}\n"
+            comment = re.search(r"\s*#.*$", lines[i].rstrip("\r\n"))
+            lines[i] = f"level = {level}{comment.group(0) if comment else ''}{newline}"
             return "".join(lines)
     if not lines[header].endswith("\n"):
-        lines[header] += "\n"
-    lines.insert(header + 1, f"level = {level}\n")
+        lines[header] += newline
+    lines.insert(header + 1, f"level = {level}{newline}")
     return "".join(lines)
 
 
-def set_level(path: str, level: int) -> None:
+def set_level(path: str, level: int, dry_run: bool) -> None:
     level_of({"install": {"level": level}})
-    target = Path(path)
-    before = load(path)
-    expected = json.loads(json.dumps(before, default=str))
-    expected.setdefault("install", {})["level"] = level
-    text = with_level(target.read_text(), level)
+    target = Path(path).resolve()  # a linked config stays a link
+    expected = load(target)
+    expected["install"] = dict(table(expected, "install"), level=level)
+    # Bytes, so that line endings survive.
+    text = with_level(target.read_bytes().decode(), level)
+    if parsed(text) != expected:
+        raise LevelError(f"cannot add level = {level} to [install] without changing something else; edit it by hand")
+    if dry_run:
+        return
     scratch = target.with_name(target.name + ".level.tmp")
-    scratch.write_text(text)
     try:
-        after = json.loads(json.dumps(load(str(scratch)), default=str))
-        if after != expected:
-            raise LevelError(f"could not set the level in {path} without changing something else; edit it by hand")
+        scratch.write_bytes(text.encode())
         scratch.chmod(target.stat().st_mode & 0o777)
         scratch.replace(target)
     finally:
@@ -181,7 +195,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         if command == "set":
-            set_level(path, number)
+            set_level(path, number, dry_run="--dry-run" in rest)
             return 0
         config = load(path)
         if override is not None:

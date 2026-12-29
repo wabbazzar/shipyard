@@ -39,6 +39,21 @@ _sw_wire_claude() {
   rm -f "$tmp"; echo "shoulder: FAILED to merge claude settings $f"; return 2
 }
 
+# sw_unwire_claude <config_file> <command> — drop the hook sw_wire added.
+sw_unwire_claude() {
+  local f="$1" tmp
+  [ -f "$f" ] && _sw_is_claude "$f" "$2" || return 0
+  tmp="$(mktemp)" || return 1
+  if jq --arg c "$2" '
+        .hooks.PostToolUse |= (map(.hooks |= map(select(.command != $c))) | map(select(.hooks | length > 0)))
+      | if .hooks.PostToolUse == [] then del(.hooks.PostToolUse) else . end
+      | if .hooks == {} then del(.hooks) else . end
+     ' "$f" >"$tmp" && cat "$tmp" >"$f"; then
+    rm -f "$tmp"; echo "  shoulder: removed the claude hook from $f"; return 0
+  fi
+  rm -f "$tmp"; echo "  shoulder: could not remove the claude hook from $f" >&2; return 1
+}
+
 # ---- codex: config.toml (additive PostToolUse + Stop definitions) ----------
 _sw_is_codex() { grep -qF -- "command = \"$2\"" "$1" 2>/dev/null; }
 _sw_wire_codex() {

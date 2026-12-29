@@ -41,12 +41,14 @@ audited at all.
   no config file, role prompt, `gh`, `claude` or scheduler.
 - `[install] agents` narrows the crew. `--agents` with a level is refused, so
   there is one place to look.
-- Turning the level down removes the jobs the new level does not run.
-- A key that contradicts the level is refused before any write (exit 2) and
-  reported by doctor.
-- Below level 4 the crew cannot change history. Git itself refuses commits,
-  branches, tags, stashes and pushes from the crew's own processes; a person
-  working in the same checkout is not affected.
+- Turning the level down stops and removes the jobs the new level does not run,
+  the release critic included.
+- Every refusal comes before the first write (exit 2). A key that contradicts
+  the level is refused and reported by doctor.
+- Below level 4 git refuses commits, branch changes, stashes, rebases and pushes
+  that a crew run makes in this project. People working in the same checkout and
+  other repositories are not affected. This stops accidents; what it cannot stop
+  is listed in `docs/INSTALL.md`.
 - Skill updates reach projects that have no crew job.
 - Levels are always written with their name ("level 3, watch"). `L0` to `L5` in
   the install guide already means the six configuration layers.
