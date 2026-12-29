@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Broken, but only where the audit cannot look</title>
+<iframe title="Map" srcdoc="<div style='width:2000px'>wide</div>"></iframe>
+<my-menu style="display:block">x</my-menu>
+<script>document.querySelector('my-menu').attachShadow({ mode: 'open' }).innerHTML = '<div style="width:100px"><p style="width:200px">wide</p></div>';</script>

@@ -52,6 +52,7 @@ agents/build/work-queue.py  approved work items → tickets → builds (docs/wor
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   the shared skills + install skill + gates template
 kit/evals/eval-result.py  does an LLM eval's result file count as a pass?
+kit/browser/              layout audit: audit.mjs (rules), layout-audit.mjs (runner)
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite (1317 tests)

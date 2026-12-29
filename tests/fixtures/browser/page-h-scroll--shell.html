@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>The window stands still, but the pane that holds the page scrolls sideways</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  main { height: 100%; overflow-y: auto; }
+  main::after { content: ""; display: block; width: 500px; height: 900px; background: #ddd; }
+</style>
+<main><h1>Wide</h1></main>

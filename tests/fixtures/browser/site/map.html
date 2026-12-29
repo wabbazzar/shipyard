@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A map you drag, with places at the edge, under the bar and out of sight</title>
+<style>
+  #map { position: fixed; inset: 0; overflow: hidden; touch-action: none; }
+  #map button { position: absolute; left: 20px; }
+  nav { position: fixed; bottom: 0; right: 0; width: 200px; height: 120px; background: #eee; }
+</style>
+<div id="map">
+  <button style="top:650px">Bakery</button>
+  <button style="top:600px;left:200px">Lake</button>
+  <button style="top:800px">Mill</button>
+</div>
+<nav>Legend</nav>

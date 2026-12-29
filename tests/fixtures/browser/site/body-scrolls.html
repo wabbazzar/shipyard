@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The body scrolls, not the window, and frees the button from under the bar</title>
+<style>
+  html { height: 100%; overflow: hidden; }
+  body { height: 100%; margin: 0; overflow-y: auto; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; }
+</style>
+<div style="height:480px">Long page</div>
+<button>Under the bar at first</button>
+<div style="height:600px">Longer</div>
+<button style="margin-bottom:80px">Log out</button>
+<nav></nav>

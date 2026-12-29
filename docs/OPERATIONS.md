@@ -212,6 +212,53 @@ warning, or `0` to turn it off. With `signal_level = "actionable"` in
 `[notify]`, routine notifications are not sent; the warning is then only in the
 event stream, as a `notification.decision` with the episode `gate-time:...`.
 
+### Layout checks
+
+Unit tests pass while a button hangs off a small phone, sits under the bottom
+bar or cannot be scrolled to. The layout audit opens an app's pages in a real
+browser and reports those. Start the app, then (`$QUARTET_DIR` is the Shipyard
+checkout):
+
+```bash
+node "$QUARTET_DIR/kit/browser/layout-audit.mjs" --base http://127.0.0.1:4173 --routes /,/settings
+```
+
+Each route is opened at 320x568, 390x844 and 1280x900, in light and dark, each
+time as a new visitor. The audit scrolls the page and clicks nothing. `--help`
+lists the rules and flags. Exit codes: 0 clean, 1 findings, 2 a bad call or a
+page that could not be checked, 3 no browser. A 3 is not a pass: from level 1
+(gates) up, treat it as a failure.
+
+Some layouts exist only after a click, or for a signed-in visitor. A settings
+file covers them (`--config layout.mjs`):
+
+```js
+export default {
+  routes: ['/', '/settings'],
+  states: [{ name: 'menu open', route: '/', prepare: page => page.click('#menu') }],
+  setup: context => context.addInitScript(() => localStorage.setItem('guest', 'true')),
+  knownGaps: [{ rule: 'covered', route: '/settings', ticket: 'docs/tickets/pending/12.md' }],
+};
+```
+
+- `data-audit-allow="covered"` on an element exempts it, and everything in it,
+  from that rule. Use it where the layout is meant to be that way.
+- A known gap is a real finding that waits for its ticket. Once a full run (one
+  without `--routes`, `--sizes` or `--themes`) finds that an entry matches
+  nothing, it fails until the entry is deleted.
+- The last line always counts both. Whatever could not be checked is printed as
+  `not checked`, with the reason. Frames and web components always are: the audit
+  does not look inside them.
+- The browser is the project's own Playwright, or else the one in
+  `PLAYWRIGHT_MODULE_DIR`, `NODE_PATH` or a `node_modules` folder above
+  Shipyard. Shipyard never installs it. Only Chromium is supported.
+- Tests that already drive a page can call the rules directly:
+  `auditLayout(page)` from `kit/browser/audit.mjs` returns the findings as a
+  list.
+
+No Shipyard job runs the audit by itself. The project's gate file tells the
+agents when to.
+
 ## Notifications and environment variables
 
 Scheduler jobs receive a deliberately small environment. The installer bakes

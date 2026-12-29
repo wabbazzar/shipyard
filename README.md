@@ -151,6 +151,7 @@ skills/     project-installable workflow skills
 kit/        small tools a project's own checks can call
 dashboard/  private operator dashboard (read-only unless actions are enabled)
 docs/       operator, architecture, and contributor documentation
+kit/        checks a project runs against its own app: the layout audit
 scripts/    installation, validation, and maintenance tools
 tests/      automated coverage
 ```
