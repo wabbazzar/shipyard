@@ -14,6 +14,9 @@ Available skills:
 - bugfix — `.agents/skills/bugfix/SKILL.md`
 - feature — `.agents/skills/feature/SKILL.md`
 - shipyard — `.agents/skills/shipyard/SKILL.md`
+- ui-design — `.agents/skills/ui-design/SKILL.md`
+- eda — `.agents/skills/eda/SKILL.md`
+- bug-audit — `.agents/skills/bug-audit/SKILL.md`
 
 ## Worktree hygiene — MANDATORY
 

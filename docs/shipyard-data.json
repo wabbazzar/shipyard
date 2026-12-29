@@ -1,7 +1,7 @@
 {
   "meta": {
-    "updated": "2026-08-24",
-    "ticket": "citadel:docs/tickets/complete/add-reusable-eda-skill.md",
+    "updated": "2026-12-29",
+    "ticket": "citadel:docs/tickets/complete/skill-bug-audit.md",
     "repo": "https://github.com/wabbazzar/shipyard",
     "note": "The data behind this deck — the crews, the skills each inherits, and the decisions that shaped them. Generated from the skill files themselves, so it can't drift from the system it describes."
   },
@@ -453,7 +453,7 @@
         "n": 5,
         "name": "skills",
         "where": "<project>/.claude/skills/ (symlinks)",
-        "what": "polish-ticket, execute-ticket, coverage-audit — the same files agents load headless and humans invoke in-session."
+        "what": "The shared ticket, audit, design and analysis skills — the same files agents load headless and humans invoke in-session. A project's own skill of the same name is kept, never replaced."
       }
     ],
     "flow": "Install = recon first (coverage-audit reads the project's session history before anything is configured) → interview (theme, gates, service surface, conventions) → write layers 3–5 → bake units → verify timers fire. Uninstall = remove units + delete .agents/ — the repo keeps nothing it didn't choose."
@@ -603,6 +603,14 @@
         "kind": "shared"
       },
       {
+        "id": "bug-audit",
+        "label": "bug-audit",
+        "roles": [
+          "human"
+        ],
+        "kind": "shared"
+      },
+      {
         "id": "collectors",
         "label": "telemetry collectors",
         "roles": [
@@ -688,6 +696,10 @@
       }
     ],
     "edges": [
+      {
+        "from": "bug-audit",
+        "to": "bugfix"
+      },
       {
         "from": "bugfix",
         "to": "write-ticket"
@@ -891,6 +903,11 @@
       "def": "The operator's in-project console for an installed crew: `status`, `dashboard`, strictly read-only `inspect` over matching current-user manifests, `add-specialist <subsystem>`, `learn \"<lesson>\"`, and project-owned rules `memory`. Inspect renders stable schema-v1 JSON, does not certify fleet health, and keeps recommendations bounded by evidence and limitations; memory status exposes bounded digests/states/actions without ledger prose.",
       "example": "shipyard inspect → human fleet/attention/effectiveness/next-PR/coverage view. shipyard inspect --json → the same versioned evidence document.",
       "source": "skills/shipyard/shipyard.sh"
+    },
+    "bug-audit": {
+      "def": "Sweeps a project for bugs nobody has reported yet. It runs the probes the project keeps in .agents/bug-audit/, tries to disprove every hit, and files the ones that reproduce as tickets through /bugfix. It changes no code and starts no build. A probe that did not run is listed as not run, never as clean. The operator starts it; no crew job runs it.",
+      "example": "bug-audit → 2 confirmed (2 tickets), 3 dropped, 4 probes not run",
+      "source": "skills/bug-audit/SKILL.md"
     }
   },
   "decisions": {

@@ -393,6 +393,25 @@ EOF
   [[ "$output" == *"DOCTOR skill: feature does not resolve"* ]]
 }
 
+@test "doctor (e): a project's own skill -> one finding that says how to switch" {
+  doctor_install
+  for root in .claude .agents; do
+    rm "$P/.claude/skills/bug-audit" "$P/.agents/skills/bug-audit"
+    mkdir "$P/$root/skills/bug-audit"
+    echo "my audit" >"$P/$root/skills/bug-audit/SKILL.md"
+    run_doctor
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"DOCTOR skill: this project keeps its own bug-audit"* ]]
+    [[ "$output" == *"delete $P/$root/skills/bug-audit, then run: "*"install.sh --relink --project $P"* ]]
+    [[ "$output" == *"1 finding(s)"* ]]
+    rm -r "$P/$root/skills/bug-audit"
+    QUARTET_DIR="$QUARTET_ROOT" bash "$QUARTET_ROOT/install.sh" --relink --project "$P" >/dev/null 2>&1
+  done
+  run_doctor
+  [ "$status" -eq 0 ]
+}
+
 # ---------------------------------------------------------------------------
 # (g) dead hook wiring in .claude/settings.json
 # ---------------------------------------------------------------------------

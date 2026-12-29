@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** medium
 - **Type:** feature
 - **Estimated Points:** 3 in 1 phase
@@ -43,7 +43,17 @@ gaps let past bugs through.
 
 ## Definition of Done
 
-- [ ] The skill installs, the deck regenerates identically, all counts agree.
-- [ ] A project with its own `bug-audit` folder keeps it and gets a clear message.
-- [ ] One trial run on a real project produces confirmed findings or an honest
+- [x] The skill installs, the deck regenerates identically, all counts agree.
+- [x] A project with its own `bug-audit` folder keeps it and gets a clear message.
+- [x] One trial run on a real project produces confirmed findings or an honest
       "nothing reproduced", with probes that did not run listed.
+
+Trial, 2026-12-29, followed step by step on a copy of one real app: 2 confirmed
+bugs with a ticket each, and 4 probes listed as not run. Several of that app's older
+checks were broken. One had passed while checking 36 empty queues, which is why the
+skill now asks for a bad and a good input before it trusts a probe. The skill has
+not yet been run by a headless job.
+
+A project's own link to its own folder was repointed at the shared skill before
+this change, by install, `--relink` and `reconcile-skills.sh --all`. All three now
+leave the name alone when either skills folder holds a real folder.

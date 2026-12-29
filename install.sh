@@ -207,7 +207,9 @@ BASH_BIN="/bin/bash"
 
 # The installer-owned shared-skill set: the symlink manifest doctor (e) audits
 # and uninstall removes. Single source of truth (referenced again at step 4.5).
-GENERIC_SKILLS="polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda"
+GENERIC_SKILLS="polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit"
+# shellcheck source=agents/lib/own-skill.sh
+source "$QUARTET_DIR/agents/lib/own-skill.sh"
 
 ROLES_LIST="${AGENTS//,/ }" 
 PROJECT_DIR="$(cd "$PROJECT_DIR" 2>/dev/null && pwd)" || \
@@ -851,6 +853,10 @@ run_doctor() {
     [ "$skill_root" = "$PROJECT_DIR/.agents/skills" ] && skill_label="codex "
     for skill in $GENERIC_SKILLS; do
       link="$skill_root/$skill"
+      if tgt="$(own_skill_note "$PROJECT_DIR" "$skill" "$link")"; then
+        [ -n "$skill_label" ] || emit "skill: $tgt"   # one line for both roots
+        continue
+      fi
       if [ ! -e "$link" ] && [ ! -L "$link" ]; then
         emit "${skill_label}skill: $skill symlink missing"; continue
       fi
@@ -1420,7 +1426,7 @@ run_relink() {
     || { echo "relink: \$QUARTET_DIR/skills not found ($QUARTET_DIR/skills)" >&2; return 2; }
   echo "==> relink shared skills for $PROJECT_NAME → $PROJECT_DIR/{.claude,.agents}/skills/"
   [ "$DRY_RUN" = "1" ] && echo "  (dry-run — no changes will be made)"
-  local skill src dest tgt dest_root fixed=0 kept=0
+  local skill src dest tgt dest_root note fixed=0 kept=0
   for dest_root in "$PROJECT_DIR/.claude/skills" "$PROJECT_DIR/.agents/skills"; do
     [ "$DRY_RUN" = "1" ] || mkdir -p "$dest_root"
     for skill in $GENERIC_SKILLS; do
@@ -1429,9 +1435,8 @@ run_relink() {
       if [ ! -d "$src" ]; then
         echo "  skip $skill: source missing ($src)"; continue
       fi
-      # A real (non-symlink) file/dir the operator owns — never clobber.
-      if [ -e "$dest" ] && [ ! -L "$dest" ]; then
-        echo "  kept (real file/dir, not a symlink): $dest"; kept=$((kept + 1)); continue
+      if note="$(own_skill_note "$PROJECT_DIR" "$skill" "$dest")"; then
+        printf '  kept: %s\n    %s\n' "$dest" "$note"; kept=$((kept + 1)); continue
       fi
       tgt="$(readlink -f "$dest" 2>/dev/null || true)"
       case "$tgt" in
@@ -2070,7 +2075,9 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
       echo "  skip $skill: source missing ($src)"
       continue
     fi
-    if [ -L "$dest" ]; then
+    if note="$(own_skill_note "$PROJECT_DIR" "$skill" "$dest")"; then
+      printf '  SKIP: %s\n    %s\n' "$dest" "$note"
+    elif [ -L "$dest" ]; then
       # Existing symlink: refresh it (cheap, idempotent).
       cur="$(readlink -f "$dest" 2>/dev/null || true)"
       if [ "$cur" = "$(readlink -f "$src")" ]; then
@@ -2080,9 +2087,6 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
       else
         ln -sfn "$src" "$dest" && echo "  relinked:  $dest -> $src" || problems=1
       fi
-    elif [ -e "$dest" ]; then
-      # A real dir/file is there — do NOT clobber; the operator put it there.
-      echo "  SKIP (exists, not a symlink — not clobbering): $dest"
     elif [ "$DRY_RUN" = "1" ]; then
       echo "  would symlink: $dest -> $src"
     else

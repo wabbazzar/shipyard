@@ -28,8 +28,9 @@ The normal path is:
 evidence or human ask → ticket → hardened plan → verified change → review
 ```
 
-Humans can start that path with `/feature` or `/bugfix`. Design proposals wait
-for an explicit human stamp. See the full [architecture](docs/ARCHITECTURE.md)
+Humans can start that path with `/feature` or `/bugfix`, or with `/bug-audit`,
+which looks for bugs nobody has reported yet. Design proposals wait for an
+explicit human stamp. See the full [architecture](docs/ARCHITECTURE.md)
 for role boundaries, the approval loop, and optional overseer and specialist
 components.
 

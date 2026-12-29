@@ -164,3 +164,42 @@ EOF
   ! grep -qx "/.claude/skills/$one" "$P/.git/info/exclude"
   git -C "$P" ls-files --error-unmatch ".claude/skills/$one" >/dev/null
 }
+
+@test "--all gets past projects that keep their own bug-audit, and reaches the rest" {
+  mkdir -p "$HOME/.config/shipyard"
+  local core; core="$(cd "$QUARTET_ROOT" && pwd -P)"
+  folder="$(make_fixture_project "a own folder")"
+  linked="$(make_fixture_project "b linked")"
+  plain="$(make_fixture_project "c plain")"
+  for p in "$folder" "$linked" "$plain"; do
+    printf '%s\t%s\n' "$core" "$p" >>"$HOME/.config/shipyard/projects"
+  done
+  mkdir -p "$folder/.claude/skills/bug-audit" "$linked/.agents/skills/bug-audit" "$linked/.claude/skills"
+  echo "folder audit" >"$folder/.claude/skills/bug-audit/SKILL.md"
+  echo "linked audit" >"$linked/.agents/skills/bug-audit/SKILL.md"
+  ln -s ../../.agents/skills/bug-audit "$linked/.claude/skills/bug-audit"
+
+  for pass in first second; do
+    run run_reconcile --all
+    echo "$pass: $output"
+    [ "$status" -eq 0 ]
+    grep -Fxq "folder audit" "$folder/.claude/skills/bug-audit/SKILL.md"
+    [ ! -e "$folder/.agents/skills/bug-audit" ]
+    grep -Fxq "linked audit" "$linked/.claude/skills/bug-audit/SKILL.md"
+    [ "$(printf '%s\n' "$output" | grep -c 'move its scripts and notes into')" -eq 4 ]
+    for p in "$folder" "$linked" "$plain"; do
+      [ "$(readlink -f "$p/.claude/skills/bugfix")" = "$core/skills/bugfix" ]
+    done
+    [ "$(readlink -f "$plain/.claude/skills/bug-audit")" = "$core/skills/bug-audit" ]
+  done
+
+  # The printed command works as printed, spaces in the path included.
+  switch="$(printf '%s\n' "$output" | sed -n 's/.*, then run: //p' | head -n 1)"
+  rm -r "$folder/.claude/skills/bug-audit"
+  make_stub systemctl 0; make_stub gh 0; make_stub claude 0
+  printf 'project_name = "own"\n[install]\nlevel = 0\n' >"$folder/.agents/config.toml"
+  run eval "$switch"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(readlink -f "$folder/.claude/skills/bug-audit")" = "$core/skills/bug-audit" ]
+}

@@ -44,6 +44,8 @@ fi
 GENERIC_SKILLS="$(grep -m1 -oE 'GENERIC_SKILLS="[^"]*"' "$QUARTET_DIR/install.sh" \
   | sed 's/^GENERIC_SKILLS="//;s/"$//')"
 [ -n "$GENERIC_SKILLS" ] || { echo "reconcile-skills: GENERIC_SKILLS not found" >&2; exit 2; }
+# shellcheck source=agents/lib/own-skill.sh
+source "$QUARTET_DIR/agents/lib/own-skill.sh"
 
 # Only jobs that run THIS checkout's runners name projects this checkout owns.
 # A second copy of the repo (a scratch clone, a git worktree) shares the user's
@@ -128,14 +130,16 @@ reconcile_one() {
   if [ ! -d "$dir/.agents" ] && [ ! -d "$dir/.claude/skills" ]; then
     echo "  skip (not a crew project): $dir"; return 0
   fi
-  local dest_root skill src dest cur changed=0
+  local dest_root skill src dest cur note changed=0
   for dest_root in "$dir/.claude/skills" "$dir/.agents/skills"; do
     [ "$DRY_RUN" = "1" ] || mkdir -p "$dest_root"
     for skill in $GENERIC_SKILLS; do
       src="$QUARTET_DIR/skills/$skill"
       dest="$dest_root/$skill"
       [ -d "$src" ] || { echo "  skip $skill: source missing"; continue; }
-      if [ -L "$dest" ]; then
+      if note="$(own_skill_note "$dir" "$skill" "$dest")"; then
+        printf '  SKIP: %s\n    %s\n' "$dest" "$note"
+      elif [ -L "$dest" ]; then
         cur="$(readlink -f "$dest" 2>/dev/null || true)"
         if [ "$cur" = "$(readlink -f "$src")" ]; then
           keep_out_of_status "$dir" "$dest"
@@ -145,8 +149,6 @@ reconcile_one() {
         else
           ln -sfn "$src" "$dest"; echo "  relinked: $dest"; changed=1
         fi
-      elif [ -e "$dest" ]; then
-        echo "  SKIP (real dir/file, not clobbering): $dest" # operator owns it
       elif [ "$DRY_RUN" = "1" ]; then
         echo "  would symlink: $dest -> $src"; changed=1
       else

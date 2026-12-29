@@ -217,10 +217,12 @@ medic findings reach Notification Center.
 The installer is idempotent. It auto-detects systemd on Linux or launchd on
 macOS, writes native scheduler jobs (schedules from `[install.timers]`), bakes
 the `--theme` `[names]` block, enables the timers,
-removes legacy `<project>-<agent>.sh` cron/launchers, **symlinks
-`skills/{polish-ticket,execute-ticket,coverage-audit}` → `<project>/.claude/skills/`**
-so agents (headless) and humans (in-session) load the identical files, **drops
-`gates.md.template` → `<project>/.agents/gates.md` if absent**, and creates a
+removes legacy `<project>-<agent>.sh` cron/launchers, **symlinks every shared
+skill into `<project>/.claude/skills/` and `<project>/.agents/skills/`**
+so agents (headless) and humans (in-session) load the identical files (a
+project's own skill of the same name is kept, and the output says how to
+switch), **drops `gates.md.template` → `<project>/.agents/gates.md` if
+absent**, and creates a
 root `AGENTS.md` skill bridge for Codex/Hermes if absent. Subset with `--agents
 build,release,medic` (role IDs only).
 
@@ -234,7 +236,7 @@ build,release,medic` (role IDs only).
 - Linux: `systemctl --user list-timers '<project>-*'` shows sane next-fires.
   macOS: `launchctl print gui/$(id -u)/com.shipyard.<project>-<display>` reports
   every requested role loaded.
-- `ls -l <project>/.claude/skills/` shows the three skill symlinks resolving.
+- `ls -l <project>/.claude/skills/` shows every shared skill symlink resolving.
 - `AGENTS.md` exists or was deliberately project-owned before install; when
   generated, it names each `.claude/skills/<skill>/SKILL.md` path.
 

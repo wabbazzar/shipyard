@@ -147,8 +147,8 @@ grades against. Asked for at install time; never inferred.
 `<project>/.claude/skills/` for Claude/Hermes (both symlink into
 `<harness>/skills/`), plus the root `AGENTS.md` bridge.
 **What:** `write-ticket`, `bugfix`, `feature`, `polish-ticket`, `execute-ticket`,
-`coverage-audit`, `shipyard`, `ui-design`, `eda` — **the same files agents load
-headless and humans invoke in-session.** The installer creates the `AGENTS.md`
+`coverage-audit`, `shipyard`, `ui-design`, `eda`, `bug-audit` — **the same files
+agents load headless and humans invoke in-session.** The installer creates the `AGENTS.md`
 bridge when absent and never rewrites an existing one's content, apart from the
 managed worktree hygiene section (see [Repair](#repair-relink)); a core upgrade therefore reaches both discovery
 roots without an agent-only fork. Shipyard guarantees repository-local
@@ -170,6 +170,16 @@ Done first) do the intent-specific intake, then hand `write-ticket` a scope;
 converge on `write-ticket → polish-ticket → execute-ticket`. Because the design
 crew loads the identical symlinked `write-ticket` file a human does, a stamped
 proposal drafts into a ticket the same way, no agent-only fork.
+
+`bug-audit` looks for bugs nobody has reported yet. It runs the probes a project
+lists in `.agents/bug-audit/probes.md`, files the hits that reproduce as tickets,
+and names every probe that did not run. It changes no code. Start it in a session
+or from a job of your own; no crew job runs it.
+
+A project may keep its own skill under one of these names. When either skills
+folder holds a real folder with that name, install, `--relink` and skill updates
+link nothing under it and print how to switch to the shared one. Doctor reports it
+until you do.
 
 ## The flow
 
@@ -199,8 +209,8 @@ recon  →  interview  →  write L2–L5  →  bake units  →  verify
    writes the worktree hygiene
    section into `CLAUDE.md` and `AGENTS.md`.
 5. **Verify.** `medic --mode scan --dry-run` loads clean, the release gates
-   are green now, the scheduler reports each job loaded, and the nine skill
-   symlinks resolve.
+   are green now, the scheduler reports each job loaded, and every shared skill
+   symlink resolves.
 
 ## Private local operations dashboard
 
@@ -446,12 +456,12 @@ install.sh --relink --project <project_dir> [--dry-run]
 
 It recreates only the installer-owned skill symlinks that resolve wrong
 (missing, broken, or pointing outside `$QUARTET_DIR/skills`), leaves correct
-ones untouched, and **never** clobbers a real file/dir an operator placed
-there. In `CLAUDE.md` and `AGENTS.md` it writes or replaces only the block
-under the `## Worktree hygiene` heading (a full install does the same); the
-rest of both files is the project's. It touches nothing else — no scheduler, config, or gate file — and
-exits 0 even when nothing needed fixing. `--dry-run` prints the plan without
-writing.
+ones untouched, and **never** replaces [a project's own skill](#l5--skills).
+In `CLAUDE.md` and `AGENTS.md` it writes or replaces only the block under the
+`## Worktree hygiene` heading (a full install does the same); the rest of both
+files is the project's. It touches nothing else — no scheduler, config, or gate
+file — and exits 0 even when nothing needed fixing. `--dry-run` prints the plan
+without writing.
 
 ## Uninstall
 

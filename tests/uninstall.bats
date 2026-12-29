@@ -53,7 +53,7 @@ agents_digest() { find "$P/.agents" -type f -exec md5sum {} \; | sort; }
   echo "$output"
   [ "$status" -eq 0 ]
   [ -z "$(unit_set)" ]                                  # every crew unit gone
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
     [ ! -L "$P/.claude/skills/$s" ]
     [ ! -L "$P/.agents/skills/$s" ]
   done

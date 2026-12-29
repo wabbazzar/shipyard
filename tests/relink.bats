@@ -132,6 +132,37 @@ run_install() {
   grep -Fxq "codex owner analysis" "$PROJ/.agents/skills/eda/local.md"
 }
 
+@test "--relink keeps a project's own bug-audit in both roots until its folder is gone" {
+  run_install
+  own="$PROJ/.agents/skills/bug-audit"
+  rm -f "$PROJ/.claude/skills/bug-audit" "$own"
+  mkdir -p "$own"
+  echo "my audit" >"$own/SKILL.md"
+  ln -s ../../.agents/skills/bug-audit "$PROJ/.claude/skills/bug-audit"
+
+  run run_install --relink
+  [ "$status" -eq 0 ]
+  grep -Fxq "my audit" "$PROJ/.claude/skills/bug-audit/SKILL.md"
+  [[ "$output" == *"kept"*"$PROJ/.claude/skills/bug-audit"* ]]
+  [[ "$output" == *"move its scripts and notes into $PROJ/.agents/bug-audit/, delete $own, then run: "* ]]
+
+  rm -r "$own"
+  run run_install --relink
+  [ "$status" -eq 0 ]
+  for root in .claude .agents; do
+    [ "$(readlink -f "$PROJ/$root/skills/bug-audit")" = "$(readlink -f "$QUARTET_ROOT/skills/bug-audit")" ]
+  done
+}
+
+@test "guard: --relink still repoints a link to another checkout's skill" {
+  run_install
+  mkdir -p "$BATS_TEST_TMPDIR/old-copy/skills/bugfix"
+  ln -sfn "$BATS_TEST_TMPDIR/old-copy/skills/bugfix" "$PROJ/.claude/skills/bugfix"
+  run run_install --relink
+  [ "$status" -eq 0 ]
+  [ "$(readlink -f "$PROJ/.claude/skills/bugfix")" = "$(readlink -f "$QUARTET_ROOT/skills/bugfix")" ]
+}
+
 @test "--relink restores a missing AGENTS.md skill bridge" {
   run_install
   rm -f "$PROJ/AGENTS.md"
@@ -159,7 +190,7 @@ run_install() {
   run_install
   run run_install --relink
   [ "$status" -eq 0 ]
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
     [ -L "$PROJ/.claude/skills/$s" ]
     [ -L "$PROJ/.agents/skills/$s" ]
     echo "$output" | grep -q "ok: $s"

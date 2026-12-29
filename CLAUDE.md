@@ -46,10 +46,10 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           hygiene-section.md work-items.py
                           explain.py explain.sh explain-guide.md
                           release-cpu.py level.py crew-policy.sh
-                          report-only-hooks/
+                          report-only-hooks/ own-skill.sh
 agents/build/work-queue.py  approved work items → tickets → builds (docs/work-items.md)
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
-skills/                   nine shared skills + install skill + gates template
+skills/                   the shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite (1189 tests)

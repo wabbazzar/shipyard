@@ -5,13 +5,14 @@
 # discovers repository skills from .agents/skills.
 #
 # Asserts:
-#   * --dry-run announces it WOULD symlink the nine installed skills and WOULD
+#   * --dry-run announces it WOULD symlink every shared skill and WOULD
 #     drop gates.md, and writes NOTHING;
 #   * a real run creates every shared skill link in both discovery locations
 #     and writes .agents/gates.md;
 #   * re-running is idempotent (skills "unchanged", gates.md left as-is);
 #   * an existing gate file is NEVER clobbered;
-#   * a real skill dir in either discovery root is NEVER clobbered.
+#   * a real skill dir in either discovery root is NEVER clobbered, and the
+#     message is a working way to switch to the shared skill.
 #
 # systemctl/crontab/gh/claude are stubbed so the installer never touches the
 # host's real user units or crontab.
@@ -37,7 +38,7 @@ run_install() {
 @test "dry-run announces Claude/Hermes and Codex skill links + gates.md drop, writes nothing" {
   run run_install --dry-run
   [ "$status" -eq 0 ]
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
     echo "$output" | grep -q "would symlink: $PROJ/.claude/skills/$s"
     echo "$output" | grep -q "would symlink: $PROJ/.agents/skills/$s"
   done
@@ -54,7 +55,7 @@ run_install() {
 @test "real run symlinks every skill into both discovery roots and drops gates.md" {
   run run_install
   [ "$status" -eq 0 ]
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
     [ -L "$PROJ/.claude/skills/$s" ]
     [ "$(readlink -f "$PROJ/.claude/skills/$s")" = "$(readlink -f "$QUARTET_ROOT/skills/$s")" ]
     [ -f "$PROJ/.claude/skills/$s/SKILL.md" ]   # resolves to a real skill
@@ -118,4 +119,47 @@ run_install() {
   [ ! -L "$PROJ/.claude/skills/eda" ]
   [ ! -L "$PROJ/.agents/skills/eda" ]
   [ -L "$PROJ/.claude/skills/ui-design" ]
+}
+
+@test "a project's own bug-audit is kept, and doing what the message says switches it" {
+  own="$PROJ/.claude/skills/bug-audit"
+  mkdir -p "$own"
+  echo "my audit" >"$own/SKILL.md"
+  echo "print('probe')" >"$own/content-lint.py"
+
+  run run_install
+  [ "$status" -eq 0 ]
+  [ ! -L "$own" ]
+  grep -Fxq "my audit" "$own/SKILL.md"
+  [ -f "$own/content-lint.py" ]
+  [ ! -e "$PROJ/.agents/skills/bug-audit" ]   # one name never means two skills
+  [[ "$output" == *"SKIP"*"$own"* ]]
+  [[ "$output" == *"move its scripts and notes into $PROJ/.agents/bug-audit/, delete $own, then run: "* ]]
+  switch="$(printf '%s\n' "$output" | sed -n 's/.*, then run: //p' | head -n 1)"
+
+  mkdir -p "$PROJ/.agents/bug-audit"
+  mv "$own"/* "$PROJ/.agents/bug-audit/"
+  rmdir "$own"
+  run eval "$switch"
+  [ "$status" -eq 0 ]
+  [ "$(readlink -f "$own")" = "$(readlink -f "$QUARTET_ROOT/skills/bug-audit")" ]
+  [ -f "$PROJ/.agents/bug-audit/content-lint.py" ]
+}
+
+@test "one own bug-audit linked into both roots is never split into two skills" {
+  # The project keeps one folder and links the other root to it. Repointing that
+  # link would leave Claude and Codex with different skills under one name.
+  mkdir -p "$PROJ/.agents/skills/bug-audit" "$PROJ/.claude/skills"
+  echo "my audit" >"$PROJ/.agents/skills/bug-audit/SKILL.md"
+  ln -s ../../.agents/skills/bug-audit "$PROJ/.claude/skills/bug-audit"
+
+  run run_install --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"would relink: $PROJ/.claude/skills/bug-audit"* ]]
+  run run_install
+  [ "$status" -eq 0 ]
+  [ "$(readlink "$PROJ/.claude/skills/bug-audit")" = "../../.agents/skills/bug-audit" ]
+  grep -Fxq "my audit" "$PROJ/.claude/skills/bug-audit/SKILL.md"
+  [[ "$output" == *"SKIP"*"$PROJ/.claude/skills/bug-audit"* ]]
+  [[ "$output" == *"SKIP"*"$PROJ/.agents/skills/bug-audit"* ]]
 }

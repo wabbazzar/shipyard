@@ -159,6 +159,8 @@ by a separate stamp — invoking `/bugfix` is the authorization:
   config — `can_merge` etc. are unchanged).
 - **An open user-decision-class item → STOPS**, surfaces exactly that with
   `AskUserQuestion`, and resumes once answered.
+- **Called by `/bug-audit` → STOPS** as soon as `write-ticket` has written the
+  ticket, before `polish-ticket`. An audit files tickets; it never starts a build.
 
 `/bugfix` itself never edits app code or commits the failing test — that is
 `execute-ticket`'s job. Report the reproduction you captured, the root cause,
