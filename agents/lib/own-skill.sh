@@ -17,3 +17,17 @@ own_skill_note() {
   done
   return 1
 }
+
+# links_shared <link>: it leads to a shared skill.
+links_shared() {
+  [ -L "$1" ] || return 1
+  case "$(readlink -f "$1")" in "$(cd "$QUARTET_DIR/skills" && pwd -P)"/*) return 0 ;; *) return 1 ;; esac
+}
+
+# drop_shared_link <link>: beside a project's own skill, a link to the shared one
+# in the other skills folder gives Claude and Codex two skills under one name.
+drop_shared_link() {
+  links_shared "$1" || return 0
+  if [ "$DRY_RUN" = "1" ]; then echo "  would remove: $1 (a link to the shared skill)"
+  else rm -f "$1" && echo "  removed: $1 (a link to the shared skill)"; fi
+}

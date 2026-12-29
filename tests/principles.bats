@@ -242,6 +242,19 @@ PY
   done
 }
 
+@test "a heading inside a code block is not taken for the section" {
+  printf '# App\n\n```md\n## Engineering principles\nan example of ours\n```\n\n## Deploy\nkeep\n' >"$P/CLAUDE.md"
+  cp "$P/CLAUDE.md" "$BATS_TEST_TMPDIR/own"
+  inst --level 0; ok
+  [ "$(head -n 9 "$P/CLAUDE.md")" = "$(cat "$BATS_TEST_TMPDIR/own")" ]
+  has "$P/CLAUDE.md" "$SECTION"
+  inst --doctor; ok
+  # A block that never ends hides nothing, or every install would add a copy.
+  printf '# App\n\n```\nnever closed\n' >"$P/CLAUDE.md"
+  inst; ok; inst; ok
+  [ "$(copies 'Engineering principles')" -eq 1 ]
+}
+
 @test "a line added at the end of the file is not taken for part of the principles" {
   P="$(make_fixture_project older clean-install.toml)"
   inst; ok                             # the hygiene section is there first

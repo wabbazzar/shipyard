@@ -47,12 +47,13 @@ the ones before it.
   checkout and other repositories the run touches are not affected. This needs
   git 2.31 or newer; without it the run refuses to start.
 - **That stops accidents, not a model working around it.** Git cannot refuse a
-  switch to another branch, a commit on a detached HEAD or a merge left
-  unfinished. When a git command of the run leaves the branch, the index or the
-  stash list different, you are notified. Not covered: `git branch -c`, `git
-  stash drop`, edits to files, and commands that clear their environment, push
-  from another clone or call the GitHub API. For a guarantee, give the crew
-  credentials that cannot write.
+  switch to another branch, a commit on a detached HEAD, a stash, or a merge or
+  `git rebase --no-verify` left unfinished. When the run does one of these and
+  the branch, the index or the stash list ends up different, you are notified.
+  Not covered: staging and unstaging files, `git branch -c`, `git stash drop`,
+  edits to files, and commands that clear their environment, push from another
+  clone or call the GitHub API. For a guarantee, give the crew credentials that
+  cannot write.
 - **`can_merge` reports the decision; it does not merge.** Merging is done by
   whatever watches your pull requests. It should read `[install] level` from
   `.agents/config.toml` on the remote base branch, where a pull request cannot
@@ -130,7 +131,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[doctor].ignore` | Findings you have decided to accept, each by its exact text up to the dash: `ignore = ["fence: src/old/**", "orphan tests: tools"]`. It covers what `agents/lib/gate-audit.py` finds: the [doctor](#doctor--audit-what-an-install-owns) classes `fence`, `check`, `path`, `gates`, `unit env`, `orphan tests`, and `config` for a key nothing reads. An entry that matches no finding is itself a finding (class `ignore`), so the list cannot go stale | `[]`. A list of strings; anything else is a finding (class `audit`) |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
 | `[release].llm_eval_result`, `.llm_eval_max_age_days` | The result file a project's LLM eval writes, relative to the project (see the `llm-eval` skill). Every daily release run checks it and puts the outcome first in its report. A missing, malformed, unfinished or failed result, a skip past its date, or a pass older than `llm_eval_max_age_days` fails the run. A skip still in date is shown as a skip and lets the run pass. Hook runs do not read it | unset: nothing is read. The age limit is a whole number of days, `7` when unset |
-| `[scribe].publish` | Where a nightly scribe commit goes: `local` (stays on the trunk checkout), `push` (straight to trunk), or `pr` (moved to a `scribe/<utc-stamp>` branch, pushed, opened as a PR with Acceptance/Verification evidence; the trunk checkout is reset back with `git reset --keep` so unrelated local edits survive; older open `scribe/*` PRs are closed as superseded). A fleet PR watcher then merges it when CI is green. Checked before the run starts: with `push` or `pr`, a checkout that is not on trunk skips the run (`job.end status=skipped reason=not_on_trunk`, nothing written); with `pr`, a local trunk ahead of origin keeps the refresh as a local trunk commit (`commit_outcome=committed_local_trunk_ahead`) so it ships with the trunk it documents. With `auto_commit`, content paths that already hold uncommitted edits skip the run (`reason=content_paths_dirty`), and a run whose output does not land (lifecycle gate or commit failed) has that output saved as `<result_dir>/<unit>-uncommitted.patch` and the content paths restored, so a run never leaves the tree dirtier than it found it | unset → `push` if the legacy `auto_push = true`, else `local` |
+| `[scribe].publish` | Where a nightly scribe commit goes: `local` (stays on the trunk checkout), `push` (straight to trunk), or `pr` (moved to a `scribe/<utc-stamp>` branch, pushed, opened as a PR with Acceptance/Verification evidence; the trunk checkout is reset back with `git reset --keep` so unrelated local edits survive; older open `scribe/*` PRs are closed as superseded). A fleet PR watcher then merges it when CI is green. Checked before the run starts: with `push` or `pr`, a checkout that is not on trunk skips the run (`job.end status=skipped reason=not_on_trunk`, nothing written); with `pr`, a local trunk ahead of origin keeps the refresh as a local trunk commit (`commit_outcome=committed_local_trunk_ahead`) so it ships with the trunk it documents. With `auto_commit`, content paths that already hold uncommitted edits skip the run (`reason=content_paths_dirty`), and a run whose output does not land (lifecycle gate or commit failed) has that output saved as `<result_dir>/<unit>-uncommitted.patch` and the content paths restored, so a run never leaves the tree dirtier than it found it | unset → `pr` from level 4 up. Without a level: `push` if the legacy `auto_push = true`, else `local` |
 | `[memory].mode`, `[memory].ledger` | Opt a project into diff-associated historical-rule retrieval while keeping its ledger project-owned | absent/off; initialize advisory with `shipyard memory init`, validate before use, and promote to `required` only after replay |
 
 Rules-memory source data stays in the project at
@@ -187,12 +188,13 @@ says how to write the cases, grade them in code, repeat them, compare them with 
 baseline and cap the cost. The project keeps its own in `.agents/llm-eval/`. The
 eval ends in a result file, and
 `python3 <harness>/kit/evals/eval-result.py check FILE` exits 0 only for a
-finished, complete and recent pass.
+finished and recent pass with every run of every case the file lists.
 
 A project may keep its own skill under one of these names. When either skills
 folder holds a real folder with that name, install, `--relink` and skill updates
-link nothing under it and print how to switch to the shared one. Doctor mentions
-it as a note, or as a finding while the folder is not committed.
+link nothing under it, remove the link they made in the other folder, and print
+how to switch to the shared one. Doctor mentions it as a note, or as a finding
+while the folder is not committed.
 
 ## The flow
 
@@ -529,9 +531,10 @@ the release critic with its hook in the project's Claude settings included,
 removes the shared skill symlinks that resolve into `$QUARTET_DIR/skills`
 (a real dir or a symlink pointing elsewhere is left untouched), and prints
 the deliberate leave-behind: `.agents/` (config, prompts, gates.md), `data/`,
-`tmp/`. `--dry-run` prints the identical plan without writing.
+`tmp/`, and the sections it wrote in `CLAUDE.md` and `AGENTS.md`. `--dry-run`
+prints the identical plan without writing.
 
 Reinstall is `install.sh --project <dir>` again — **uninstall + install
-converges to a fresh install's job set.** The repo keeps nothing it didn't
-choose — the crew leaves no code behind, only the config the operator wrote
-and can read.
+converges to a fresh install's job set.** Add `--wire-shoulder` when the project
+had a release critic; the uninstaller prints the command. The crew leaves no code
+behind, only the config the operator wrote and the rules sections named above.

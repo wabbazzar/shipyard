@@ -117,7 +117,7 @@ keep_out_of_status() {
   exclude="$(git -C "$dir" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
   case "$exclude" in /*) ;; *) exclude="$dir/$exclude" ;; esac
   mkdir -p "$(dirname "$exclude")"
-  printf '/%s\n' "$rel" >>"$exclude"
+  printf '/%s%s\n' "$(git -C "$dir" rev-parse --show-prefix)" "$rel" >>"$exclude"   # patterns start at the repository's top
   echo "  excluded from git status: $rel"
 }
 
@@ -139,6 +139,7 @@ reconcile_one() {
       [ -d "$src" ] || { echo "  skip $skill: source missing"; continue; }
       if note="$(own_skill_note "$dir" "$skill" "$dest")"; then
         printf '  SKIP: %s\n    %s\n' "$dest" "$note"
+        drop_shared_link "$dest"
       elif [ -L "$dest" ]; then
         cur="$(readlink -f "$dest" 2>/dev/null || true)"
         if [ "$cur" = "$(readlink -f "$src")" ]; then

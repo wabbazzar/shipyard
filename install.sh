@@ -13,6 +13,7 @@
 #   --level N    How much to automate, written to [install] level:
 #                0 guide, 1 gates, 2 deploy, 3 watch, 4 build, 5 merge
 #                (docs/INSTALL.md, "Automation levels"). Unset: as before levels.
+#                Not shipped yet: the checks of level 1 and the deploys of level 2.
 #   --dry-run    Print every change without writing anything.
 #   --agents     Comma list of roles to install. Without it, reuse configured
 #                or enabled roles; a fresh project defaults to
@@ -260,7 +261,9 @@ if [ "$HAS_CREW" = "1" ]; then
 fi
 
 PROJECT_NAME="$(jq_from_json "$CFG_JSON" -r '.project_name // empty')"
-[ -z "$PROJECT_NAME" ] && { echo "config missing project_name" >&2; exit 2; }
+[ -n "$PROJECT_NAME" ] || {
+  echo "config missing project_name: add project_name = \"$(basename "$(cd "$PROJECT_DIR" && pwd -P)")\" as the first line of $CFG" >&2
+  exit 2; }
 IDENTITY_POLICY_FILE="$PROJECT_DIR/.shipyard-git-identity.toml"
 
 SHOULDER_AUTO="$(jq_from_json "$CFG_JSON" -r '.shoulder.auto_wire // false')"
@@ -410,9 +413,11 @@ run_configure_git_identity() {
 # .service/.plist) whose command runs agents/<role>/runner.sh for THIS project
 # dir. One per line; empty if none. Non-crew jobs never match.
 manifest_matches_project() {
-  local manifest="$1" claimed claimed_real
+  local manifest="$1" claimed claimed_real after=" "
+  # Only the critic's command ends with the project. A crew runner called that
+  # way was written by hand, so it is not the installer's to remove.
+  ! grep -Fq "agents/release/critic-watch.sh" "$manifest" 2>/dev/null || after=""
   grep -Fq -- "--project $PROJECT_DIR " "$manifest" 2>/dev/null && return 0
-  grep -Fxq "WorkingDirectory=$PROJECT_DIR" "$manifest" 2>/dev/null && return 0
   grep -Fq "<string>$(xml_escape "$PROJECT_DIR")</string>" "$manifest" 2>/dev/null && return 0
 
   while IFS= read -r claimed; do
@@ -421,7 +426,7 @@ manifest_matches_project() {
     [ "$claimed_real" = "$(cd "$PROJECT_DIR" && pwd -P)" ] && return 0
   done < <(
     {
-      sed -n 's#.*--project \([^ ]*\).*#\1#p' "$manifest"
+      sed -n "s#.*--project \([^ ]*\)$after.*#\1#p" "$manifest"
       sed -n 's#.*<string>\([^<]*\)</string>.*#\1#p' "$manifest" |
         sed "s/&lt;/</g; s/&gt;/>/g; s/&quot;/\"/g; s/&apos;/'/g; s/&amp;/\&/g"
     } 2>/dev/null
@@ -455,7 +460,7 @@ crew_units_for_role() {
 # by what they run: the name changes with the theme.
 critic_units() {
   local manifest
-  for manifest in "$(scheduler_manifest_dir)/$PROJECT_NAME-"*-watch.*; do
+  for manifest in "$(scheduler_manifest_dir)/$PROJECT_NAME-"*-watch.{service,plist}; do
     [ -f "$manifest" ] && manifest_matches_project "$manifest" || continue
     grep -Fq "agents/release/critic-watch.sh" "$manifest" || continue
     manifest="${manifest##*/}"; printf '%s\n' "${manifest%.*}"
@@ -548,15 +553,20 @@ remove_jobs_above_level() {
   if [ "$DRY_RUN" = "1" ] || [ -z "$(crew_jobs_above_level)" ]; then unwire_shoulder || problems=1; fi
 }
 
-# restart_critic: a running critic keeps the level it was started with.
+# restart_critic: a running critic keeps the level it was started with. systemd
+# refuses a sixth start within five minutes unless the count is reset.
 restart_critic() {
   local unit
   while IFS= read -r unit; do
     [ -n "$unit" ] || continue
+    if ! case "$SCHEDULER" in
+      systemd) systemctl --user is-active --quiet "$unit.service" ;;
+      launchd) timer_enabled "$unit" ;;
+    esac; then echo "  not running: $unit (it reads the level when it starts)"; continue; fi
     if [ "$DRY_RUN" = "1" ]; then echo "  would restart: $unit, so that it runs at this level"; continue; fi
     case "$SCHEDULER" in
-      systemd) systemctl --user try-restart "$unit.service" ;;
-      launchd) ! timer_enabled "$unit" || launchctl kickstart -k "$LAUNCHD_DOMAIN/$(launchd_label "$unit")" ;;
+      systemd) systemctl --user reset-failed "$unit.service"; systemctl --user restart "$unit.service" ;;
+      launchd) launchctl kickstart -k "$LAUNCHD_DOMAIN/$(launchd_label "$unit")" ;;
     esac && echo "  restarted: $unit, so that it runs at this level" ||
       { echo "  could not restart $unit, which still runs at the old level" >&2; problems=1; }
   done <<<"$(critic_units)"
@@ -564,7 +574,13 @@ restart_critic() {
 
 # critic_hook_files: the project's Claude settings that still call the critic.
 critic_hook_files() {
-  grep -Fl "agents/release/critic-queue.sh" "$PROJECT_DIR"/.claude/settings.json "$PROJECT_DIR"/.claude/settings.local.json 2>/dev/null || true
+  local file script="agents/release/critic-queue.sh"
+  for file in "$PROJECT_DIR"/.claude/settings.json "$PROJECT_DIR"/.claude/settings.local.json; do
+    grep -Fqs "$script" "$file" || continue
+    # A permission rule may name the script too. A file jq cannot read counts.
+    jq -e --arg script "$script" 'any(.hooks.PostToolUse[]?.hooks[]?; .command // "" | contains($script)) | not' \
+      "$file" >/dev/null 2>&1 || printf '%s\n' "$file"
+  done
 }
 
 unwire_shoulder() {
@@ -581,6 +597,10 @@ unwire_shoulder() {
     [ "$harness" = "claude" ] ||
       echo "  NOTICE: $(sw_config_path "$harness" "$PROJECT_DIR") still has Shipyard's critic hooks. Other projects may use them; remove them by hand if not."
   done
+  if [ "$MODE" = "uninstall" ] && [ "$SHOULDER_HAS_CODEX" = "true" ] &&
+    jq_from_json "$CFG_JSON" -e '.shoulder.require_feedback == true or .memory.mode? == "required"' >/dev/null; then
+    echo "  NOTICE: Codex waits for the critic here until $CFG has neither require_feedback = true nor [memory] mode = \"required\"."
+  fi
   if [ "$DRY_RUN" = "1" ]; then echo "  would remove: $env"; else rm -f "$env"; fi
 }
 
@@ -917,13 +937,16 @@ run_doctor() {
     for skill in $GENERIC_SKILLS; do
       link="$skill_root/$skill"
       if tgt="$(own_skill_note "$PROJECT_DIR" "$skill" "$link")"; then
+        if links_shared "$link"; then
+          emit "skill: $link still leads to the shared $skill, beside this project's own (run install.sh --relink)"
+        fi
         # Committed, it is the project's choice. Otherwise it may be a copy that
         # replaced the shared one by accident. One line covers both roots.
         if [ -n "$skill_label" ]; then continue; fi
         if [ -n "$(git -C "$PROJECT_DIR" ls-files -- ".claude/skills/$skill/*" ".agents/skills/$skill/*" 2>/dev/null)" ]; then
           printf 'note: %s\n' "$tgt" >&2
         else
-          emit "skill: $tgt"
+          emit "skill: to keep your own $skill, commit it (git add -f). $tgt"
         fi
         continue
       fi
@@ -1315,7 +1338,8 @@ run_uninstall() {
   [ "$DRY_RUN" = "1" ] && echo "  (dry-run — no changes will be made)"
 
   # 1. crew scheduler jobs (dedup across roles).
-  local seen=" " u role touched=0
+  local seen=" " u role touched=0 wire=""
+  [ -z "$(critic_units)" ] || wire=" --wire-shoulder"
   for role in $QUARTET_ROLES; do
     while IFS= read -r u; do
       [ -z "$u" ] && continue
@@ -1372,10 +1396,11 @@ run_uninstall() {
   echo "    $PROJECT_DIR/.agents/   (config.toml, prompts, gates.md)"
   echo "    $PROJECT_DIR/data/      (events, decisions, results)"
   echo "    $PROJECT_DIR/tmp/"
+  echo "    the sections Shipyard wrote in CLAUDE.md and AGENTS.md (delete them if you do not want them)"
   if [ "$DRY_RUN" = "1" ]; then
     echo "uninstall: DRY RUN — nothing changed"
   else
-    echo "uninstall: $PROJECT_NAME crew removed (reinstall with: install.sh --project $PROJECT_DIR)"
+    echo "uninstall: $PROJECT_NAME crew removed (reinstall with: install.sh --project $PROJECT_DIR$wire)"
   fi
   return 0
 }
@@ -1388,12 +1413,13 @@ PROJECT_REAL="$(cd "$PROJECT_DIR" && pwd -P)"
 registry_line() { printf '%s\t%s\n' "$(cd "$QUARTET_DIR" && pwd -P)" "$PROJECT_REAL"; }
 registered_lines() { P="$PROJECT_REAL" awk -F'\t' '$2 == ENVIRON["P"]' "$PROJECT_REGISTRY" 2>/dev/null; }
 write_registry() { # <this project's line, or nothing>
-  local scratch lock="$PROJECT_REGISTRY.lock" tries=0 rc=0
+  local scratch lock="$PROJECT_REGISTRY.lock" tries=0 rc=0   # a list that cannot be read is left alone
   mkdir -p "$(dirname "$PROJECT_REGISTRY")" && scratch="$(mktemp "$PROJECT_REGISTRY.XXXXXX")" || return 1
   # Another install may be writing. After 5 seconds the lock is a leftover.
   until mkdir "$lock" 2>/dev/null || [ "$((tries += 1))" -gt 50 ]; do sleep 0.1; done
-  { [ ! -f "$PROJECT_REGISTRY" ] || P="$PROJECT_REAL" awk -F'\t' '$2 != ENVIRON["P"]' "$PROJECT_REGISTRY"
-    [ -z "$1" ] || printf '%s\n' "$1"; } >"$scratch" && mv "$scratch" "$PROJECT_REGISTRY" || rc=1
+  { { [ ! -f "$PROJECT_REGISTRY" ] || P="$PROJECT_REAL" awk -F'\t' '$2 != ENVIRON["P"]' "$PROJECT_REGISTRY"; } &&
+    { [ -z "$1" ] || printf '%s\n' "$1"; }; } >"$scratch" &&
+    mv "$scratch" "$(readlink -f "$PROJECT_REGISTRY")" || { rm -f "$scratch"; rc=1; }
   rmdir "$lock"
   return "$rc"
 }
@@ -1460,11 +1486,18 @@ def is_end(lines, i):
     return re.match(r"#{1,2}\s", lines[i]) or (
         not lines[i - 1].strip() and re.match(r"\w.*\n(=+|-+)\s*$", "".join(lines[i:i + 2])))
 
+def outside_code(lines):
+    """The numbers of the lines outside code blocks. Before levels, of all lines."""
+    marks = [i for i, line in enumerate(lines) if level and re.match(r" {0,3}(```|~~~)", line)]
+    inside = {i for first, last in zip(marks[::2], marks[1::2]) for i in range(first, last + 1)}
+    return [i for i in range(len(lines)) if i not in inside]
+
 def find(lines, name):
-    start = next((i for i, line in enumerate(lines) if re.match(r"##\s+" + name, line)), None)
+    seen = outside_code(lines)
+    start = next((i for i in seen if re.match(r"##\s+" + name, lines[i])), None)
     if start is None:
         return None, None
-    return start, next((i for i in range(start + 1, len(lines)) if is_end(lines, i)), len(lines))
+    return start, next((i for i in seen if i > start and is_end(lines, i)), len(lines))
 
 section = load(source).strip("\n") + "\n"
 
@@ -1646,7 +1679,9 @@ run_relink() {
         echo "  skip $skill: source missing ($src)"; continue
       fi
       if note="$(own_skill_note "$PROJECT_DIR" "$skill" "$dest")"; then
-        printf '  kept: %s\n    %s\n' "$dest" "$note"; kept=$((kept + 1)); continue
+        printf '  kept: %s\n    %s\n' "$dest" "$note"
+        if links_shared "$dest"; then drop_shared_link "$dest"; fixed=$((fixed + 1)); else kept=$((kept + 1)); fi
+        continue
       fi
       tgt="$(readlink -f "$dest" 2>/dev/null || true)"
       case "$tgt" in
@@ -2011,6 +2046,7 @@ if [ "$CFG_READ" != "$CFG" ]; then
 fi
 if [ -n "$LEVEL" ]; then
   echo "==> level $LEVEL ($LEVEL_NAME)"
+  [ "$LEVEL" = "0" ] || echo "  not shipped yet: the checks of level 1 and the deploys of level 2"
   if [ "$DRY_RUN" = "1" ]; then
     [ "$LEVEL" = "$LEVEL_BEFORE" ] || echo "  would set: [install] level = $LEVEL in $CFG"
     [ "$(registered_lines)" = "$(registry_line)" ] || echo "  would record this project in $PROJECT_REGISTRY"
@@ -2041,8 +2077,9 @@ elif [ "$DRY_RUN" = "1" ]; then
   echo "  would write:"; printf '%s' "$names_block" | sed 's/^/    /'
 else
   # Idempotent: strip any existing [names] block, then append the new one.
+  # Drop trailing blank lines to keep spacing stable.
   tmp_cfg="$(mktemp)"
-  awk '
+  if awk '
     /^[[:space:]]*\[names\]/ { skip=1; next }
     skip && /^[[:space:]]*\[/ { skip=0 }
     !skip { print }
@@ -2053,10 +2090,8 @@ else
       while (last > 0 && line[last] ~ /^[[:space:]]*$/) last--
       for (i=1; i<=last; i++) print line[i]
     }
-  ' > "$tmp_cfg"
-  # Drop trailing blank lines to keep spacing stable, then append the block.
-  printf '\n%s' "$names_block" >> "$tmp_cfg"
-  if replace_config "$tmp_cfg"; then echo "  wrote [names] ($THEME)"
+  ' > "$tmp_cfg" && printf '\n%s' "$names_block" >> "$tmp_cfg" && replace_config "$tmp_cfg"
+  then echo "  wrote [names] ($THEME)"
   else echo "  could not write [names] to $CFG" >&2; problems=1; fi
   rm -f "$tmp_cfg"
 fi
@@ -2324,6 +2359,7 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
     fi
     if note="$(own_skill_note "$PROJECT_DIR" "$skill" "$dest")"; then
       printf '  SKIP: %s\n    %s\n' "$dest" "$note"
+      drop_shared_link "$dest" || problems=1
     elif [ -L "$dest" ]; then
       # Existing symlink: refresh it (cheap, idempotent).
       cur="$(readlink -f "$dest" 2>/dev/null || true)"
@@ -2439,12 +2475,11 @@ else
     # A [write_ticket] section may exist with other keys — insert into it rather
     # than appending a second header (duplicate TOML tables are a parse error).
     tmp_cfg="$(mktemp)"
-    KEYS="$lifecycle_keys" awk '
+    if KEYS="$lifecycle_keys" awk '
       { print }
       !ins && /^[[:space:]]*\[[[:space:]]*write_ticket[[:space:]]*\][[:space:]]*(#.*)?$/ { printf "%s", ENVIRON["KEYS"]; ins=1 }
       END { if (!ins) printf "\n[write_ticket]\n%s", ENVIRON["KEYS"] }
-    ' "$CFG" >"$tmp_cfg"
-    if replace_config "$tmp_cfg"; then
+    ' "$CFG" >"$tmp_cfg" && replace_config "$tmp_cfg"; then
       echo "  wrote [write_ticket] (lifecycle_dirs = true) in $CFG"
     else
       echo "  could not add these keys to $CFG; put them under write_ticket by hand:" >&2

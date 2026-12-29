@@ -402,7 +402,7 @@ EOF
     run_doctor
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"DOCTOR skill: this project keeps its own bug-audit"* ]]
+    [[ "$output" == *"DOCTOR skill: to keep your own bug-audit, commit it (git add -f). "* ]]
     [[ "$output" == *"delete $P/$root/skills/bug-audit, then run: "*"install.sh --relink --project $P"* ]]
     [[ "$output" == *"1 finding(s)"* ]]
     git -C "$P" add -f "$root/skills/bug-audit"   # committed, it is the project's choice

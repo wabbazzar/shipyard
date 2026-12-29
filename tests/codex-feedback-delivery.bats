@@ -1251,6 +1251,15 @@ EOF
     [ ! -e "$(flush_file "$P" session-stop)" ]
   done
 
+  # A level that runs no release crew has no critic to wait for.
+  P="$(make_fixture_project cfb-stop-level)"
+  require_feedback "$P" true
+  python3 "$QUARTET_ROOT/agents/lib/level.py" set 1 --config "$P/.agents/config.toml"
+  printf 'src/a.ts 1\n' >"$P/tmp/critic-queue-session-stop"
+  run stop_hook "$P" session-stop turn-stop
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+
   P="$(make_fixture_project cfb-stop-invalid)"
   require_feedback "$P" '"yes"'
   run stop_hook "$P" session-stop turn-stop

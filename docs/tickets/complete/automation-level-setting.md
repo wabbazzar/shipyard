@@ -84,8 +84,9 @@ findings, project registry for the relinker, status that counts only crew jobs.
 ## As built
 
 - A level 3 run may stash. Refusing it was worse: the `git stash pop` that follows
-  a refused stash takes a person's own changes. The branch, index and stash list
-  are compared around every model call instead, and a difference is reported.
+  a refused stash takes a person's own changes. After a stash, a switch, a merge or
+  a refused commit the branch, index and stash list are compared with what they
+  were before the model call, and a difference is reported. Plain `git add` is not.
 - Checked with: the whole suite; the whole suite again as a level 3 crew run; and
   the effective configuration, install and doctor output of every project that
   has this crew, before and after, without a level.

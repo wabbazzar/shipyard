@@ -27,9 +27,10 @@ exit 0'
   make_stub gh 0
   make_stub claude 0
   # The awk macOS ships takes no newline in a -v value.
+  REAL_AWK="$(command -v awk)"
   make_stub_script awk "
 for a in \"\$@\"; do case \"\${prev:-} \$a\" in '-v '*\$'\\n'*) echo 'awk: newline in string' >&2; exit 2 ;; esac; prev=\$a; done
-exec $(command -v awk) \"\$@\""
+exec $REAL_AWK \"\$@\""
 }
 
 inst() {
@@ -95,8 +96,18 @@ no_crew_tools_path() {
   [ -L "$P/.claude/skills/bugfix" ]
   ! grep -q '^\[names\]' "$P/.agents/config.toml"
   [ -z "$(crew_timers)" ]
+  [[ "$output" == *"not shipped yet"* ]]
   run env PATH="$tools" QUARTET_DIR="$QUARTET_ROOT" "$tools/bash" "$QUARTET_ROOT/install.sh" --project "$P" --doctor
   ok
+}
+
+@test "a config without a project name is refused with the line to add" {
+  bare_repo
+  mkdir "$P/.agents"; printf '[write_ticket]\nticket_dir = "docs"\n' >"$P/.agents/config.toml"
+  inst --level 1
+  echo "$output"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"add project_name = \"bare\" as the first line of $P/.agents/config.toml"* ]]
 }
 
 @test "a bare repository without --level is still refused" {
@@ -344,12 +355,47 @@ no_crew_tools_path() {
   done
 }
 
-@test "uninstall takes the release critic too" {
+@test "a backup copy beside the critic's unit file is not taken for a critic" {
+  local scheduler file
+  for scheduler in systemd launchd; do
+    [ "$scheduler" = "systemd" ] || use_launchd
+    rm -rf "$BATS_TEST_TMPDIR/projects"; crew_project
+    inst --level 3 --wire-shoulder; ok
+    file="$(ls "$UNITS"/lvl-release-watch.*)"; cp "$file" "$file.bak"
+    inst --level 3; ok
+    inst --level 1; ok
+    [ -e "$file.bak" ]
+    inst --doctor; ok
+  done
+}
+
+@test "uninstall takes the release critic too, and says how to get it back" {
   crew_project
   inst --level 3 --wire-shoulder; ok
   inst --uninstall; ok
   ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
   ! grep -rq critic-queue "$P/.claude" --include='settings*.json'
+  [[ "$output" == *"install.sh --project $P --wire-shoulder)"* ]]
+  inst --wire-shoulder; ok
+  ls "$RUNNING" | grep -q 'lvl-release-watch'
+  inst --level 4; ok
+  rm "$UNITS"/lvl-release-watch.*
+  inst --uninstall; ok
+  [[ "$output" == *"install.sh --project $P)"* ]]
+}
+
+@test "a job someone wrote by hand is kept, as before levels" {
+  crew_project
+  inst; ok
+  local level
+  for level in "" "--level 4"; do
+    printf '[Service]\nWorkingDirectory=%s\nExecStart=/bin/bash %s/agents/release/runner.sh --mode weekly --project %s\n' \
+      "$P" "$QUARTET_ROOT" "$P" >"$UNITS/lvl-release-weekly.service"
+    printf '[Service]\nWorkingDirectory=%s\nExecStart=/bin/echo agents/release/runner.sh\n' "$P" >"$UNITS/lvl-note.service"
+    inst $level; ok
+    ls "$UNITS" | grep -Fx lvl-release-weekly.service
+    ls "$UNITS" | grep -Fx lvl-note.service
+  done
 }
 
 @test "a running release critic is restarted, so that it runs at the new level" {
@@ -358,11 +404,17 @@ no_crew_tools_path() {
   : >"$SHIM_LOG/systemctl.argv"
   inst --level 3; ok
   grep -q 'restart lvl-release-watch.service' "$SHIM_LOG/systemctl.argv"
+  rm "$RUNNING/lvl-release-watch.service"
+  inst --level 4; ok
+  [[ "$output" != *"restarted: lvl-release-watch"* && "$output" == *"not running: lvl-release-watch"* ]]
   use_launchd
   inst --level 5 --wire-shoulder; ok
   : >"$SHIM_LOG/launchctl.argv"
   inst --level 3; ok
   grep -q 'kickstart -k .*com.shipyard.lvl-release-watch' "$SHIM_LOG/launchctl.argv"
+  rm "$RUNNING/lvl-release-watch"
+  inst --level 4; ok
+  [[ "$output" != *"restarted: lvl-release-watch"* && "$output" == *"not running: lvl-release-watch"* ]]
 }
 
 @test "critic wiring that cannot work is refused before the level or any job changes" {
@@ -404,11 +456,14 @@ no_crew_tools_path() {
   # Beside an entry of the project's own, and in the file that is no longer
   # the one a new hook would go to.
   rm -rf "$BATS_TEST_TMPDIR/projects"; crew_project
-  mkdir -p "$P/.claude"; echo '{"hooks":{"PostToolUse":[{"matcher":"Mine"}]}}' >"$P/.claude/settings.json"
+  local own='{"permissions":{"allow":["Bash(/x/agents/release/critic-queue.sh:*)"]},"hooks":{"PostToolUse":[{"matcher":"Mine"}]}}'
+  mkdir -p "$P/.claude"; echo "$own" >"$P/.claude/settings.json"
   inst --level 3 --wire-shoulder; ok
   git -C "$P" add -f .claude/settings.json; git -C "$P" commit -qm "settings"
   inst --level 1; ok
-  [ "$(jq -c . "$P/.claude/settings.json")" = '{"hooks":{"PostToolUse":[{"matcher":"Mine"}]}}' ]
+  [ "$(jq -c . "$P/.claude/settings.json")" = "$own" ]
+  inst --level 1; ok
+  inst --doctor; ok
 
   inst --level 3 --wire-shoulder; ok
   chmod a-w "$P"/.claude/settings*.json
@@ -505,6 +560,26 @@ no_crew_tools_path() {
   done
 }
 
+@test "a project list that cannot be read is kept, and one behind a link stays behind it" {
+  local list="$HOME/.config/shipyard/projects"
+  bare_repo; inst --level 0; ok
+  cp "$list" "$BATS_TEST_TMPDIR/before"
+  chmod 000 "$list"
+  P="$BATS_TEST_TMPDIR/projects/second"; mkdir "$P"; echo x >"$P/README.md"; _git_init_repo "$P"
+  inst --level 0
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not write $list"* ]]
+  chmod 644 "$list"
+  cmp "$BATS_TEST_TMPDIR/before" "$list"
+  [ "$(ls "$HOME/.config/shipyard")" = "projects" ]
+
+  mv "$list" "$BATS_TEST_TMPDIR/shared-list"; ln -s "$BATS_TEST_TMPDIR/shared-list" "$list"
+  inst; ok
+  [ -L "$list" ]
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/shared-list")" -eq 2 ]
+}
+
 @test "macOS: jobs of a folder with & or a quote in its name are found again" {
   use_launchd
   local name
@@ -526,6 +601,15 @@ no_crew_tools_path() {
   echo "$output"
   [ "$status" -eq 1 ]
   [[ "$output" != *"  wrote [write_ticket]"* ]]
+  cmp "$BATS_TEST_TMPDIR/before" "$P/.agents/config.toml"
+
+  # A temp folder that fills up: the new text is cut short, and still loads.
+  chmod u+w "$P/.agents/config.toml"
+  make_stub_script awk "case \"\$*\" in *names*|*write_ticket*) head -n 8 '$P/.agents/config.toml'; exit 2 ;; esac
+exec $REAL_AWK \"\$@\""
+  inst
+  echo "$output"
+  [ "$status" -eq 1 ]
   cmp "$BATS_TEST_TMPDIR/before" "$P/.agents/config.toml"
 
   # A disk that fills up while the first config is written.
@@ -629,6 +713,36 @@ exec $(command -v cat) \"\$@\""
   [[ "$output" == *"[install] agents"*"level"* ]]
   inst --doctor
   grep -q "^DOCTOR level: \[install\] agents" <<<"$output"
+}
+
+@test "a project's own skill replaces the shared one for Claude and Codex alike" {
+  local own other way
+  for own in .claude .agents; do
+    other=.agents; [ "$own" = ".claude" ] || other=.claude
+    for way in install relink reconcile; do
+      rm -rf "$BATS_TEST_TMPDIR/projects"; bare_repo
+      inst --level 0; ok
+      rm "$P/$own/skills/feature"; mkdir "$P/$own/skills/feature"; echo mine >"$P/$own/skills/feature/SKILL.md"
+      inst --doctor
+      echo "$output"
+      [ "$status" -eq 1 ]
+      [[ "$output" == *"DOCTOR skill: "*"git add -f"* ]]
+      git -C "$P" add -f "$own/skills/feature"; git -C "$P" commit -qm "a skill of our own"
+      inst --doctor
+      echo "$output"
+      [ "$status" -eq 1 ]
+      [[ "$output" == *"DOCTOR skill: "*"$P/$other/skills/feature"* ]]
+      case "$way" in
+        install) inst --dry-run; ok; [ -L "$P/$other/skills/feature" ]; inst ;;
+        relink) inst --relink --dry-run; ok; [ -L "$P/$other/skills/feature" ]; inst --relink ;;
+        reconcile) run bash "$QUARTET_ROOT/scripts/reconcile-skills.sh" --project "$P" ;;
+      esac
+      ok
+      [ ! -e "$P/$other/skills/feature" ] && [ ! -L "$P/$other/skills/feature" ]
+      grep -Fxq mine "$P/$own/skills/feature/SKILL.md"
+      inst --doctor; ok
+    done
+  done
 }
 
 @test "one checkout owns a project's skill links: the last one installed from" {

@@ -103,9 +103,9 @@ for path in sys.argv[1:]: print(path, os.lstat(path).st_mtime_ns)' {} + | sort; 
 }
 
 @test "fence: silent when git ignores the path, or the pattern may match later" {
-  printf 'secrets/\n*.pem\n' >>"$P/.gitignore"
+  printf 'secrets/\n*.pem\n.env\n' >>"$P/.gitignore"
   config '[build]' 'forbidden_paths = ["secrets/**", "certs/site.pem", "*.db", "**/auth/**", "app/*/build/**",' \
-    '  "Makefile", "/etc/app/**", "~/.ssh/**", "../other/**", "src/{a,b}/**"]'
+    '  "Makefile", "/etc/app/**", "~/.ssh/**", "../other/**", "src/{a,b}/**", "server/.env*"]'
   finds
 }
 
@@ -146,7 +146,10 @@ for path in sys.argv[1:]: print(path, os.lstat(path).st_mtime_ns)' {} + | sort; 
   config '[release]' 'test_cmd = "cd web && bash scripts/x.sh"' 'typecheck = "node dist/check.js"' \
     '[medic]' 'restart_cmd = "[ -x scripts/r.sh ] && scripts/r.sh"' \
     '[[medic.checks]]' 'name = "elsewhere"' 'cmd = "/opt/tools/x.sh; ~/bin/y.sh; $HOME/z.sh; bash ../other/w.sh"' \
-    '[[medic.checks]]' 'name = "words"' 'cmd = "echo see scripts/none.sh; npm run gone.js"'
+    '[[medic.checks]]' 'name = "words"' 'cmd = "echo see scripts/none.sh; npm run gone.js"' \
+    '[[medic.checks]]' 'name = "on PATH"' 'cmd = "mycheck.sh --fast"' \
+    '[[medic.checks]]' 'name = "tested for"' 'cmd = "[ ! -f scripts/none.sh ] || bash scripts/none.sh"' \
+    '[[medic.checks]]' 'name = "after a move"' 'cmd = "pushd server && bash none.sh"'
   finds
 }
 
@@ -159,6 +162,11 @@ for path in sys.argv[1:]: print(path, os.lstat(path).st_mtime_ns)' {} + | sort; 
   finds "gates: .agents/gates.md"
   [[ "$output" == *"unanswered template lines. Write the project's own commands, and say yes or no for each gate class." ]]
   printf '# Gates\n\n| Gate | Command |\n|---|---|\n| Tests | `true` (e.g. on main) |\n\n### Scripts — APPLIES: yes\n' \
+    >"$P/.agents/gates.md"
+  fixture_set_mtime_ago 100000 "$P/.agents/gates.md"
+  finds
+  # The template with its three commands filled in and every open class answered with no.
+  sed -e '18,20s/`<e\.g\. .*`/`true`/' -e 's|APPLIES: yes / no|APPLIES: no|' "$QUARTET_ROOT/skills/gates.md.template" \
     >"$P/.agents/gates.md"
   fixture_set_mtime_ago 100000 "$P/.agents/gates.md"
   finds
@@ -252,6 +260,23 @@ for path in sys.argv[1:]: print(path, os.lstat(path).st_mtime_ns)' {} + | sort; 
   track .github/workflows/ci.yml 'jobs: {t: {uses: some-org/ci/.github/workflows/all.yml@v1}}'
   reached "a workflow from another repository"
   ci 'bazel test //...'; reached "a task runner it cannot read"
+}
+
+@test "orphan tests: an option that names a test file does not narrow the run" {
+  track tests/test_api.py; track tests/test_slow.py; track web/a.test.ts; track web/a.e2e.spec.ts
+  local js='npx vitest run' run
+  for run in 'pytest --ignore=tests/test_slow.py' 'pytest -k "not test_slow"' 'pytest --deselect tests/test_slow.py::test_a' \
+    'pytest --junitxml=reports/test_results.xml' 'pytest > test_output.log' 'python setup.py test'; do
+    ci "$run; $js"
+    finds || { echo "reported with: $run"; return 1; }
+  done
+  for run in 'npx vitest run --exclude "**/*.e2e.spec.ts"' 'npx jest --testPathIgnorePatterns e2e/a.spec.ts' \
+    'npx jest --collectCoverageFrom="!src/**/*.test.js"' 'npx vitest run --coverage.exclude="src/**/*.test.ts"' 'npx tap'; do
+    ci "$run; pytest"
+    finds || { echo "reported with: $run"; return 1; }
+  done
+  ci "pytest tests/test_api.py; $js"
+  finds "orphan tests: tests"
 }
 
 @test "orphan tests: silent for a project inside a larger repository" {

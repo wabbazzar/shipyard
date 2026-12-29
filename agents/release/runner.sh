@@ -385,7 +385,11 @@ if [ "$CPU_JSON" != null ]; then
     cpu_review:"Check test worker limits and overlapping jobs against the CPU budget. Report risks separately from measured contention. Preserve required checks and stricter limits."}')" || exit 2
 fi
 
-PROMPT="$(cat "$ROLE_FILE")
+# [release] llm_eval_result (unset = no LLM eval): daily runs check that file.
+LLM_EVAL_RESULT=""
+[ "$MODE" != "daily" ] || LLM_EVAL_RESULT="$(jq_from_json "$CFG_JSON" -r '.release.llm_eval_result // empty')"
+
+PROMPT="$(cat "$ROLE_FILE" ${LLM_EVAL_RESULT:+"$SCRIPT_DIR/llm-eval.md"})
 
 ---
 
@@ -633,13 +637,12 @@ if [ "$BLOCKING_GATE_ACTIVE" -eq 1 ]; then
   mv -f -- "$_bg_tmp" "$WORK_RESULT_FILE"
 fi
 
-# ---- LLM eval ([release] llm_eval_result; unset = today's behavior) ---------
+# ---- LLM eval ---------------------------------------------------------------
 # The runner reads the eval's result file itself, after the model and any
 # blocking gate, so an eval that was skipped or never ran cannot be reported
 # green. Only a skip that is still in date lets the run pass, shown as a skip.
 LLM_EVAL_NOTE=""
-LLM_EVAL_RESULT="$(jq_from_json "$CFG_JSON" -r '.release.llm_eval_result // empty')"
-if [ "$MODE" = "daily" ] && [ -n "$LLM_EVAL_RESULT" ]; then
+if [ -n "$LLM_EVAL_RESULT" ]; then
   LLM_EVAL_DAYS="$(jq_from_json "$CFG_JSON" -r '.release.llm_eval_max_age_days // 7')"
   LLM_EVAL_OUT="$(python3 "$QUARTET_DIR/kit/evals/eval-result.py" check "$LLM_EVAL_RESULT" \
     --max-age-days "$LLM_EVAL_DAYS" 2>&1)"
@@ -827,7 +830,9 @@ quartet_notify --class "$RUN_CLASS" --episode "$RUN_EPISODE" \
 
 JOB_DUR=$(( $(date +%s) - JOB_START ))
 
-# Emit job.end + (on fail) escalate to medic, via shared trailer.
+# Emit job.end + (on fail) escalate to medic, via shared trailer. Medic reports
+# what it changes itself, so report this run's own changes before it starts.
+report_only_check
 agent_finish "$SVC" "$PROJECT_DIR" "$JOB_STATUS" "$JOB_DUR" \
   ${RELEASE_FINISH_OPTIONS[@]+"${RELEASE_FINISH_OPTIONS[@]}"} \
   --episode "$RUN_EPISODE" mode="$MODE" exit_code="$FINAL_EXIT" tokens="$TOKENS" \

@@ -125,6 +125,17 @@ printf '%s\\n' '{\"type\":\"thread.started\"}' '{\"type\":\"turn.completed\",\"u
   [ "$(cat "$STDINLOG")" = "P" ]
 }
 
+@test "spawn(codex): the level 3 rule reaches git although Codex drops variables named KEY" {
+  _argv_codex
+  source "$QUARTET_ROOT/agents/lib/spawn.sh"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='includeIf.gitdir:/a "b".path' GIT_CONFIG_VALUE_0=/x
+  spawn_model --harness codex --model m --prompt P --log /dev/null --json
+  run ! grep -q shell_environment_policy "$ARGVLOG"
+  report_only_check() { :; }
+  SHIPYARD_REPORT_ONLY=1 spawn_model --harness codex --model m --prompt P --log /dev/null --json
+  grep -Fxq 'shell_environment_policy.set.GIT_CONFIG_KEY_0="includeIf.gitdir:/a \"b\".path"' "$ARGVLOG"
+}
+
 @test "spawn(codex): a non-skip-perms role runs read-only (still approvals=never)" {
   _argv_codex
   source "$QUARTET_ROOT/agents/lib/spawn.sh"

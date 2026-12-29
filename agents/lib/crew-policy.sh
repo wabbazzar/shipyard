@@ -77,8 +77,8 @@ report_only_check() {
     rm -f "$REPORT_ONLY_MARK"
     [ "$now" = "$REPORT_ONLY_STATE" ] ||
       quartet_notify --class actionable "${PROJECT_NAME:-crew}: the checkout changed during a crew run" \
-        "Nothing was pushed, but one of the run's git commands left something behind. Check before you work there:
-$(git -C "$PROJECT_DIR" status --short --branch | head -8)"
+        "Nothing was pushed. Unless it was you, a git command of the run did this. Check before you work there:
+$(git -C "$PROJECT_DIR" status --short --branch | head -8; git -C "$PROJECT_DIR" stash list | head -3)"
   fi
   REPORT_ONLY_STATE="$now"
 }

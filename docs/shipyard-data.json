@@ -186,7 +186,7 @@
           "disposition": "new · shared",
           "source": "shipyard/skills/llm-eval — how to test a feature where a model writes the answer",
           "summary": "Shows whether the app's model answers still hold up, and when nobody checked.",
-          "detail": "Cases come from real failures and are graded in code, with a second model only where code cannot decide. Each case runs several times, is compared with a stored baseline, and the whole run stays under a cost cap.\n\nThe eval ends in a result file that counts as a pass only when it is finished, complete and recent. With [release] llm_eval_result set, the nightly runner reads that file itself. A missing, old, broken or failed result fails the run. A skip that a person agreed to is shown as a skip until its last day, never as a pass."
+          "detail": "Cases come from real failures and are graded in code, with a second model only where code cannot decide. Each case runs several times, is compared with a stored baseline, and the whole run stays under a cost cap.\n\nThe eval ends in a result file that counts as a pass only when it is finished, recent and has every run of every case it lists. With [release] llm_eval_result set, the nightly runner reads that file itself. A missing, old, broken or failed result fails the run. A skip that a person agreed to is shown as a skip until its last day, never as a pass."
         },
         {
           "name": "shoulder-mode critic",

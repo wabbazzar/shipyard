@@ -207,8 +207,11 @@ csg_read_required_feedback() {
     echo "critic-stop-gate-codex: cannot parse $cfg" >&2
     return 2
   }
+  # A level without a release crew has no critic, so nothing to wait for.
   raw="$(jq -cr '
-    if (.memory | type) == "object" and .memory.mode == "required"
+    if ._shipyard_level and (._shipyard_level.roles | index("release") | not)
+    then false
+    elif (.memory | type) == "object" and .memory.mode == "required"
     then true
     elif (.shoulder | type) == "object" and
          (.shoulder | has("require_feedback"))

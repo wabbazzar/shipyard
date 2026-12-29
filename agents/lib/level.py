@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """level.py: what a project's automation level allows, decided in one place.
 
-`[install] level` in .agents/config.toml is the only dial. The installer,
-doctor, the crew runners and the landing watcher all ask this file, so no two
-of them can disagree about who may commit or merge.
+`[install] level` in .agents/config.toml is the only dial. The installer, doctor
+and the crew runners all ask this file, so no two of them can disagree about who
+may commit or merge.
 
   0 guide   principles, skills and the gate file; nothing enforced or scheduled
-  1 gates   + commit, CI and landing gates
-  2 deploy  + verified deploys, drift alerts and rollback
+  1 gates   + commit, CI and landing gates (not shipped yet: installs as 0)
+  2 deploy  + verified deploys, drift alerts and rollback (not shipped yet: as 0)
   3 watch   + crew that watches and proposes (design, release, medic)
   4 build   + crew that opens pull requests (build, scribe); the owner merges code
-  5 merge   + crew pull requests merge when green
+  5 merge   + crew pull requests may merge when green
 
 Unset: the policy is null and every consumer behaves as it did before levels.
 

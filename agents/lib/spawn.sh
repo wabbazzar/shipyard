@@ -234,6 +234,14 @@ _spawn_codex() {
   else
     cmd+=(-s read-only)
   fi
+  # Codex can be set to drop variables with KEY in the name. Git stops working
+  # when it gets only a part of the level 3 rule (crew-policy.sh).
+  if [ "${SHIPYARD_REPORT_ONLY:-0}" = "1" ]; then
+    local key
+    for key in ${!GIT_CONFIG_KEY_@}; do
+      cmd+=(-c "shell_environment_policy.set.$key=$(jq -cn --arg value "${!key}" '$value')")
+    done
+  fi
   local last_msg prompt_file
   last_msg="$(mktemp)"
   prompt_file="$(mktemp)"

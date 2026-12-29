@@ -155,12 +155,24 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
     echo "$try: $(cat "$BATS_TEST_TMPDIR/said" "$NOTIFY_LOG")"
     [ "$(grep -c "the checkout changed during a crew run" "$NOTIFY_LOG")" -eq 1 ]
   done
+  # Of the last one, the stash, nothing shows in the checkout: the page says where the work went.
+  grep -qF 'stash@{0}: WIP on main' "$NOTIFY_LOG"
 }
 
 @test "level 3: a gate command that switches the checkout is reported too" {
   project 3; git -C "$P" branch other
   printf '\n[release.blocking_gate]\nresult_key = "suite"\ncommand = "git checkout -q other"\ntimeout_sec = 30\nmodes = ["daily"]\n' >>"$P/.agents/config.toml"
   make_stub claude 0 "{}"
+  run run_runner release "$P" --mode daily
+  echo "$output"; cat "$NOTIFY_LOG"
+  [ "$(git -C "$P" symbolic-ref --short HEAD)" = "other" ]
+  [ "$(grep -c "the checkout changed during a crew run" "$NOTIFY_LOG")" -eq 1 ]
+}
+
+@test "level 3: a change medic makes after a gate command ran git is reported once" {
+  project 3; git -C "$P" branch other
+  printf '\n[release.blocking_gate]\nresult_key = "suite"\ncommand = "git checkout -q main; false"\ntimeout_sec = 30\nmodes = ["daily"]\n' >>"$P/.agents/config.toml"
+  make_stub_script claude 'case "$*" in *"You are **medic**"*) git -C "'"$P"'" checkout -q other ;; esac; printf "{}"'
   run run_runner release "$P" --mode daily
   echo "$output"; cat "$NOTIFY_LOG"
   [ "$(git -C "$P" symbolic-ref --short HEAD)" = "other" ]

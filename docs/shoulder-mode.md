@@ -329,6 +329,8 @@ Hooks load at **session start** — sessions already running when you add this
 are not watched until they restart. Then keep `critic-watch.sh --project <dir>`
 running (a long-lived user service works); source `.agents/shoulder.env` (or
 give it `CLAUDE_NOTE_CMD` and, if events live elsewhere, `QUARTET_EVENTS_DIR`).
+`install.sh --uninstall` also removes a hook and a `<project>-*-watch` service
+that you added by hand.
 
 3. Optionally add the `Stop` hook for `critic-stop-gate.sh` — inert until a
    session exports `CRITIC_BLOCK=1`.

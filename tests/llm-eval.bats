@@ -144,6 +144,12 @@ EOF
   check 6 MALFORMED
 }
 
+@test "check: text that cannot be printed does not change the answer" {
+  result "$SKIP"' | .expires = (now + 864000 | strftime("%Y-%m-%d")) | .reason = "CUT"'
+  sed 's/CUT/an emoji cut in half: \\ud83d/' "$RESULT" >"$RESULT.new" && mv "$RESULT.new" "$RESULT"
+  check 3 SKIPPED
+}
+
 @test "check: an unknown cost is shown as unknown, never as zero" {
   result '.cost_usd = null'
   check 0 PASS
@@ -309,6 +315,9 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(cat "$REPORT")" = '{"pass":true}' ]
   ! grep -Fq 'LLM eval' "$NOTIFY_LOG"
+  ! grep -Fq '## LLM eval' "$SHIM_LOG/claude.argv"
+  release evaldaily daily "$READ"
+  [ "$(grep -Fc '## LLM eval' "$SHIM_LOG/claude.argv")" -eq 1 ]
 }
 
 @test "release: --check-config names the eval file only when one is set" {
@@ -323,7 +332,7 @@ $READ"
 }
 
 @test "release: the role prompt leaves the eval's verdict to the runner" {
-  output="$(tr -s '[:space:]' ' ' <"$QUARTET_ROOT/agents/release/role.md")"
+  output="$(tr -s '[:space:]' ' ' <"$QUARTET_ROOT/agents/release/llm-eval.md")"
   says 'llm_eval_result'
   says 'Do not write `llmEval`'
 }

@@ -58,7 +58,8 @@ def git(project: Path, *args: str, stdin: list[str] = (), ok: tuple = (0,)) -> s
 def read(path: Path) -> str:
     """A file's text, or nothing when there is no such file. Any other trouble stops the audit."""
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        with path.open(encoding="utf-8", errors="replace") as file:
+            return file.read(1_000_000)  # what is longer is a program, not a script
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return ""
 
@@ -122,7 +123,7 @@ def stale_fences(project: Path, config: dict, tracked: dict):
                                     for front in ("", "*/") for back in ("", "/*"))).match
         if not any(match(file) or path.startswith(file + "/") for file in tracked):
             sample = re.sub(r"\[[^\]]*\]|[*?]+", "x", path)
-            stale[pattern] = {sample, sample + "/x"}
+            stale[pattern] = {sample, sample + "/x", place}  # ".env*": git may ignore ".env" only
     ignored = git_ignored(project, sorted(set().union(*stale.values()))) if stale else set()
     for pattern, samples in stale.items():
         if not samples & ignored:
@@ -174,7 +175,7 @@ def silent_jobs(project: Path, jobs: list[Path]):
 # A script at the start of a command, or the first thing an interpreter is given.
 RUNS_SCRIPT = re.compile(
     r"\s*(?:\w+=\S*\s+)*(?:(?:npx|exec|env|time|uv run|poetry run|pipenv run|timeout \S+)\s+)*"
-    r"(?:(?:\S*/)?(?:bash|sh|zsh|python[\d.]*|node|tsx|ts-node|bun|deno run|ruby|perl|bats)\s+(?:-\w+\s+)*)?"
+    r"((?:\S*/)?(?:bash|sh|zsh|python[\d.]*|node|tsx|ts-node|bun|deno run|ruby|perl|bats)\s+(?:-\w+\s+)*)?"
     rf"[\"']?((?:[\w.-]+/)*[\w.-]+{SCRIPT})[\"']?(?:\s|$)")
 
 
@@ -183,11 +184,12 @@ def missing_scripts(project: Path, config: dict):
     missing = {}
     for table, key, command in commands(config):
         # After `cd` a path means something else, and a script that is tested for may be absent.
-        if re.search(r"\bcd\s|\btest\s+-|\[\s+-", command):
+        if re.search(r"\b(?:cd|pushd)\s|(?:\btest|\[)\s+(?:!\s+)?-", command):
             continue
         for part in re.split(r"&&|\|\||[;|&\n()]", command):
             found = RUNS_SCRIPT.match(part)
-            script = os.path.normpath(found[1]) if found else ".."
+            # Without an interpreter, a bare name is a command on the PATH.
+            script = os.path.normpath(found[2]) if found and (found[1] or "/" in found[2]) else ".."
             if not script.startswith("..") and not (project / script).exists():
                 missing.setdefault(script, f"{table} {key}")
     # An ignored script may be a build product that is not built yet.
@@ -202,7 +204,8 @@ def missing_scripts(project: Path, config: dict):
 def template_gates(project: Path):
     """A gates.md nobody filled in. Install writes the template, so its first day is free."""
     path = project / ".agents/gates.md"
-    left = re.findall(r"^#+ .*APPLIES: yes / no\s*$|^\|.*`<e\.g\. ", read(path), re.M)
+    text = re.sub(r"(?ms)^### .*APPLIES: no\b.*?(?=^#|\Z)", "", read(path))  # nothing to fill in there
+    left = re.findall(r"^#+ .*APPLIES: yes / no\s*$|^\|.*`<e\.g\. ", text, re.M)
     if left and time.time() - path.stat().st_mtime > 86400:
         yield "gates", ".agents/gates.md", (f"still has {len(left)} unanswered template lines. Write the project's own "
                                             "commands, and say yes or no for each gate class.")
@@ -215,9 +218,9 @@ KINDS = {
     "bats": (r"\.bats$", r"@test\b", r"bats"),
     "python": (r"(^|/)(test_[^/]*|[^/]*_test)\.py$", r"def test|TestCase",
                r"(?:pytest|unittest)(?:\.main)?|py\.test|(?:[\w.]*Loader)?\.discover|nose2|nosetests|tox|nox|poe|hatch|pdm|"
-               r"manage\.py test"),
+               r"(?:manage|setup)\.py test"),
     "js": (r"\.(test|spec)\.[cm]?[jt]sx?$", r"\b(test|it|describe)\b",
-           r"vitest|jest|mocha|ava|karma|cypress|jasmine|turbo|nx|lerna|--test|node:test|"
+           r"vitest|jest|mocha|ava|karma|cypress|jasmine|tap|qunit|turbo|nx|lerna|--test|node:test|"
            r"(?:playwright|ng|bun|deno|react-scripts) test"),
 }
 RUNNERS = {kind: re.compile(rf"(?:^|[\s/])(?:{runs})(?=[\s/]|$)") for kind, (_, _, runs) in KINDS.items()}
@@ -225,6 +228,9 @@ ANY_RUNNER = re.compile(rf"(?<![\w.-])(?:{'|'.join(runs for _, _, runs in KINDS.
 TEST_NAME = r"test_|_test\b|\.(?:test|spec)\.|\.bats\b"
 TEST_WORD = re.compile(rf"(?<![\w./*?$:{{}}-])[\w./*?$:{{}}-]*(?:{TEST_NAME})[\w./*?$:{{}}-]*")
 SCRIPT_WORD = re.compile(rf"\S[ \t]+[\"']?(?<![\w./${{}}-])([\w./${{}}-]+{SCRIPT})(?![\w/])")
+# An option that skips or filters tests, or names a file to write, with its value.
+NOT_A_TARGET = re.compile(r"""(?<=\s)(?:--[\w.-]*(?:ignore|exclude|deselect|config|name|filter|grep|xml|file|html|"""
+                          r"""collectCoverageFrom)[\w-]*|-[kgfcp]|\d?>>?)[ =]*(?:"[^"]*"|'[^']*'|[^\s"']+)""", re.I)
 # Test files that are data, or somebody else's.
 NOT_OURS = re.compile(r"(^|/)(vendor(ed)?|third[_-]party|external|node_modules|dist|_*fixtures?_*|testdata|"
                       r"examples?|samples?|templates?)/")
@@ -279,6 +285,7 @@ class Tests:
 
     def credit_runner(self, command: str, starts, bare: str | None, sure: bool, anywhere: bool):
         """Mark the tests in the folders that one command gives its test runner."""
+        command = NOT_A_TARGET.sub(" ", command)
         plain = re.sub(r"[\"'`(),\[\]]", " ", command)
         for kind, found in ((kind, found) for kind, runner in RUNNERS.items() for found in runner.finditer(plain)):
             if re.search(r"\binstall\b[^\"'`]*$", command[:found.start()]):

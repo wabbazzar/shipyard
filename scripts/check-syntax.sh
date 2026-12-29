@@ -13,9 +13,9 @@ while IFS= read -r file; do
   esac
   shell=$((shell + 1))
   bash -n "$file" || bad=1
-done < <(git ls-files --cached --others --exclude-standard -- '*.sh' .githooks agents kit scripts skills | sort -u | grep -v '\.\(py\|md\|json\|mjs\|toml\|yml\)$')
+done < <(git -c core.quotePath=false ls-files --cached --others --exclude-standard -- '*.sh' .githooks agents kit scripts skills | sort -u | grep -v '\.\(py\|md\|json\|mjs\|toml\|yml\)$')
 
-git ls-files --cached --others --exclude-standard -- '*.py' | python3 -c '
+git -c core.quotePath=false ls-files --cached --others --exclude-standard -- '*.py' | python3 -c '
 import ast, sys
 bad = 0
 for path in sys.stdin.read().split("\n"):

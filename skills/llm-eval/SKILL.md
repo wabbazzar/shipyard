@@ -19,7 +19,7 @@ description: >
 
 A model's answer can read well and be wrong, and an eval that never ran can look
 like one that passed. This skill grades what the user ends up with. It ends in a
-result file that only a finished, complete and recent pass turns green.
+result file that only a finished and recent pass turns green.
 
 Say which job this is: a **gate** (did a change break anything?), a **comparison**
 (can we use another model?) or an **improvement** (fix a weak case). The same file

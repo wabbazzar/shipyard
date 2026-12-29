@@ -75,8 +75,9 @@ old and new decision with every difference explained.
   request held, so one failed read does not page the owner.
 - `CLAUDE.md` counts as code, because it steers agents. A nightly refresh that
   touches it waits for the owner: 11 of the last 16 in this repository.
-- The watcher reads its code and registry when it starts, so the rule takes
-  effect at its next restart.
+- The hub change lands on its own, after this repository's. The watcher reads its
+  code and registry when it starts, so the rule takes effect at the restart that
+  follows. Until then every green pull request merges, as before.
 - A person's landing takes along any crew commit already on the shared trunk.
   Below level 5 the hold is complete only once crew builds run in worktrees of
   their own (ticket `crew-isolation-and-fences`).

@@ -59,6 +59,7 @@ agents_digest() { find "$P/.agents" -type f -exec md5sum {} \; | sort; }
   done
   [[ "$output" == *"left in place"* ]]
   [[ "$output" == *".agents/"* ]]
+  [[ "$output" == *"CLAUDE.md"*"AGENTS.md"* ]]
 }
 
 @test "uninstall leaves .agents/ (config + prompts + gates.md) byte-identical" {

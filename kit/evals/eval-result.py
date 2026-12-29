@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """eval-result.py check FILE: does an LLM eval's result file count as a pass?
 
-Only a finished, complete and recent pass exits 0. Every other state has its own
-exit code, so an eval that was skipped or broke can never look like success:
+Only a finished and recent pass exits 0, with every run of every case the file
+lists. Every other state has its own exit code, so an eval that was skipped or
+broke can never look like success:
 
   0 pass   1 fail   2 bad call   3 skipped   4 missing   5 expired
   6 malformed   7 error (the eval did not finish)
@@ -124,6 +125,7 @@ def main():
     parser.add_argument("file")
     parser.add_argument("--max-age-days", type=days, default=7, help="how old a pass may be (default 7)")
     args = parser.parse_args()
+    sys.stdout.reconfigure(errors="backslashreplace")  # text cut inside an emoji cannot be printed as it is
     try:
         code, message = check(args.file, args.max_age_days)
     except (ValueError, OverflowError, RecursionError) as problem:

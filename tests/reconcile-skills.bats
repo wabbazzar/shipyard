@@ -149,6 +149,17 @@ EOF
   [ -z "$(git -C "$P" status --porcelain)" ]
 }
 
+@test "links of a project in a subfolder stay out of git status, and are excluded once" {
+  P="$(make_fixture_project rc11)"
+  mkdir -p "$P/pkg/.agents"; echo x >"$P/pkg/.agents/release.md"
+  git -C "$P" add pkg; git -C "$P" commit -qm "a package"
+  run_reconcile --project "$P/pkg" >/dev/null
+  [ -z "$(git -C "$P" status --porcelain)" ]
+  local n; n="$(wc -l <"$P/.git/info/exclude")"
+  run_reconcile --project "$P/pkg" >/dev/null
+  [ "$(wc -l <"$P/.git/info/exclude")" = "$n" ]
+}
+
 @test "guard: a tracked link stays tracked and --dry-run excludes nothing" {
   P="$(make_fixture_project rc10)"
   run run_reconcile --project "$P" --dry-run
