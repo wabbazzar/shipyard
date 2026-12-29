@@ -305,6 +305,8 @@ def run(args):
         build_cfg = cfg.get("build") or {}
         if build_cfg.get("ticket_mode") is not True or (cfg.get("install") or {}).get("paused"):
             continue
+        if "policy" in cfg and "build" not in cfg["policy"]["roles"]:
+            continue            # this project's level runs no build crew
         if not os.path.isfile(wi.ledger_path(pdir)):
             continue            # never initialised: `work-items.py sync --init` first
         if not args.dry_run:

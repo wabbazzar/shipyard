@@ -90,6 +90,7 @@ can't infer. The genuinely project-specific forks:
 
 | Question | Wires to |
 |---|---|
+| **How much should run?** Levels 0 (skills only) to 5 (crew pull requests merge when green). Ask this first: at 0 to 2 no agent runs, so skip every crew question below. `docs/INSTALL.md`, "Automation levels" | `[install].level` (`--level` flag) |
 | **`--theme`** — display names for units/svc/notification voice: `plain` (role IDs verbatim), `spacetime` (five themed names), or `custom:d,b,r,m,s`. Role IDs underneath never change. | `[names]` block in config.toml (`--theme` flag) |
 | **Conventions** — the operator's stated taste the release critic grades against: LOC economy, dependency policy (new deps need justification?), naming, comment density. Ask explicitly; taste is not inferable. | `## Conventions` block in `.agents/release.md` |
 | **What is real usage here, and which project-relative directory contains its JSONL beacons?** | `[design].usage_path`; unset means `data/usage` |
@@ -97,7 +98,7 @@ can't infer. The genuinely project-specific forks:
 | May build autonomously edit the **security/auth path**, or test-only + human-fix? | `[build].forbidden_paths` + build.md guardrails |
 | On a failed liveness probe, may **medic** auto-restart prod, or alert-only? | `[medic].restart_systemd` + `[medic].restart_cmd` |
 | Can this project's **live state drift from repo HEAD** (deploy pipeline / manual restarts)? If yes, define `[[medic.checks]]` — each a bash cmd that exits nonzero on drift, run every scan tick | `[[medic.checks]]` + per-check cues in medic.md |
-| Does build **auto-merge** or do you merge by hand? (default **no** — opt-in) | `[medic].can_merge` |
+| Does build **auto-merge** or do you merge by hand? (default **no** — opt-in) | level 5 or 4; `[medic].can_merge` when no level is set |
 | **Data handling** if datasets are tracked: untrack+push-code-only, or push data to a private repo? | Step 5 |
 | Timer window — overnight for noisy agents; **medic 24/7** if client-facing | `[install.timers]` |
 | Will the owner read requests **cold**, on a phone? If yes, ask for one sentence a stranger would understand about what the product is | `[explain].required = true` + `[explain].about` |
@@ -121,7 +122,7 @@ load_config_json <dir>/.agents/config.toml | jq .
 
 Config keys the runners actually read (canonical role IDs; don't invent
 others): `project_name, project_dir, project_owner, branch, dev_port`;
-`[names]`; `[install.timers]`; `[paths].{result_dir,worktree_dir,db}`;
+`[names]`; `[install].{level,agents,paused}`; `[install.timers]`; `[paths].{result_dir,worktree_dir,db}`;
 `[design].{usage_path,...}`; `[explain].{required,about,writer_attempts}`;
 `[release].{test_cmd,typecheck,budget_hook,budget_daily,is_pwa,...}`;
 `[build].{in_scope_paths,forbidden_paths,fyi_log,budget,budget_incident,wall_clock_sec,allow_no_ci}`;

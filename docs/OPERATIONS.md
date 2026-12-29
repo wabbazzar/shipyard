@@ -11,6 +11,7 @@ the important defaults to preserve.
 
 | Control | Configuration | Default |
 |---|---|---|
+| How much runs at all | `[install] level` ([levels](INSTALL.md#automation-levels)) | unset |
 | PR reviewer | `project_owner` | required |
 | Self-merge | `[medic] can_merge` | `false` |
 | Merge with no CI | `[build] allow_no_ci` | `false` |

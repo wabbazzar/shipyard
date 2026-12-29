@@ -9,6 +9,46 @@ The `install` skill (`skills/install/SKILL.md`) drives the human-facing flow;
 `install.sh` does the mechanical writes. This document is the model they both
 implement.
 
+## Automation levels
+
+`[install] level` in `.agents/config.toml` decides how much Shipyard does for a
+project. Set it with `install.sh --project <dir> --level N`. Each level includes
+the ones before it.
+
+| Level | Name | Adds | Scheduled roles |
+|---|---|---|---|
+| 0 | guide | skills, gate file, ticket folders, worktree rules | none |
+| 1 | gates | commit, CI and landing checks. Not shipped yet: installs as level 0 | none |
+| 2 | deploy | verified deploys, drift alerts, rollback. Not shipped yet: installs as level 0 | none |
+| 3 | watch | agents that watch and propose | design, release, medic |
+| 4 | build | agents that open pull requests | all five |
+| 5 | merge | `can_merge` is on | all five |
+
+- **Unset** means the behavior from before levels: `--agents`, `can_merge` and
+  the rest work as documented below.
+- **Levels 0 to 2 run no agents.** They need git, jq and Python 3.11+, and no
+  `gh`, `claude`, scheduler, role prompts or existing config. On a repository
+  without `.agents/config.toml`, `--level 0` to `--level 2` creates it.
+- **Fewer roles:** `[install] agents = ["scribe"]` keeps only the listed roles
+  of those the level allows. `--agents` is refused when a level is set.
+- **Changing the level:** run the installer again. Going down stops and removes
+  the jobs the new level does not run.
+- **Contradictions are refused.** The installer stops before writing anything,
+  and doctor reports, when a key disagrees with the level: `can_merge = true`
+  below 5 or `false` at 5, `allow_no_ci = true` from 1 up, `[scribe] publish =
+  "push"` from 4 up, `[shoulder] auto_wire = true` below 3.
+- **At level 3 git enforces "propose only".** Commits, branches, tags, stashes
+  and pushes made by a crew run are refused, `--no-verify` included. People
+  working in the same checkout are not affected. This does not cover calls to
+  the GitHub API, so give a level 3 crew a token that cannot write.
+- **`can_merge` reports the decision; it does not merge.** Merging is done by
+  whatever watches your pull requests, which should read it with
+  `agents/<role>/runner.sh --project <dir> --check-config`.
+
+`agents/lib/level.py` is the only place these rules live. Levels are always
+written with their name, because `L0` to `L5` below are the configuration
+layers, which are something else.
+
 ## The layers
 
 ### L0 — core
@@ -67,6 +107,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[design].fyi_closures_log` | Project-relative JSONL file that closes owner requests handled outside the proposal path (a direct fix, a hand-written ticket). Each row is `{id, ts, reason, ref}`; a request in `data/fyi-requests.jsonl` whose `id` equals a row's `id` exactly is no longer shown to the design crew | unset: no closures, even when such a file exists. A missing or unreadable file, malformed lines, an absolute path, or a `..` segment all mean no closures, never a failed run. `design --check-config` prints the value. |
 | `[design].failure_detail` | When `true`, a `claude_failed` design run adds `exit_code` and `cause` (`empty_output`, `stall_exhausted`, `timeout`, `exit_nonzero`) to `job.end` and appends the stderr to `tmp/<svc>-last-failure.log`, which later runs do not truncate | `false`: `job.end` and files are byte-identical to before |
 | `[explain].required`, `.about`, `.writer_attempts` | When `required = true`, every design proposal and medic repair proposal carries a plain-language `explain` object for the owner, accepted or refused by `agents/lib/explain.py`. `about` is one sentence on what the project is; `writer_attempts` bounds the rewrite calls. See [Operations](OPERATIONS.md#plain-language-explanations) | `false`: prompts, result files and events are as before. `about` falls back to `[design].north_star`; `writer_attempts` defaults to `2` |
+| `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
 | `[install].paused` | Switch a project's **scheduled** crew off on purpose while keeping its skills installed. `install.sh` refuses to write or enable any job (exit 2, even `--dry-run`); Doctor reports only jobs or a shoulder watcher that are *still* enabled, never the intentionally absent ones. Disable the live timers yourself when you set it (`systemctl --user disable --now <project>-*.timer <project>-<release>-watch.service`); remove the key to reinstall | `false` |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
 | `[scribe].publish` | Where a nightly scribe commit goes: `local` (stays on the trunk checkout), `push` (straight to trunk), or `pr` (moved to a `scribe/<utc-stamp>` branch, pushed, opened as a PR with Acceptance/Verification evidence; the trunk checkout is reset back with `git reset --keep` so unrelated local edits survive; older open `scribe/*` PRs are closed as superseded). A fleet PR watcher then merges it when CI is green. Checked before the run starts: with `push` or `pr`, a checkout that is not on trunk skips the run (`job.end status=skipped reason=not_on_trunk`, nothing written); with `pr`, a local trunk ahead of origin keeps the refresh as a local trunk commit (`commit_outcome=committed_local_trunk_ahead`) so it ships with the trunk it documents. With `auto_commit`, content paths that already hold uncommitted edits skip the run (`reason=content_paths_dirty`), and a run whose output does not land (lifecycle gate or commit failed) has that output saved as `<result_dir>/<unit>-uncommitted.patch` and the content paths restored, so a run never leaves the tree dirtier than it found it | unset → `push` if the legacy `auto_push = true`, else `local` |
@@ -329,6 +370,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | class | catches |
 |-------|---------|
 | `paused` | (`[install] paused = true` only) a crew job or shoulder watcher still enabled on a project whose crew is switched off; replaces every other role/unit check for that project |
+| `level` | a scheduled job of a role the level does not run, or a key that contradicts the level |
 | `prompt` | an expected `.agents/<role>.md` project prompt is missing |
 | `unit` | an expected role's scheduler job missing, disabled, or pointing outside `$QUARTET_DIR` |
 | `stale` | a stale duplicate — more than one job running the same role runner |

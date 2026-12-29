@@ -114,6 +114,18 @@ spawn_model() {
     esac
   done
 
+  # Below level 4 git refuses this run's commits (crew-policy.sh). Say so up
+  # front, so the model reports the fix instead of attempting it.
+  if [ "${SHIPYARD_REPORT_ONLY:-0}" = "1" ]; then
+    prompt+="
+
+---
+
+REPORT ONLY: at this project's level the crew watches and proposes. Do not edit
+tracked files, commit, push, or open or merge pull requests; git will refuse.
+Where your role says to fix something, describe the fix in your result instead."
+  fi
+
   SPAWN_RAW=""; SPAWN_RC=0; SPAWN_TEXT=""; SPAWN_TOKENS=0
   SPAWN_PROVIDER=""; SPAWN_MODEL=""; SPAWN_INPUT_TOKENS=""
   SPAWN_CACHE_READ_TOKENS=""; SPAWN_CACHE_WRITE_TOKENS=""

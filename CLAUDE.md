@@ -26,6 +26,11 @@ every generated scheduler job.
 `agents/lib/naming.sh` owns role→display/dir resolution. Use it; do not
 hand-roll name mapping.
 
+**Automation levels:** `[install] level = 0..5` (guide, gates, deploy, watch,
+build, merge) decides which roles run and what they may do. `agents/lib/level.py`
+is its only owner; `load_config_json` applies it. Unset = the behavior from
+before levels. Write "level 3 (watch)", never `L3`: that is a config layer.
+
 ## Layout
 
 ```
@@ -40,13 +45,14 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           proposal_dedup.py incident-recovery.sh
                           hygiene-section.md work-items.py
                           explain.py explain.sh explain-guide.md
-                          release-cpu.py
+                          release-cpu.py level.py crew-policy.sh
+                          report-only-hooks/
 agents/build/work-queue.py  approved work items → tickets → builds (docs/work-items.md)
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   nine shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
-tests/                    bats suite (1128 tests)
+tests/                    bats suite (1155 tests)
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ```
 

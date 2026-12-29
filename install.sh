@@ -2,17 +2,22 @@
 # install.sh — idempotent installer for the shipyard crew.
 #
 # Usage:
-#   install.sh --project <project_dir> [--dry-run] [--agents LIST] [--theme T]
+#   install.sh --project <project_dir> [--level N] [--dry-run] [--agents LIST] [--theme T]
 #   install.sh --doctor    --project <project_dir>
 #   install.sh --configure-git-identity --project <project_dir>
 #   install.sh --relink    --project <project_dir> [--dry-run]
 #   install.sh --uninstall --project <project_dir> [--dry-run]
 #
-#   --project    Path to the target project (must contain .agents/config.toml).
+#   --project    Path to the target project. Needs .agents/config.toml, except
+#                with --level 0 to 2, which create it.
+#   --level N    How much to automate, written to [install] level:
+#                0 guide, 1 gates, 2 deploy, 3 watch, 4 build, 5 merge
+#                (docs/INSTALL.md, "Automation levels"). Unset: as before levels.
 #   --dry-run    Print every change without writing anything.
 #   --agents     Comma list of roles to install. Without it, reuse configured
 #                or enabled roles; a fresh project defaults to
-#                build,release,medic,scribe (design is opt-in).
+#                build,release,medic,scribe (design is opt-in). Not used with a
+#                level: the level picks the roles, [install] agents narrows them.
 #   --doctor     Read-only conformance audit of this project's crew install.
 #                Prints `DOCTOR <class>: <detail>` one line per finding; exit 0
 #                clean / 1 on drift. Never writes, never touches the scheduler.
@@ -138,7 +143,7 @@ xml_escape() {
 source "$QUARTET_DIR/agents/lib/naming.sh"
 
 usage() {
-  sed -n '2,63p' "$0"
+  awk 'NR > 1 { if (!/^#/) exit; print }' "$0"
   exit "${1:-2}"
 }
 
@@ -149,6 +154,7 @@ AGENTS="build,release,medic,scribe"
 AGENTS_EXPLICIT=0
 THEME="plain"
 THEME_EXPLICIT=0
+LEVEL_ARG=""
 MODE="install"   # install | doctor | configure-git-identity | relink | uninstall
 WIRE_SHOULDER=0  # opt-in: additively wire the shoulder-mode capture hook into
                  # the authoring harness's native config. Unset ⇒ install NEVER
@@ -159,6 +165,7 @@ while [ $# -gt 0 ]; do
     --dry-run)   DRY_RUN=1; shift ;;
     --agents)    AGENTS="$2"; AGENTS_EXPLICIT=1; shift 2 ;;
     --theme)     THEME="$2"; THEME_EXPLICIT=1; shift 2 ;;
+    --level)     LEVEL_ARG="${2:-}"; shift 2 || usage ;;
     --doctor)    MODE="doctor"; shift ;;
     --configure-git-identity) MODE="configure-git-identity"; shift ;;
     --relink)    MODE="relink"; shift ;;
@@ -169,6 +176,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -z "$PROJECT_DIR" ] && { echo "--project required" >&2; usage; }
+if [ -n "$LEVEL_ARG" ]; then
+  [ "$MODE" = "install" ] || { echo "--level not valid with --$MODE" >&2; usage; }
+  [[ "$LEVEL_ARG" =~ ^[0-5]$ ]] || { echo "bad --level: $LEVEL_ARG (want 0 to 5)" >&2; exit 2; }
+fi
 case "$MODE" in
   doctor|configure-git-identity|uninstall|relink)
     [ "$THEME_EXPLICIT" = "0" ] ||
@@ -183,17 +194,15 @@ if [ "$MODE" = "configure-git-identity" ]; then
 fi
 
 # Dependency preflight — fail fast with a scheduler-specific message.
-for dep in jq python3 git gh claude "$(scheduler_dependency)"; do
-  command -v "$dep" >/dev/null 2>&1 || {
-    echo "missing dependency: $dep (see README Requirements)" >&2; exit 2; }
-done
-BASH_BIN="/bin/bash"
-if [ "$SCHEDULER" = "launchd" ]; then
-  for dep in plutil timeout sha256sum; do
-    command -v "$dep" >/dev/null 2>&1 || {
-      echo "missing macOS dependency: $dep (run: brew install coreutils jq)" >&2; exit 2; }
+require_tools() { # <kind> <hint> <tool>...
+  local kind="$1" hint="$2" dep
+  shift 2
+  for dep in "$@"; do
+    command -v "$dep" >/dev/null 2>&1 || { echo "missing $kind: $dep ($hint)" >&2; exit 2; }
   done
-fi
+}
+require_tools dependency "see README Requirements" jq python3 git
+BASH_BIN="/bin/bash"
 
 # The installer-owned shared-skill set: the symlink manifest doctor (e) audits
 # and uninstall removes. Single source of truth (referenced again at step 4.5).
@@ -204,12 +213,44 @@ PROJECT_DIR="$(cd "$PROJECT_DIR" 2>/dev/null && pwd)" || \
   { echo "project_dir not found: $PROJECT_DIR" >&2; exit 2; }
 
 CFG="$PROJECT_DIR/.agents/config.toml"
+if [ ! -f "$CFG" ] && [[ "$LEVEL_ARG" =~ ^[0-2]$ ]]; then
+  # A first install without a crew needs only the project's name.
+  new_name="$(basename "$PROJECT_DIR")"
+  [[ "$new_name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || {
+    echo "cannot use '$new_name' as a project name; create $CFG with project_name = \"...\"" >&2; exit 2; }
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "would create: $CFG (project_name = \"$new_name\", [install] level = $LEVEL_ARG)"
+    echo "Then add the skills, gate file and rules for that level. Nothing written."
+    exit 0
+  fi
+  mkdir -p "$PROJECT_DIR/.agents"
+  printf 'project_name = "%s"\n' "$new_name" >"$CFG"
+  echo "==> created $CFG"
+fi
 [ -f "$CFG" ] || { echo "config not found: $CFG" >&2; exit 2; }
 
 # ---------- load config -----------------------------------------------------
 # shellcheck disable=SC1091
 source "$QUARTET_DIR/agents/lib/load-config.sh"
 CFG_JSON="$(load_config_json "$CFG")" || { echo "failed to parse $CFG" >&2; exit 2; }
+
+# ---------- automation level ------------------------------------------------
+# agents/lib/level.py decides what a level allows. LEVEL is empty when unset,
+# and every branch on it below is then the behavior from before levels.
+# shellcheck source=agents/lib/toml-python.sh
+source "$QUARTET_DIR/agents/lib/toml-python.sh"
+level_py() { "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" "$@" --config "$CFG" ${LEVEL_ARG:+--level $LEVEL_ARG}; }
+if [ -n "$LEVEL_ARG" ]; then CFG_JSON="$(level_py effective)" || exit 2; fi
+LEVEL="$(jq_from_json "$CFG_JSON" -r '.policy.level // empty')"
+LEVEL_NAME="$(jq_from_json "$CFG_JSON" -r '.policy.name // empty')"
+HAS_CREW=1
+if [ -n "$LEVEL" ] && [ "$LEVEL" -lt 3 ]; then HAS_CREW=0; fi
+if [ "$HAS_CREW" = "1" ]; then
+  require_tools dependency "see README Requirements" gh claude "$(scheduler_dependency)"
+  if [ "$SCHEDULER" = "launchd" ]; then
+    require_tools "macOS dependency" "run: brew install coreutils jq" plutil timeout sha256sum
+  fi
+fi
 
 PROJECT_NAME="$(jq_from_json "$CFG_JSON" -r '.project_name // empty')"
 [ -z "$PROJECT_NAME" ] && { echo "config missing project_name" >&2; exit 2; }
@@ -220,7 +261,9 @@ SHOULDER_AUTO="$(jq_from_json "$CFG_JSON" -r '.shoulder.auto_wire // false')"
 # crew OFF on purpose (skills stay installed). Install refuses to write or
 # enable jobs; Doctor flags anything still scheduled instead of anything
 # missing. Removing the key is the only way to reinstall.
+# Below level 3 there is no crew to pause.
 INSTALL_PAUSED="$(jq_from_json "$CFG_JSON" -r '(.install.paused // false) | tostring')"
+[ "$HAS_CREW" = "1" ] || INSTALL_PAUSED=false
 SHOULDER_MULTI="$(jq_from_json "$CFG_JSON" -r '
   if (.shoulder | type) == "object" and (.shoulder | has("harnesses"))
   then "true" else "false" end')"
@@ -407,6 +450,35 @@ timer_enabled() {
   esac
 }
 
+# remove_crew_unit <unit-base> — stop one crew job and delete its files.
+remove_crew_unit() {
+  local unit="${1:?remove_crew_unit needs a unit name}"
+  case "$SCHEDULER" in
+    systemd)
+      systemctl --user disable --now "$unit.timer" >/dev/null 2>&1 || true
+      rm -f "${SYSTEMD_DIR:?}/${unit:?}.service" "${SYSTEMD_DIR:?}/${unit:?}.timer"
+      ;;
+    launchd)
+      launchctl bootout "$LAUNCHD_DOMAIN/$(launchd_label "$unit")" >/dev/null 2>&1 || true
+      rm -f "${LAUNCHD_DIR:?}/${unit:?}.plist"
+      ;;
+  esac
+}
+
+# crew_jobs_above_level — "<role> <unit>" for every job of a role the level
+# does not run. Nothing when no level is set.
+crew_jobs_above_level() {
+  local role unit allowed
+  [ -n "$LEVEL" ] || return 0
+  allowed=" $(jq_from_json "$CFG_JSON" -r '.policy.roles | join(" ")') "
+  for role in $QUARTET_ROLES; do
+    case "$allowed" in *" $role "*) continue ;; esac
+    while IFS= read -r unit; do
+      [ -z "$unit" ] || printf '%s %s\n' "$role" "$unit"
+    done <<<"$(crew_units_for_role "$role")"
+  done
+}
+
 # resolve_effective_roles — print the role set shared by install and Doctor.
 # An explicit --agents list is authoritative and keeps caller order. Otherwise
 # use configured timer keys union roles with a currently enabled canonical crew
@@ -414,6 +486,14 @@ timer_enabled() {
 # historical four-role default.
 resolve_effective_roles() {
   local role unit requested="${AGENTS//,/ }" timer_roles enabled=0 resolved=""
+  if [ -n "$LEVEL" ]; then
+    [ "$AGENTS_EXPLICIT" = "0" ] || {
+      echo "--agents is not used with a level; list the roles in [install] agents" >&2
+      return 2
+    }
+    jq_from_json "$CFG_JSON" -r '.policy.roles | join(" ")'
+    return 0
+  fi
   if [ "$AGENTS_EXPLICIT" = "1" ]; then
     [ -n "$requested" ] || {
       echo "--agents requires at least one role" >&2
@@ -599,6 +679,18 @@ run_doctor() {
       esac
     fi
   done
+
+  # (a2) the level: a job it does not run, and keys that contradict it.
+  if [ -n "$LEVEL" ]; then
+    local above contradiction
+    while read -r role above; do
+      [ -n "$above" ] && timer_enabled "$above" &&
+        emit "level: '$role' job $above is still enabled, but level $LEVEL ($LEVEL_NAME) does not run it (re-run install.sh)"
+    done <<<"$(crew_jobs_above_level)"
+    while IFS= read -r contradiction; do
+      [ -z "$contradiction" ] || emit "level: $contradiction"
+    done <<<"$(level_py check)"
+  fi
 
   # (b) more than one crew unit per role for this project = stale duplicate
   #     (an old display-name unit left beside its successor — the sweep target).
@@ -1086,17 +1178,10 @@ run_uninstall() {
           launchd) echo "  would bootout + remove: $u.plist" ;;
         esac
       else
+        remove_crew_unit "$u"
         case "$SCHEDULER" in
-          systemd)
-            systemctl --user disable --now "$u.timer" >/dev/null 2>&1 || true
-            rm -f "$SYSTEMD_DIR/$u.service" "$SYSTEMD_DIR/$u.timer"
-            echo "  removed: $u.{service,timer}"
-            ;;
-          launchd)
-            launchctl bootout "$LAUNCHD_DOMAIN/$(launchd_label "$u")" >/dev/null 2>&1 || true
-            rm -f "$LAUNCHD_DIR/$u.plist"
-            echo "  removed: $u.plist"
-            ;;
+          systemd) echo "  removed: $u.{service,timer}" ;;
+          launchd) echo "  removed: $u.plist" ;;
         esac
       fi
     done <<<"$(crew_units_for_role "$role")"
@@ -1105,7 +1190,7 @@ run_uninstall() {
   if [ "$DRY_RUN" = "1" ]; then
     [ "$SCHEDULER" = "systemd" ] && echo "  would: systemctl --user daemon-reload"
   else
-    [ "$SCHEDULER" = "systemd" ] && systemctl --user daemon-reload
+    [ "$SCHEDULER" = "systemd" ] && [ "$HAS_CREW$touched" != "00" ] && systemctl --user daemon-reload
   fi
 
   # 2. shared-skill symlinks in both discovery roots — only ones that resolve
@@ -1129,6 +1214,8 @@ run_uninstall() {
     done
   done
 
+  [ "$DRY_RUN" = "1" ] || unregister_project
+
   # 3. the deliberate leave-behind — NOT installer-owned.
   echo "  left in place (not installer-owned):"
   echo "    $PROJECT_DIR/.agents/   (config.toml, prompts, gates.md)"
@@ -1140,6 +1227,22 @@ run_uninstall() {
     echo "uninstall: $PROJECT_NAME crew removed (reinstall with: install.sh --project $PROJECT_DIR)"
   fi
   return 0
+}
+
+# Projects without a crew job are invisible to scripts/reconcile-skills.sh --all,
+# which finds the others through their scheduler jobs. One line each:
+# <this checkout><TAB><project>.
+PROJECT_REGISTRY="$HOME/.config/shipyard/projects"
+registry_line() { printf '%s\t%s\n' "$(cd "$QUARTET_DIR" && pwd -P)" "$PROJECT_DIR"; }
+register_project() {
+  grep -qxF "$(registry_line)" "$PROJECT_REGISTRY" 2>/dev/null && return 0
+  mkdir -p "$(dirname "$PROJECT_REGISTRY")" && registry_line >>"$PROJECT_REGISTRY"
+}
+unregister_project() {
+  local rest
+  [ -f "$PROJECT_REGISTRY" ] || return 0
+  rest="$(grep -vxF "$(registry_line)" "$PROJECT_REGISTRY" || true)"
+  printf '%s' "${rest:+$rest$'\n'}" >"$PROJECT_REGISTRY"
 }
 
 # write_skill_bridge — create the cross-harness discovery bridge without
@@ -1333,6 +1436,33 @@ preflight_unit_timeouts() {
 }
 preflight_unit_timeouts || exit $?
 
+if [ -n "$LEVEL" ]; then
+  if ! level_conflicts="$(level_py check)"; then
+    printf 'install: the config contradicts level %s (%s)\n%s\n' "$LEVEL" "$LEVEL_NAME" "$level_conflicts" >&2
+    exit 2
+  fi
+  echo "==> level $LEVEL ($LEVEL_NAME)"
+  if [ "$DRY_RUN" = "0" ]; then
+    [ -z "$LEVEL_ARG" ] || "$(toml_python_bin)" "$QUARTET_DIR/agents/lib/level.py" set "$LEVEL_ARG" --config "$CFG" || exit 2
+    register_project
+  fi
+  while read -r role unit; do
+    [ -n "$unit" ] || continue
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  would remove: $unit ($role does not run at this level)"
+    else
+      remove_crew_unit "$unit"
+      echo "  removed: $unit ($role does not run at this level)"
+      [ "$SCHEDULER" != "systemd" ] || systemctl --user daemon-reload
+    fi
+  done <<<"$(crew_jobs_above_level)"
+  watcher="${PROJECT_NAME}-$(role_display release "$CFG_JSON")-watch.service"
+  if [ "$HAS_CREW" = "0" ] && [ "$SCHEDULER" = "systemd" ] && [ -f "$SYSTEMD_DIR/$watcher" ] && [ "$DRY_RUN" = "0" ]; then
+    systemctl --user disable --now "$watcher" >/dev/null 2>&1 || true
+    echo "  stopped: $watcher (no agents run at this level)"
+  fi
+fi
+
 if [[ " $ROLES_LIST " == *" release "* && -f "$HOME/.config/shipyard/release-cpu.toml" ]]; then
   source "$QUARTET_DIR/agents/lib/toml-python.sh"
   cpu_python="$(toml_python_bin)" || exit 2
@@ -1390,6 +1520,7 @@ for role in $QUARTET_ROLES; do
   names_block+="$role = \"$(theme_name "$role")\""$'\n'
 done
 
+if [ -n "$ROLES_LIST" ]; then
 echo "==> theme '$THEME' → [names] block in $CFG"
 # Resolve the effective names into CFG_JSON in-memory NOW, so unit-name
 # resolution (role_display) sees the theme in BOTH dry-run and real runs —
@@ -1423,6 +1554,8 @@ else
   mv "$tmp_cfg" "$CFG"
   echo "  wrote [names] ($THEME)"
 fi
+
+fi  # names only matter to scheduled roles
 
 # ---------- defaults (keyed by canonical role) ------------------------------
 default_schedule() {
@@ -1589,6 +1722,7 @@ EOF
 }
 
 # ---------- step 1+2: scheduler jobs ---------------------------------------
+if [ -n "$ROLES_LIST" ]; then
 echo "==> $SCHEDULER jobs (project=$PROJECT_NAME dir=$PROJECT_DIR)"
 manifest_dir="$(scheduler_manifest_dir)"
 if [ "$DRY_RUN" = "0" ]; then
@@ -1624,17 +1758,10 @@ for role in $ROLES_LIST; do
         launchd) echo "  would remove stale duplicate: $old_base.plist (role $role under an old name)" ;;
       esac
     else
+      remove_crew_unit "$old_base"
       case "$SCHEDULER" in
-        systemd)
-          systemctl --user disable --now "$old_base.timer" >/dev/null 2>&1 || true
-          rm -f "$SYSTEMD_DIR/$old_base.service" "$SYSTEMD_DIR/$old_base.timer"
-          echo "  removed stale duplicate: $old_base.{service,timer} (role $role under an old name)"
-          ;;
-        launchd)
-          launchctl bootout "$LAUNCHD_DOMAIN/$(launchd_label "$old_base")" >/dev/null 2>&1 || true
-          rm -f "$LAUNCHD_DIR/$old_base.plist"
-          echo "  removed stale duplicate: $old_base.plist (role $role under an old name)"
-          ;;
+        systemd) echo "  removed stale duplicate: $old_base.{service,timer} (role $role under an old name)" ;;
+        launchd) echo "  removed stale duplicate: $old_base.plist (role $role under an old name)" ;;
       esac
     fi
   done <<<"$(crew_units_for_role "$role")"
@@ -1765,6 +1892,10 @@ else
       done
       ;;
   esac
+fi
+
+else
+  echo "==> no crew jobs at this level"
 fi
 
 # ---------- step 3: crontab conflict removal --------------------------------

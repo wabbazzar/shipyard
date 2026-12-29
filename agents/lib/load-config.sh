@@ -21,20 +21,14 @@ load_config_json() {
     echo "load_config_json: file not found: $cfg_file" >&2
     return 2
   fi
-  local raw toml_python
+  local raw toml_python lib
+  lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   # shellcheck source=agents/lib/toml-python.sh
-  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/toml-python.sh"
+  source "$lib/toml-python.sh"
   toml_python="$(toml_python_bin)" || return 1
-  raw="$("$toml_python" - "$cfg_file" <<'PY' 2>/dev/null
-import json, sys
-try:
-    import tomllib
-except ImportError:
-    import tomli as tomllib  # py < 3.11
-with open(sys.argv[1], 'rb') as f:
-    print(json.dumps(tomllib.load(f)))
-PY
-)" || return 1
+  # With an [install] level the result also carries `policy`, and the keys the
+  # level decides hold its answer (agents/lib/level.py).
+  raw="$("$toml_python" "$lib/level.py" effective --config "$cfg_file")" || return 1
   [ -n "$raw" ] || return 1
 
   outcome_lineage_validate "$raw" || return 2
@@ -58,6 +52,8 @@ jq_from_json() {
 # config loader, without requiring five runner-specific implementations.
 # shellcheck source=agents/lib/outcome-lineage.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/outcome-lineage.sh"
+# shellcheck source=agents/lib/crew-policy.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/crew-policy.sh"
 
 # quartet_notify <title> <body>
 # quartet_notify --class <routine|actionable|urgent>

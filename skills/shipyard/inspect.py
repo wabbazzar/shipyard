@@ -15,6 +15,7 @@ if __package__ in {None, ""}:
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import plistlib
@@ -32,6 +33,13 @@ from typing import Any
 from urllib.parse import urlsplit
 from xml.parsers.expat import ExpatError
 
+
+# agents/lib/level.py is the one owner of what [install] level allows.
+_level_spec = importlib.util.spec_from_file_location(
+    "shipyard_level", Path(__file__).resolve().parents[2] / "agents" / "lib" / "level.py"
+)
+_level = importlib.util.module_from_spec(_level_spec)
+_level_spec.loader.exec_module(_level)
 
 ROLE_ORDER = ("design", "build", "release", "medic", "scribe")
 COVERAGE_ORDER = (
@@ -691,7 +699,7 @@ def _load_config_adapter(
         )
     try:
         with config_path.open("rb") as handle:
-            config = tomllib.load(handle)
+            config = _level.effective(tomllib.load(handle))
         if not isinstance(config, dict):
             raise ValueError("config root must be a table")
         evidence, coverage = _available_config(
@@ -1169,6 +1177,8 @@ def _systemd_adapter(
     )
     if not eligible_roles:
         eligible_roles.update(("build", "release", "medic", "scribe"))
+    if isinstance(config, dict) and "policy" in config:
+        eligible_roles = set(config["policy"]["roles"])
     fault_ids = [
         evidence_id
         for role in ROLE_ORDER

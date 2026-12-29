@@ -259,6 +259,7 @@ if [ "$CHECK_CONFIG" -eq 1 ]; then
   exit 0
 fi
 
+crew_policy_apply "$ROLE" "$CFG_JSON"
 outcome_lineage_start_run "$CFG_JSON" || {
   echo "failed to initialize outcome lineage" >&2
   exit 2

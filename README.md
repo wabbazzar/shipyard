@@ -33,7 +33,30 @@ for an explicit human stamp. See the full [architecture](docs/ARCHITECTURE.md)
 for role boundaries, the approval loop, and optional overseer and specialist
 components.
 
-## Start safely
+## Choose a level
+
+You can use Shipyard's development practices without running any agents. One
+setting, `[install] level`, decides how much a project gets, and each level
+includes the ones before it.
+
+| Level | Adds |
+|---|---|
+| 0 guide | the development skills, the gate file and the working rules |
+| 1 gates | commit, CI and landing checks (not shipped yet: installs as level 0) |
+| 2 deploy | verified deploys with rollback (not shipped yet: installs as level 0) |
+| 3 watch | agents that watch and propose: Design, Release and Medic. Git refuses their commits |
+| 4 build | agents that open pull requests: Build and Scribe |
+| 5 merge | crew pull requests may merge when their checks pass |
+
+```bash
+/bin/bash ./install.sh --project /path/to/project --level 0
+```
+
+Levels 0 to 2 need only git, jq and Python 3.11+, and work on a repository with
+no Shipyard configuration. [Automation levels](docs/INSTALL.md#automation-levels)
+has the rules.
+
+## Start the crew safely
 
 These agents can run unattended and may have commit or PR permissions. Begin
 with a low-stakes repository, keep `project_owner` set, and inspect every

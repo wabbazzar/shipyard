@@ -442,6 +442,17 @@ cmd_inspect() {
 }
 
 # ---- status ----------------------------------------------------------------
+# _level_line — "level 1 (gates)", or nothing when the project sets no level.
+_level_line() {
+  local cfg="$PROJECT_DIR/.agents/config.toml" py
+  [ -f "$cfg" ] || return 0
+  # shellcheck source=agents/lib/toml-python.sh
+  source "$QUARTET_DIR/agents/lib/toml-python.sh"
+  py="$(toml_python_bin)" || return 0
+  "$py" "$QUARTET_DIR/agents/lib/level.py" policy --config "$cfg" 2>/dev/null |
+    jq -r 'select(. != null) | "level \(.level) (\(.name))"'
+}
+
 cmd_status() {
   [ "$OPT_JSON" -eq 0 ] && [ "$OPT_DAYS" = "7" ] || {
     echo "shipyard status: --json/--days apply only to inspect" >&2
@@ -455,24 +466,36 @@ cmd_status() {
     launchd)
       unit_dir="$HOME/Library/LaunchAgents"; pattern="$PROJECT_NAME-*.plist"; suffix=".plist" ;;
   esac
-  local timers=() t
+  # A job that runs something else, such as the project's own deploy, is not crew.
+  local timers=() t manifest
   if [ -d "$unit_dir" ]; then
-    while IFS= read -r t; do [ -n "$t" ] && timers+=("$t"); done \
-      < <(find "$unit_dir" -maxdepth 1 -name "$pattern" 2>/dev/null | sort)
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      manifest="$t"; [ "$suffix" = ".timer" ] && manifest="${t%.timer}.service"
+      if grep -qE 'ExecStart=|ProgramArguments' "$manifest" 2>/dev/null &&
+         ! grep -qE 'agents/[a-z]+/runner\.sh' "$manifest"; then continue; fi
+      timers+=("$t")
+    done < <(find "$unit_dir" -maxdepth 1 -name "$pattern" 2>/dev/null | sort)
   fi
+
+  local level
+  level="$(_level_line)"
+  [ -z "$level" ] || echo "shipyard: '$PROJECT_NAME' is at $level"
 
   if [ "${#timers[@]}" -eq 0 ]; then
     echo "shipyard: no crew installed for '$PROJECT_NAME'"
-    echo "  (no $unit_dir/$pattern)"
-    echo "  install with: $QUARTET_DIR/install.sh --project $PROJECT_DIR"
-    _memory_status_report
-    echo "dashboard:"
-    _dashboard_report "  " || true
-    return 3
+    if [ -z "$level" ]; then
+      echo "  (no $unit_dir/$pattern)"
+      echo "  install with: $QUARTET_DIR/install.sh --project $PROJECT_DIR"
+      _memory_status_report
+      echo "dashboard:"
+      _dashboard_report "  " || true
+      return 3
+    fi
+  else
+    echo "shipyard: crew installed for '$PROJECT_NAME' — ${#timers[@]} job(s) via $scheduler:"
+    for t in "${timers[@]}"; do echo "  - $(basename "$t" "$suffix")"; done
   fi
-
-  echo "shipyard: crew installed for '$PROJECT_NAME' — ${#timers[@]} job(s) via $scheduler:"
-  for t in "${timers[@]}"; do echo "  - $(basename "$t" "$suffix")"; done
 
   echo "project blocks (.agents/<role>.md):"
   local r

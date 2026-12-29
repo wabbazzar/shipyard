@@ -1080,6 +1080,28 @@ EOF
   ' <<<"$output"
 }
 
+@test "inspect: the level names the expected roles and decides can_merge" {
+  local project="$BATS_TEST_TMPDIR/projects/leveled" role
+  mkdir -p "$project/.agents"
+  printf 'project_name = "leveled"\n[install]\nlevel = 3\n' >"$project/.agents/config.toml"
+  for role in medic build; do
+    write_service "leveled-$role" "$role" "$project"
+    write_timer "leveled-$role"
+    seed_show_output "leveled-$role"
+    fixture_replace_in_place "$SHIM_LOG/leveled-$role.timer.stdout" 'ActiveState=active' 'ActiveState=inactive'
+    fixture_replace_in_place "$SHIM_LOG/leveled-$role.timer.stdout" 'UnitFileState=enabled' 'UnitFileState=disabled'
+  done
+  run run_inspect
+  [ "$status" -eq 0 ]
+  # A stopped medic is a fault at level 3; a stopped build crew is expected.
+  jq -e '.fleet[0].state_reason_ids as $faults
+    | [.evidence[] | select(.source == "systemd" and (.id | IN($faults[]))) | .fields.role] | unique == ["medic"]' <<<"$output"
+  [ "$(jq -r '.fleet[0].safety.can_merge' <<<"$output")" = "false" ]
+  sed -i.bak 's/level = 3/level = 5/' "$project/.agents/config.toml"
+  run run_inspect
+  [ "$(jq -r '.fleet[0].safety.can_merge' <<<"$output")" = "true" ]
+}
+
 @test "inspect: missing user bus is unavailable not a fabricated fault" {
   project="$BATS_TEST_TMPDIR/projects/no-bus"
   mkdir -p "$project"

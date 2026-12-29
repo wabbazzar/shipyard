@@ -1,0 +1,4 @@
+#!/bin/bash
+# Used by crew runs below level 4 (agents/lib/crew-policy.sh).
+echo "shipyard: at this project's level the crew watches and proposes; nothing was pushed" >&2
+exit 1

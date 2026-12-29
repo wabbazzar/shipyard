@@ -18,7 +18,8 @@
 #   reconcile-skills.sh --all           [--dry-run]   # every installed project
 #
 # --all discovers projects from systemd units (Linux) or LaunchAgent plists
-# (macOS). Exit 0 = reconciled (or nothing to do), 2 = bad invocation.
+# (macOS), plus the ones install.sh recorded because their level runs no crew.
+# Exit 0 = reconciled (or nothing to do), 2 = bad invocation.
 
 set -uo pipefail
 
@@ -52,6 +53,11 @@ GENERIC_SKILLS="$(grep -m1 -oE 'GENERIC_SKILLS="[^"]*"' "$QUARTET_DIR/install.sh
 QUARTET_REAL="$(cd "$QUARTET_DIR" 2>/dev/null && pwd -P)"
 runs_this_checkout() {
   grep -qF -e "$QUARTET_DIR/agents/" -e "$QUARTET_REAL/agents/" "$1" 2>/dev/null
+}
+
+# recorded_projects — what install.sh registered from this checkout.
+recorded_projects() {
+  awk -F'\t' -v core="$QUARTET_REAL" '$1 == core { print $2 }' "$HOME/.config/shipyard/projects" 2>/dev/null
 }
 
 # discover_projects — unique --project dirs from installed scheduler jobs that
@@ -161,8 +167,8 @@ if [ "$ALL" = "1" ]; then
     found=1
     echo "project: $p"
     reconcile_one "$p"
-  done < <(discover_projects)
-  [ "$found" = "1" ] || echo "reconcile-skills: no installed crew jobs found"
+  done < <({ discover_projects; recorded_projects; } | sort -u)
+  [ "$found" = "1" ] || echo "reconcile-skills: no installed projects found"
 else
   echo "project: $PROJECT_DIR"
   reconcile_one "$PROJECT_DIR"

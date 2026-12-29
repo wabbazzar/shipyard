@@ -287,6 +287,7 @@ if [ "$MODE" != "design" ]; then
   echo "bad --mode: $MODE (only 'design')" >&2; exit 2
 fi
 [ -f "$ROLE_FILE" ] || { echo "role.md not found: $ROLE_FILE" >&2; exit 2; }
+crew_policy_apply "$ROLE" "$CFG_JSON"
 outcome_lineage_start_run "$CFG_JSON" || {
   echo "failed to initialize outcome lineage" >&2
   exit 2
