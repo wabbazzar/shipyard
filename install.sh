@@ -675,6 +675,20 @@ if shutil.which(reviewer, path=os.fsdecode(environment[b"PATH"])) is None:
 ' "$reviewer" "$working_directory"
 }
 
+# doctor_gates <gate-audit.py arguments>: one line per gate that exists but
+# checks nothing. An audit that could not run is a finding too, never a pass.
+doctor_gates() {
+  local out rc
+  out="$("$(toml_python_bin)" "$QUARTET_DIR/agents/lib/gate-audit.py" "$@" 2>&1)"
+  rc=$?
+  case "$rc" in
+    0) : ;;
+    1) printf '%s\n' "$out" ;;
+    *) printf 'audit: could not run the gate checks: %s. Fix that, then run doctor again.\n' \
+         "$(printf '%s' "$out" | tr '\n' ' ')" ;;
+  esac
+}
+
 # run_doctor — read-only conformance audit. Prints `DOCTOR <class>: <detail>`
 # one line per finding on stdout; a clean project prints a single line to
 # STDERR and exits 0. Exit 1 iff any finding. Never writes, never mutates
@@ -716,6 +730,7 @@ run_doctor() {
 
   # (a) each expected role: an enabled crew unit whose ExecStart runner lives
   #     under $QUARTET_DIR (realpath-tolerant — the compat symlink path is ok).
+  local gate_args=(--project "$PROJECT_DIR" --roles "$expected")
   for role in $expected; do
     local prompt
     prompt="$(required_prompt_for_role "$role" || true)"
@@ -730,7 +745,7 @@ run_doctor() {
     local any_enabled=0
     while IFS= read -r u; do
       [ -z "$u" ] && continue
-      timer_enabled "$u" && any_enabled=1
+      timer_enabled "$u" && any_enabled=1 && gate_args+=(--job "$(crew_manifest_path "$u")")
       local es es_base es_dir
       es="$(runner_path_from_manifest "$role" "$u")"
       es_base="${es%/agents/$role/runner.sh}"       # the claimed QUARTET_DIR
@@ -749,6 +764,10 @@ run_doctor() {
       esac
     fi
   done
+
+  # Gates that check nothing. Started here and read at the end, so that doctor
+  # does not get slower.
+  exec 3< <(doctor_gates "${gate_args[@]}")
 
   # (a2) the level: a job it does not run, and keys that contradict it.
   local above contradiction
@@ -1220,6 +1239,13 @@ run_doctor() {
     hy_stashes="$(git -C "$PROJECT_DIR" stash list 2>/dev/null | grep -c . || true)"
     [ "${hy_stashes:-0}" -gt 0 ] && emit "hygiene: $hy_stashes stash(es) left behind (apply or drop them)"
   fi
+
+  # They count once the project has a level. Before that they are notes, so an
+  # existing install's findings and exit code do not change under it.
+  while IFS= read -r hit <&3; do
+    if [ -n "$LEVEL" ]; then emit "$hit"; else printf 'note: %s\n' "$hit" >&2; fi
+  done
+  exec 3<&-
 
   if [ "$findings" -eq 0 ]; then
     echo "doctor: $PROJECT_NAME crew install clean" >&2

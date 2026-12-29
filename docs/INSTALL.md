@@ -123,6 +123,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[explain].required`, `.about`, `.writer_attempts` | When `required = true`, every design proposal and medic repair proposal carries a plain-language `explain` object for the owner, accepted or refused by `agents/lib/explain.py`. `about` is one sentence on what the project is; `writer_attempts` bounds the rewrite calls. See [Operations](OPERATIONS.md#plain-language-explanations) | `false`: prompts, result files and events are as before. `about` falls back to `[design].north_star`; `writer_attempts` defaults to `2` |
 | `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles, which needs a level. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
 | `[install].paused` | Switch a project's **scheduled** crew off on purpose while keeping its skills installed. `install.sh` refuses to write or enable any job (exit 2, even `--dry-run`); Doctor reports only jobs or a shoulder watcher that are *still* enabled, never the intentionally absent ones. Disable the live timers yourself when you set it (`systemctl --user disable --now <project>-*.timer <project>-<release>-watch.service`); remove the key to reinstall | `false` |
+| `[doctor].ignore` | Findings you have decided to accept, each by its exact text up to the dash: `ignore = ["fence: src/old/**", "orphan tests: tools"]`. It covers what `agents/lib/gate-audit.py` finds: the [doctor](#doctor--audit-what-an-install-owns) classes `fence`, `check`, `path`, `gates`, `unit env`, `orphan tests`, and `config` for a key nothing reads. An entry that matches no finding is itself a finding (class `ignore`), so the list cannot go stale | `[]`. A list of strings; anything else is a finding (class `audit`) |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
 | `[release].llm_eval_result`, `.llm_eval_max_age_days` | The result file a project's LLM eval writes, relative to the project (see the `llm-eval` skill). Every daily release run checks it and puts the outcome first in its report. A missing, malformed, unfinished or failed result, a skip past its date, or a pass older than `llm_eval_max_age_days` fails the run. A skip still in date is shown as a skip and lets the run pass. Hook runs do not read it | unset: nothing is read. The age limit is a whole number of days, `7` when unset |
 | `[scribe].publish` | Where a nightly scribe commit goes: `local` (stays on the trunk checkout), `push` (straight to trunk), or `pr` (moved to a `scribe/<utc-stamp>` branch, pushed, opened as a PR with Acceptance/Verification evidence; the trunk checkout is reset back with `git reset --keep` so unrelated local edits survive; older open `scribe/*` PRs are closed as superseded). A fleet PR watcher then merges it when CI is green. Checked before the run starts: with `push` or `pr`, a checkout that is not on trunk skips the run (`job.end status=skipped reason=not_on_trunk`, nothing written); with `pr`, a local trunk ahead of origin keeps the refresh as a local trunk commit (`commit_outcome=committed_local_trunk_ahead`) so it ships with the trunk it documents. With `auto_commit`, content paths that already hold uncommitted edits skip the run (`reason=content_paths_dirty`), and a run whose output does not land (lifecycle gate or commit failed) has that output saved as `<result_dir>/<unit>-uncommitted.patch` and the content paths restored, so a run never leaves the tree dirtier than it found it | unset → `push` if the legacy `auto_push = true`, else `local` |
@@ -408,7 +409,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `unit` | an expected role's scheduler job missing, disabled, or pointing outside `$QUARTET_DIR` |
 | `stale` | a stale duplicate — more than one job running the same role runner |
 | `dropin` | Linux only: a foreign `<crew-unit>.service.d/` drop-in — flagged, never removed |
-| `config` | retired config keys/sections (USD-era budget decimals, retired vocabulary) |
+| `config` | retired config keys/sections (USD-era budget decimals, retired vocabulary); a key in a Shipyard section that no Shipyard code, project prompt or project script names, so nothing enforces it |
 | `identity` | (opt-in only) tracked name, repository-local name/email policy, or `core.hooksPath=.githooks` missing or mismatched |
 | `skill` | a shared-skill symlink missing or not resolving into `$QUARTET_DIR/skills` |
 | `skill bridge` | the root `AGENTS.md` bridge is missing |
@@ -420,6 +421,23 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `lifecycle` | a ticket sitting in a folder its own `Status:` line contradicts — delegated to `scripts/ticket-lifecycle.sh --check` (a flat project with no lifecycle layout is not a finding) |
 | `hygiene` | `CLAUDE.md` or `AGENTS.md` lacks the current worktree hygiene section (`agents/lib/hygiene-section.md`); a git worktree whose directory is gone, or whose branch is already in trunk and which has sat clean and untouched for a day; any leftover stash. Work in progress in the main tree is not a finding |
 | `principles` | (only with a level) the project's copy of the engineering principles is missing or differs from `agents/lib/principles-section.md`, there is no `CLAUDE.md`, or one of the files cannot be read |
+| `fence` | a `[build] forbidden_paths` or `in_scope_paths` pattern that names a place where git tracks no file, usually because the code moved. Patterns for files that may turn up anywhere (`*.db`) and paths git ignores are not judged |
+| `check` | `[[medic.checks]]`, `[[medic.probes]]` or `[[medic.freshness]]` entries in a project where no medic job is scheduled |
+| `path` | a script of the project that a configured command runs, but that does not exist |
+| `gates` | `.agents/gates.md` still holds unanswered lines of the template a day after it was written |
+| `unit env` | an enabled crew job without `QUARTET_NOTIFY_CMD` or `QUARTET_EVENTS_DIR`, while another project's jobs from the same checkout have them |
+| `orphan tests` | a folder with test files (bats, Python, JavaScript or TypeScript) that no CI workflow, package script, gate file or configured command runs |
+| `ignore` | a `[doctor] ignore` entry that matches no finding |
+| `audit` | the checks for gates could not run; the line says why |
+
+The classes from `fence` to `audit` find gates that exist on paper but check
+nothing. They come from `agents/lib/gate-audit.py`, which stays silent when it
+cannot be sure, so a clean result does not prove that every test runs. They count
+once the project sets a [level](#automation-levels). Until then doctor prints
+them on stderr as notes, and its findings and exit code are what they were.
+Accept a finding with `[doctor] ignore`. The script also runs alone, with
+`--project <project_dir>`; it then skips `check` and `unit env`, which need
+doctor's list of jobs.
 
 It is strictly read-only (no writes, cache rebuilds, receipt touches, model or
 network calls, or scheduler mutation) and finishes in

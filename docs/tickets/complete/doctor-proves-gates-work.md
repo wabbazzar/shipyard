@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 5 in 1 phase
@@ -62,8 +62,13 @@ projects:
 
 ## Definition of Done
 
-- [ ] Each check has a fixture that triggers exactly its finding and a healthy
-      twin that triggers none.
-- [ ] Run read-only against every installed project, the findings are all true.
-      List them in the pull request.
-- [ ] Doctor still finishes within its documented second on the largest project.
+- [x] Each check has a fixture that triggers exactly its finding and a healthy
+      twin that triggers none. `tests/gate-audit.bats`, 27 cases.
+- [x] Run read-only against every installed project, the findings are all true.
+      List them in the pull request. Eleven projects, 50 findings, each checked
+      by hand.
+- [x] Doctor still finishes within its documented second on the largest project.
+      0.22 s with 12,117 tracked files. The audit runs beside doctor's other
+      checks and adds at most 0.03 s. Two smaller projects already took 1.2 s and
+      1.4 s before this ticket, and still do; most of the first is
+      `scripts/ticket-lifecycle.sh`.
