@@ -120,7 +120,8 @@ if jq_from_json "$CFG_JSON" -e \
   BLOCKING_GATE_JSON="$(jq_from_json "$CFG_JSON" -c '.release.blocking_gate')"
   if ! jq -e '
     type == "object"
-    and keys == ["command", "modes", "result_key", "timeout_sec"]
+    and keys - ["warn_at"] == ["command", "modes", "result_key", "timeout_sec"]
+    and ((has("warn_at") | not) or (.warn_at | type == "number" and . >= 0 and . <= 1))
     and (.command | type == "string")
     and (.command | test("[^[:space:]]"))
     and (.result_key | type == "string")
@@ -131,7 +132,7 @@ if jq_from_json "$CFG_JSON" -e \
     and (.modes | length > 0)
     and all(.modes[]; type == "string" and (. == "hook" or . == "daily"))
   ' <<<"$BLOCKING_GATE_JSON" >/dev/null 2>&1; then
-    echo "invalid [release.blocking_gate]: require exactly command, timeout_sec, modes, result_key" >&2
+    echo "invalid [release.blocking_gate]: require exactly command, timeout_sec, modes, result_key, and optionally warn_at (0 to 1)" >&2
     exit 2
   fi
 fi
@@ -501,6 +502,7 @@ if [ "$BLOCKING_GATE_ACTIVE" -eq 1 ]; then
   # timeout_sec on top of the time the model already spent. With nothing left,
   # it does not start at all — running it would blow the cap by design.
   BLOCKING_GATE_BUDGET="$(stage_budget "$BLOCKING_GATE_TIMEOUT")"
+  BLOCKING_GATE_START="$(date +%s)"
   if [ "$BLOCKING_GATE_BUDGET" -le 0 ]; then
     hook_deadline_trip blocking_gate
     BLOCKING_GATE_EXIT=124
@@ -513,6 +515,21 @@ if [ "$BLOCKING_GATE_ACTIVE" -eq 1 ]; then
     if [ "$BLOCKING_GATE_EXIT" -eq 124 ] && [ "$MODE" = "hook" ] && [ "$(stage_budget "")" -eq 0 ]; then
       hook_deadline_trip blocking_gate
     fi
+  fi
+  BLOCKING_GATE_ELAPSED=$(( $(date +%s) - BLOCKING_GATE_START ))
+  GATE_EVENT_FIELDS=("elapsed_sec=$BLOCKING_GATE_ELAPSED" "budget_sec=$BLOCKING_GATE_BUDGET")
+
+  # A suite grows slowly, then loses a night to its limit. Say so before that.
+  if [ "$BLOCKING_GATE_EXIT" -eq 0 ] && \
+     jq -e --argjson took "$BLOCKING_GATE_ELAPSED" --argjson limit "$BLOCKING_GATE_BUDGET" \
+       '(.warn_at // 0.8) as $share | $share > 0 and $took >= $share * $limit' \
+       <<<"$BLOCKING_GATE_JSON" >/dev/null; then
+    _bg_limit="[release.blocking_gate] timeout_sec"
+    [ "$BLOCKING_GATE_BUDGET" -ge "$BLOCKING_GATE_TIMEOUT" ] || _bg_limit="[release] hook_wall_clock_sec"
+    quartet_notify --class routine \
+      --episode "gate-time:$PROJECT_NAME:$BLOCKING_GATE_RESULT_KEY:$(date -u +%Y-%m-%d)" \
+      "$SVC (gate time)" \
+      "$BLOCKING_GATE_RESULT_KEY passed, but took ${BLOCKING_GATE_ELAPSED}s of its ${BLOCKING_GATE_BUDGET}s limit. Past the limit it fails, so split it or raise $_bg_limit." || true
   fi
 
   _bg_tmp="$(mktemp "$RESULT_DIR/.$SVC-blocking-gate.XXXXXX")"
@@ -600,7 +617,7 @@ if [ "$BLOCKING_GATE_ACTIVE" -eq 1 ]; then
       gate_status=timed_out
       GATE_FAILURE="runner-owned blocking gate $BLOCKING_GATE_RESULT_KEY timed out (budget ${BLOCKING_GATE_BUDGET}s, exit 124)"
     fi
-    GATE_EVENT_FIELDS=("gate=$BLOCKING_GATE_RESULT_KEY" "gate_status=$gate_status" "gate_budget_sec=$BLOCKING_GATE_BUDGET")
+    GATE_EVENT_FIELDS+=("gate=$BLOCKING_GATE_RESULT_KEY" "gate_status=$gate_status" "gate_budget_sec=$BLOCKING_GATE_BUDGET")
     jq --arg key "$BLOCKING_GATE_RESULT_KEY" \
        --argjson rc "$BLOCKING_GATE_EXIT" --arg error "$GATE_FAILURE" \
        --arg status "$gate_status" --argjson budget "$BLOCKING_GATE_BUDGET" '

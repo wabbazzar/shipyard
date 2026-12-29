@@ -203,6 +203,15 @@ or never ran cannot be reported as a pass
 ([config keys](INSTALL.md#l3--project-config)). The exact role behavior and
 config semantics are in [the Release role](../agents/release/role.md).
 
+`job.end` records how long the blocking gate took and what it was allowed, as
+`elapsed_sec` and `budget_sec`. When a gate passes but used 80% of its limit or
+more, release sends one routine notification per UTC day that names the gate,
+the time and the limit, so that you can split the suite or raise the limit
+before a night is lost. Set `[release.blocking_gate] warn_at = 0.9` to move the
+warning, or `0` to turn it off. With `signal_level = "actionable"` in
+`[notify]`, routine notifications are not sent; the warning is then only in the
+event stream, as a `notification.decision` with the episode `gate-time:...`.
+
 ## Notifications and environment variables
 
 Scheduler jobs receive a deliberately small environment. The installer bakes

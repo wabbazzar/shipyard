@@ -93,8 +93,37 @@ command = "$command"
 timeout_sec = $timeout_sec
 modes = $modes
 result_key = "$result_key"
+${6:+warn_at = $6}
 EOF
 }
+
+# fake_clock: `date` runs ahead by the seconds in $CLOCK, from noon UTC so that
+# no test meets midnight by accident. A gate that adds to it seems to take that
+# long.
+fake_clock() {
+  CLOCK="$BATS_TEST_TMPDIR/clock"
+  echo $(( (129600 - $(date +%s) % 86400) % 86400 )) >"$CLOCK"
+  make_stub_script date '
+ahead="$(cat "'"$CLOCK"'")"
+case "$*" in
+  +%s) echo $(( $("'"$(command -v date)"'" +%s) + ahead )) ;;
+  "-u +"*) exec python3 -c "
+import sys, time
+print(time.strftime(sys.argv[2][1:], time.gmtime(time.time() + int(sys.argv[1]))))" "$ahead" "$2" ;;
+  *) exec "'"$(command -v date)"'" "$@" ;;
+esac'
+}
+
+# timed_gate <name> <seconds> [limit] [warn_at] [modes] [exit]: a project whose
+# gate seems to take that long.
+timed_gate() {
+  local gate="$BATS_TEST_TMPDIR/$1.sh"
+  project="$(make_fixture_project "$1" can-merge-true.toml)"
+  printf 'echo $(( $(cat "%s") + %s )) >"%s"\nexit %s\n' "$CLOCK" "$2" "$CLOCK" "${6:-0}" >"$gate"
+  configure_gate "$project" "bash $gate" "${3:-100}" "${5:-[\"daily\"]}" e2eIsolated "${4:-}"
+}
+
+warnings() { notify_log | grep -c 'of its .*s limit' || true; }
 
 job_end() {
   events_json | jq -c 'select(.event=="job.end" and (.svc|endswith("-release")))' | tail -1
@@ -197,9 +226,79 @@ EOF
       and (.errors | index("vitest failed: 2 specs") != null)' "$public"
     job_end | jq -e '.status == "fail" and .exit_code == 124
       and .gate == "e2eIsolated" and .gate_status == "timed_out" and .gate_budget_sec == 1
-      and .category == "gate_timeout,error"'
+      and .category == "gate_timeout,error" and .elapsed_sec >= 1 and .budget_sec == 1'
+    [ "$(warnings)" -eq 0 ]
     [ -z "$(events_json | jq -c 'select(.event=="release.hook.timeout")')" ]
   done
+}
+
+@test "a gate at 85% of its limit passes and warns once a day" {
+  fake_clock
+  timed_gate near 85
+  stub_model_pass
+  run run_runner release "$project" --mode daily
+  [ "$status" -eq 0 ]
+  job_end | jq -e '.status == "ok" and .exit_code == 0 and .budget_sec == 100
+    and .elapsed_sec >= 85 and .elapsed_sec < 95 and (has("gate") | not)'
+  notify_log
+  [ "$(warnings)" -eq 1 ]
+  notify_log | grep -E '^near-release \(gate time\)\|e2eIsolated passed, but took (8[5-9]|9[0-4])s of its 100s limit\. .*split it or raise \[release\.blocking_gate\] timeout_sec'
+  events_json | jq -e 'select(.event == "notification.decision" and .class == "routine"
+    and (.episode | startswith("gate-time:near:e2eIsolated:")))'
+
+  run run_runner release "$project" --mode daily
+  [ "$status" -eq 0 ]
+  [ "$(warnings)" -eq 1 ]
+
+  # Just after midnight UTC: the next day, but only 12 hours later.
+  echo $(( $(cat "$CLOCK") + 43200 )) >"$CLOCK"
+  run run_runner release "$project" --mode daily
+  [ "$status" -eq 0 ]
+  [ "$(warnings)" -eq 2 ]
+}
+
+@test "a gate at 50% of its limit is silent, and its time is recorded" {
+  fake_clock
+  timed_gate half 50
+  stub_model_pass
+  run run_runner release "$project" --mode daily
+  [ "$status" -eq 0 ]
+  [ "$(warnings)" -eq 0 ]
+  job_end | jq -e '.elapsed_sec >= 50 and .elapsed_sec < 60 and .budget_sec == 100'
+}
+
+@test "warn_at moves the warning, and 0 turns it off" {
+  fake_clock
+  stub_model_pass
+  timed_gate early 60 100 0.5
+  run_runner release "$project" --mode daily
+  [ "$(warnings)" -eq 1 ]
+  timed_gate late 850 1000 0.95
+  run_runner release "$project" --mode daily
+  timed_gate off 99 100 0
+  run_runner release "$project" --mode daily
+  [ "$(warnings)" -eq 1 ]
+}
+
+@test "a gate that fails near its limit is reported once, as a failure" {
+  fake_clock
+  timed_gate broken 85 100 "" '["daily"]' 7
+  stub_model_pass
+  run run_runner release "$project" --mode daily
+  [ "$status" -eq 7 ]
+  [ "$(warnings)" -eq 0 ]
+  job_end | jq -e '.gate_status == "completed" and .gate_budget_sec == 100 and .elapsed_sec >= 85 and .budget_sec == 100'
+}
+
+@test "a hook gate is measured against the time the hook had left" {
+  fake_clock
+  timed_gate hooked 850 5000 "" '["hook"]'
+  fixture_replace_in_place "$project/.agents/config.toml" '^\[release\]$' '[release]\nhook_wall_clock_sec = 1000'
+  stub_model_pass
+  run run_runner release "$project" --mode hook
+  [ "$status" -eq 0 ]
+  job_end | jq -e '.budget_sec > 900 and .budget_sec <= 1000'
+  notify_log | grep -E 'took 8[5-9][0-9]s of its [0-9]+s limit\. .*raise \[release\] hook_wall_clock_sec'
 }
 
 @test "model run-in-progress claim for runner-owned gate is never published as final" {
@@ -322,6 +421,7 @@ EOF
   public="$project/tmp/blockabsent-release-result.json"
   [ "$(jq -r '.pass' "$public")" = "true" ]
   [ "$(jq -r '.e2eIsolated // "absent"' "$public")" = "absent" ]
+  job_end | jq -e '(has("elapsed_sec") or has("budget_sec")) | not'
   ! grep -q '"runner_owned_gate"' "$MODEL_PROMPT"
   grep -q '"initial_worktree"' "$MODEL_PROMPT"
   grep -q '"dirty": false' "$MODEL_PROMPT"
@@ -335,6 +435,10 @@ EOF
     'command = "true"|timeout_sec = 5|modes = ["post-merge"]|result_key = "gate"'
     'command = "true"|timeout_sec = 5|modes = ["daily"]|result_key = ""'
     'command = "true"|timeout_sec = 5|modes = ["daily"]|result_key = "gate"|extra = true'
+    'command = "true"|timeout_sec = 5|modes = ["daily"]|result_key = "gate"|warn_at = 80'
+    'command = "true"|timeout_sec = 5|modes = ["daily"]|result_key = "gate"|warn_at = -0.5'
+    'command = "true"|timeout_sec = 5|modes = ["daily"]|result_key = "gate"|warn_at = "0.8"'
+    'command = "true"|timeout_sec = 5|modes = ["daily"]|result_key = "gate"|warn_at = false'
   )
   make_stub claude 99
 
@@ -349,6 +453,7 @@ EOF
 
     run run_runner release "$project" --mode daily
     [ "$status" -eq 2 ]
+    [[ "$output" == *"warn_at (0 to 1)"* ]]
     [ ! -e "$project/tmp/badgate$i-release-result.json" ]
   done
   [ "$(stub_calls claude)" -eq 0 ]

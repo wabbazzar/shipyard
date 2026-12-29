@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** low
 - **Type:** feature
 - **Estimated Points:** 2 in 1 phase
@@ -37,5 +37,5 @@ nothing showed the trend.
 
 ## Definition of Done
 
-- [ ] A gate at 85% passes and warns once; at 50% it is silent; past the limit it
-      fails exactly as today.
+- [x] A gate at 85% passes and warns once; at 50% it is silent; past the limit it
+      fails exactly as today. `tests/release-blocking-gate.bats`.
