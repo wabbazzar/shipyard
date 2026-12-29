@@ -778,3 +778,34 @@ printf "{\"result\":\"NOT READY — x%s\"}" "$(printf "é%.0s" $(seq 400))"; exi
   notify_log | iconv -f UTF-8 -t UTF-8 >/dev/null
   untouched
 }
+
+# ---- with the checks of level 1 installed --------------------------------------
+
+@test "the level 1 checks hold inside a build's worktree, and a clean build still opens its pull request" {
+  project 4
+  printf '\n[gates]\ntypecheck = "true"\ntest_cmd = "echo tests ran >>%s"\n' "$BATS_TEST_TMPDIR/tests" >>"$P/.agents/config.toml"
+  # Level 1 is what installs them; this test has no scheduler for the jobs of level 4.
+  bash "$QUARTET_ROOT/install.sh" --project "$P" --level 1 >"$BATS_TEST_TMPDIR/install.log" 2>&1 || { cat "$BATS_TEST_TMPDIR/install.log"; false; }
+  python3 "$QUARTET_ROOT/agents/lib/level.py" set 4 --config "$P/.agents/config.toml"
+  [ -x "$P/.git/shipyard-hooks/pre-commit" ]
+  git -C "$P" add -A; git -C "$P" commit -qm "level 4"
+  git -C "$P" push -q; REMOTE="$(remote)"; BEFORE="$(snapshot)"
+  rm -f "$BATS_TEST_TMPDIR/tests"
+
+  # The model's own commit is refused, and so is the runner's of what it left.
+  local key="AKIA""IOSFODNN7EXAMPL2"
+  model 'echo "aws = \"'"$key"'\"" >src/keys.js; git add -A; git commit -qm keys && echo yes >"'"$SHIM_LOG"'/committed"; true'
+  build ticket
+  [ ! -e "$SHIM_LOG/committed" ]
+  [ "$status" -eq 1 ]
+  [ "$(opened)" -eq 0 ]
+  [ "$(remote)" = "$REMOTE" ]
+  [[ "$output" != *"$key"* && "$(notify_log)" != *"$key"* ]]
+
+  model 'echo 1 >src/widget.js; save "add the widget"'
+  build ticket
+  [ "$status" -eq 0 ]
+  [ "$(opened)" -eq 1 ]
+  [ -s "$BATS_TEST_TMPDIR/tests" ] # this origin is not on GitHub, so no CI: the push ran them
+  untouched
+}
