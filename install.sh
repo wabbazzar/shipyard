@@ -621,7 +621,9 @@ resolve_effective_roles() {
     jq_from_json "$CFG_JSON" -r '(.install.timers // {}) | keys[]' 2>/dev/null
   )"
   for role in $QUARTET_ROLES; do
-    if printf '%s\n' "$timer_roles" | grep -Fxq "$role"; then
+    # Not through a pipe: grep -q stops reading at the match, and pipefail then
+    # reports a printf that was still writing as "no match".
+    if grep -Fxq "$role" <<<"$timer_roles"; then
       resolved="${resolved:+$resolved }$role"
       continue
     fi

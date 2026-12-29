@@ -233,6 +233,30 @@ run_medic_scan() {
   [ "$(grep -c 'enable --now' "$SHIM_LOG/systemctl.argv")" -eq 1 ]
 }
 
+@test "install: a busy machine does not drop a role named in [install.timers]" {
+  make_stub systemctl 1
+  make_stub crontab 0 ""
+  make_stub gh 0
+  make_stub claude 0
+  P="$(make_fixture_project busy clean-install.toml)"
+  # bash writes a list line by line; on a busy machine the reader can be gone
+  # before the last line. A pause between lines makes that happen every time.
+  cat >"$BATS_TEST_TMPDIR/slow.sh" <<'SH'
+printf() {
+  case "$#:${2-}" in
+    2:*$'\n'*) while IFS= read -r line; do builtin printf "$1" "$line"; sleep 0.05; done <<<"$2" ;;
+    *) builtin printf "$@" ;;
+  esac
+}
+SH
+  run env BASH_ENV="$BATS_TEST_TMPDIR/slow.sh" QUARTET_DIR="$QUARTET_ROOT" \
+    bash "$QUARTET_ROOT/install.sh" --project "$P" --dry-run
+  echo "$output"
+  for role in build release medic scribe; do
+    [[ "$output" == *"would write: $HOME/.config/systemd/user/busy-$role.timer"* ]]
+  done
+}
+
 @test "install: explicit required roles with missing prompts fail before mutation" {
   make_stub systemctl 0
   make_stub crontab 0 ""
