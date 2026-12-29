@@ -393,7 +393,7 @@ EOF
   [[ "$output" == *"DOCTOR skill: feature does not resolve"* ]]
 }
 
-@test "doctor (e): a project's own skill -> one finding that says how to switch" {
+@test "doctor (e): a project's own skill -> one finding that says how to switch, a note once it is committed" {
   doctor_install
   for root in .claude .agents; do
     rm "$P/.claude/skills/bug-audit" "$P/.agents/skills/bug-audit"
@@ -405,6 +405,11 @@ EOF
     [[ "$output" == *"DOCTOR skill: this project keeps its own bug-audit"* ]]
     [[ "$output" == *"delete $P/$root/skills/bug-audit, then run: "*"install.sh --relink --project $P"* ]]
     [[ "$output" == *"1 finding(s)"* ]]
+    git -C "$P" add -f "$root/skills/bug-audit"   # committed, it is the project's choice
+    run_doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"note: this project keeps its own bug-audit"* ]]
+    git -C "$P" rm -rqf --cached "$root/skills/bug-audit"
     rm -r "$P/$root/skills/bug-audit"
     QUARTET_DIR="$QUARTET_ROOT" bash "$QUARTET_ROOT/install.sh" --relink --project "$P" >/dev/null 2>&1
   done

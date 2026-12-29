@@ -187,8 +187,8 @@ finished, complete and recent pass.
 
 A project may keep its own skill under one of these names. When either skills
 folder holds a real folder with that name, install, `--relink` and skill updates
-link nothing under it and print how to switch to the shared one. Doctor reports it
-until you do.
+link nothing under it and print how to switch to the shared one. Doctor mentions
+it as a note, or as a finding while the folder is not committed.
 
 ## The flow
 

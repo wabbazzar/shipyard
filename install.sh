@@ -875,7 +875,14 @@ run_doctor() {
     for skill in $GENERIC_SKILLS; do
       link="$skill_root/$skill"
       if tgt="$(own_skill_note "$PROJECT_DIR" "$skill" "$link")"; then
-        [ -n "$skill_label" ] || emit "skill: $tgt"   # one line for both roots
+        # Committed, it is the project's choice. Otherwise it may be a copy that
+        # replaced the shared one by accident. One line covers both roots.
+        if [ -n "$skill_label" ]; then continue; fi
+        if [ -n "$(git -C "$PROJECT_DIR" ls-files -- ".claude/skills/$skill/*" ".agents/skills/$skill/*" 2>/dev/null)" ]; then
+          printf 'note: %s\n' "$tgt" >&2
+        else
+          emit "skill: $tgt"
+        fi
         continue
       fi
       if [ ! -e "$link" ] && [ ! -L "$link" ]; then
