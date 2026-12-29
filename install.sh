@@ -1315,6 +1315,24 @@ fi
 ROLES_LIST="$(resolve_effective_roles)" || exit $?
 preflight_required_prompts || exit $?
 
+# [<role>] unit_timeout_sec: systemd's outer limit on one run of that role's
+# unit (TimeoutStartSec). Unset keeps 3900 on every unit, byte-identical to
+# before. A project whose nightly battery outgrows 65 minutes raises it for
+# release alone, so the runner's own gate timeout fires before systemd kills
+# the run. Refused here, before anything is written.
+preflight_unit_timeouts() {
+  local role v
+  for role in $QUARTET_ROLES; do
+    v="$(jq_from_json "$CFG_JSON" -r --arg r "$role" '.[$r].unit_timeout_sec // empty')"
+    [ -z "$v" ] && continue
+    if ! [[ "$v" =~ ^[0-9]+$ ]] || [ "$v" -lt 600 ] || [ "$v" -gt 21600 ]; then
+      echo "invalid [$role] unit_timeout_sec: '$v' (want whole seconds, 600 to 21600)" >&2
+      return 2
+    fi
+  done
+}
+preflight_unit_timeouts || exit $?
+
 if [[ " $ROLES_LIST " == *" release "* && -f "$HOME/.config/shipyard/release-cpu.toml" ]]; then
   source "$QUARTET_DIR/agents/lib/toml-python.sh"
   cpu_python="$(toml_python_bin)" || exit 2
@@ -1661,6 +1679,8 @@ for role in $ROLES_LIST; do
     # The release role (tests + build) wants network; the others don't.
     unit_extras=""
     [ "$role" = "release" ] && unit_extras=$'Wants=network-online.target\nAfter=network-online.target\n'
+    # Validated by preflight_unit_timeouts before any write.
+    unit_timeout="$(jq_from_json "$CFG_JSON" -r --arg r "$role" '.[$r].unit_timeout_sec // 3900')"
     service_content="[Unit]
 Description=$desc
 ${unit_extras}
@@ -1670,7 +1690,7 @@ WorkingDirectory=$PROJECT_DIR
 ExecStart=/bin/bash $QUARTET_DIR/agents/$dir/runner.sh --project $PROJECT_DIR --mode $mode
 Environment=PATH=$SYSTEMD_CREW_PATH
 Environment=HOME=$HOME
-${quartet_env}TimeoutStartSec=3900
+${quartet_env}TimeoutStartSec=$unit_timeout
 "
   timer_content="[Unit]
 Description=$desc (timer)
