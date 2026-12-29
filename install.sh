@@ -2344,7 +2344,7 @@ if [ "$CFG_READ" != "$CFG" ]; then
 fi
 if [ -n "$LEVEL" ]; then
   echo "==> level $LEVEL ($LEVEL_NAME)"
-  [ "$LEVEL" = "0" ] || echo "  not shipped yet: the checks of level 1 and the deploys of level 2"
+  [ "$LEVEL" -lt 2 ] || echo "  not shipped yet: the deploys of level 2"
   if [ "$DRY_RUN" = "1" ]; then
     [ "$LEVEL" = "$LEVEL_BEFORE" ] || echo "  would set: [install] level = $LEVEL in $CFG"
     [ "$(registered_lines)" = "$(registry_line)" ] || echo "  would record this project in $PROJECT_REGISTRY"

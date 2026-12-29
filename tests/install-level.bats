@@ -96,7 +96,7 @@ no_crew_tools_path() {
   [ -L "$P/.claude/skills/bugfix" ]
   ! grep -q '^\[names\]' "$P/.agents/config.toml"
   [ -z "$(crew_timers)" ]
-  [[ "$output" == *"not shipped yet"* ]]
+  [[ "$output" != *"not shipped yet"* ]]
   run env PATH="$tools" QUARTET_DIR="$QUARTET_ROOT" "$tools/bash" "$QUARTET_ROOT/install.sh" --project "$P" --doctor
   ok
 }

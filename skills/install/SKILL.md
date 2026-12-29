@@ -90,7 +90,7 @@ can't infer. The genuinely project-specific forks:
 
 | Question | Wires to |
 |---|---|
-| **How much should run?** Levels 0 (skills only) to 5 (crew pull requests may merge when green). The checks of level 1 and the deploys of level 2 are not shipped yet; until then both install as level 0. Ask this first: at 0 to 2 no agent runs, so skip every crew question below. `docs/INSTALL.md`, "Automation levels" | `[install].level` (`--level` flag) |
+| **How much should run?** Levels 0 (skills only) to 5 (crew pull requests may merge when green). The deploys of level 2 are not shipped yet; until then it installs as level 1. Ask this first: at 0 to 2 no agent runs, so skip every crew question below. `docs/INSTALL.md`, "Automation levels" | `[install].level` (`--level` flag) |
 | **`--theme`** — display names for units/svc/notification voice: `plain` (role IDs verbatim), `spacetime` (five themed names), or `custom:d,b,r,m,s`. Role IDs underneath never change. | `[names]` block in config.toml (`--theme` flag) |
 | **Conventions** — the operator's stated taste the release critic grades against: LOC economy, dependency policy (new deps need justification?), naming, comment density. Ask explicitly; taste is not inferable. | `## Conventions` block in `.agents/release.md` |
 | **What is real usage here, and which project-relative directory contains its JSONL beacons?** | `[design].usage_path`; unset means `data/usage` |

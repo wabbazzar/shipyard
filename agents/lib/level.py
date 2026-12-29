@@ -6,8 +6,8 @@ and the crew runners all ask this file, so no two of them can disagree about who
 may commit or merge.
 
   0 guide   principles, skills and the gate file; nothing enforced or scheduled
-  1 gates   + commit, CI and landing gates (not shipped yet: installs as 0)
-  2 deploy  + verified deploys, drift alerts and rollback (not shipped yet: as 0)
+  1 gates   + commit, push, CI and landing gates
+  2 deploy  + verified deploys, drift alerts and rollback (not shipped yet: installs as 1)
   3 watch   + crew that watches and proposes (design, release, medic)
   4 build   + crew that opens pull requests (build, scribe); the owner merges code
   5 merge   + crew pull requests may merge when green
