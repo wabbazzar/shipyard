@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built; one item waits for the first run of the `browser` job on GitHub
 - **Priority:** medium
 - **Type:** feature
 - **Estimated Points:** 8 across 2 phases (each ≤5)
@@ -51,8 +51,13 @@ sideways scrolling with a measurement that cannot fail on emulated phones.
 
 ## Definition of Done
 
-- [ ] Every rule has a page that triggers it and nothing else. One clean page,
+- [x] Every rule has a page that triggers it and nothing else. One clean page,
       full of known false alarms, triggers nothing at 320, 390 and 1280 wide.
-- [ ] Switching a rule off makes its test fail.
+- [x] Switching a rule off makes its test fail.
 - [ ] CI runs the browser tests in a real browser and fails if it is missing.
-- [ ] Run against the running apps read-only; real findings are listed.
+      The job is written, and its test command was run here with `CI=true`: it
+      passes with a browser and fails without one. Tick this after the job's
+      first run on GitHub.
+- [x] Run against the running apps read-only; real findings are listed.
+      15 apps, 372 page views. The list is in the build report and not here: it
+      names pages of private apps, and this repository is public.
