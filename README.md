@@ -147,6 +147,7 @@ notifications, environment compatibility names, and release security. The
 ```text
 agents/     role prompts, runners, and shared shell library
 skills/     project-installable workflow skills
+kit/        small tools a project's own checks can call
 dashboard/  private operator dashboard (read-only unless actions are enabled)
 docs/       operator, architecture, and contributor documentation
 scripts/    installation, validation, and maintenance tools

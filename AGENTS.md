@@ -17,6 +17,7 @@ Available skills:
 - ui-design — `.agents/skills/ui-design/SKILL.md`
 - eda — `.agents/skills/eda/SKILL.md`
 - bug-audit — `.agents/skills/bug-audit/SKILL.md`
+- llm-eval — `.agents/skills/llm-eval/SKILL.md`
 
 ## Worktree hygiene — MANDATORY
 

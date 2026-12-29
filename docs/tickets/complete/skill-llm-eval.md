@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** medium
 - **Type:** feature
 - **Estimated Points:** 5 in 1 phase
@@ -41,7 +41,15 @@ way, and none records which model, prompt or cases produced a score.
 
 ## Definition of Done
 
-- [ ] Skipped, missing, expired, malformed and failed results each give their own
+- [x] Skipped, missing, expired, malformed and failed results each give their own
       non-zero exit and message.
-- [ ] No test calls a model.
-- [ ] The deck regenerates identically and all skill counts agree.
+- [x] No test calls a model.
+- [x] The deck regenerates identically and all skill counts agree.
+
+As built: the release runner reads the file, not the release model, so
+`agents/release/runner.sh` changed too. It does so in daily runs, and only when
+`[release] llm_eval_result` names the file. A skip lets the run pass until its last
+day and is shown as a skip. Every other result that is not a pass fails the run.
+
+Not tried yet: the skill has not been used to build an eval for a real app, because
+that needs paid model calls.

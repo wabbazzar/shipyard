@@ -190,7 +190,7 @@ run_install() {
   run_install
   run run_install --relink
   [ "$status" -eq 0 ]
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit llm-eval; do
     [ -L "$PROJ/.claude/skills/$s" ]
     [ -L "$PROJ/.agents/skills/$s" ]
     echo "$output" | grep -q "ok: $s"

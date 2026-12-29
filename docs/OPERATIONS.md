@@ -197,7 +197,10 @@ and exits 1. The request is any JSON object; `project`, `about`, `kind` and
 
 Release can opt into its daily dependency, header, and recent-secret sweep via
 `[release.security]`. A blocking gate and `verify_gate` can require the real
-test/typecheck commands after the model verdict. The exact role behavior and
+test/typecheck commands after the model verdict. With `[release] llm_eval_result`
+set, the runner also checks the project's LLM eval, so an eval that was skipped
+or never ran cannot be reported as a pass
+([config keys](INSTALL.md#l3--project-config)). The exact role behavior and
 config semantics are in [the Release role](../agents/release/role.md).
 
 ## Notifications and environment variables

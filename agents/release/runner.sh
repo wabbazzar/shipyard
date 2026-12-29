@@ -172,7 +172,8 @@ if [ "$CHECK_CONFIG" -eq 1 ]; then
       blocking_gate:($cfg.release.blocking_gate // null),
       budgets:{budget_tokens_daily:($cfg.release.budget_tokens_daily // 1000000),
                wall_clock_sec:$wall, hook_wall_clock_sec:$hookwall}}
-    + (if $cpu then {cpu:$cpu} else {} end)'
+    + (if $cpu then {cpu:$cpu} else {} end)
+    + (if $cfg.release.llm_eval_result then {llm_eval_result:$cfg.release.llm_eval_result} else {} end)'
   exit 0
 fi
 
@@ -615,6 +616,28 @@ if [ "$BLOCKING_GATE_ACTIVE" -eq 1 ]; then
   mv -f -- "$_bg_tmp" "$WORK_RESULT_FILE"
 fi
 
+# ---- LLM eval ([release] llm_eval_result; unset = today's behavior) ---------
+# The runner reads the eval's result file itself, after the model and any
+# blocking gate, so an eval that was skipped or never ran cannot be reported
+# green. Only a skip that is still in date lets the run pass, shown as a skip.
+LLM_EVAL_NOTE=""
+LLM_EVAL_RESULT="$(jq_from_json "$CFG_JSON" -r '.release.llm_eval_result // empty')"
+if [ "$MODE" = "daily" ] && [ -n "$LLM_EVAL_RESULT" ]; then
+  LLM_EVAL_DAYS="$(jq_from_json "$CFG_JSON" -r '.release.llm_eval_max_age_days // 7')"
+  LLM_EVAL_OUT="$(python3 "$QUARTET_DIR/kit/evals/eval-result.py" check "$LLM_EVAL_RESULT" \
+    --max-age-days "$LLM_EVAL_DAYS" 2>&1)"
+  LLM_EVAL_RC=$?
+  echo "$LLM_EVAL_OUT" >> "$LOG_FILE"
+  LLM_EVAL_NOTE="LLM eval: ${LLM_EVAL_OUT##*$'\n'}"
+  if _le_json="$(jq --argjson rc "$LLM_EVAL_RC" --arg note "$LLM_EVAL_NOTE" '
+      .llmEval = {pass: ($rc == 0), exitCode: $rc, message: $note}
+      | if $rc == 0 or $rc == 3 then . else
+          .pass = false | .errors = (([.errors, $note] | flatten) - [null])
+        end' "$WORK_RESULT_FILE" 2>/dev/null)"; then
+    printf '%s\n' "$_le_json" > "$WORK_RESULT_FILE"
+  fi
+fi
+
 # Determine pass/fail from result.json (caller-written).
 if [ -s "$WORK_RESULT_FILE" ]; then
   PASS="$(jq -r '.pass // false' "$WORK_RESULT_FILE" 2>/dev/null || echo false)"
@@ -771,6 +794,7 @@ elif [ "$INCOMPLETE" -eq 1 ]; then
 else
   RUN_CLASS="actionable"; RUN_CAUSE="gate_failure"
 fi
+[ -z "$LLM_EVAL_NOTE" ] || SUMMARY="$LLM_EVAL_NOTE"$'\n'"$SUMMARY"
 RUN_EPISODE="$(agent_episode "$PROJECT_NAME" "$ROLE" "$MODE" "$RUN_CAUSE" "$WORK_RESULT_FILE")"
 
 # Matching-mode runs publish exactly once, after reconciliation, with a

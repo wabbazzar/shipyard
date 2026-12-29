@@ -38,7 +38,7 @@ run_install() {
 @test "dry-run announces Claude/Hermes and Codex skill links + gates.md drop, writes nothing" {
   run run_install --dry-run
   [ "$status" -eq 0 ]
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit llm-eval; do
     echo "$output" | grep -q "would symlink: $PROJ/.claude/skills/$s"
     echo "$output" | grep -q "would symlink: $PROJ/.agents/skills/$s"
   done
@@ -55,7 +55,7 @@ run_install() {
 @test "real run symlinks every skill into both discovery roots and drops gates.md" {
   run run_install
   [ "$status" -eq 0 ]
-  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit; do
+  for s in polish-ticket execute-ticket coverage-audit write-ticket bugfix feature shipyard ui-design eda bug-audit llm-eval; do
     [ -L "$PROJ/.claude/skills/$s" ]
     [ "$(readlink -f "$PROJ/.claude/skills/$s")" = "$(readlink -f "$QUARTET_ROOT/skills/$s")" ]
     [ -f "$PROJ/.claude/skills/$s/SKILL.md" ]   # resolves to a real skill

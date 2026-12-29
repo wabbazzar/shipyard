@@ -67,6 +67,7 @@ _install() {
   grep -q '.agents/skills/write-ticket/SKILL.md'   "$p/AGENTS.md"
   grep -q '.agents/skills/ui-design/SKILL.md'      "$p/AGENTS.md"
   grep -q '.agents/skills/bug-audit/SKILL.md'      "$p/AGENTS.md"
+  grep -q '.agents/skills/llm-eval/SKILL.md'       "$p/AGENTS.md"
   [ -L "$p/.agents/skills/eda" ]
   [ -L "$p/.claude/skills/eda" ]
   # CWD guarantee: the unit runs with WorkingDirectory at the project root, so

@@ -124,6 +124,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles, which needs a level. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
 | `[install].paused` | Switch a project's **scheduled** crew off on purpose while keeping its skills installed. `install.sh` refuses to write or enable any job (exit 2, even `--dry-run`); Doctor reports only jobs or a shoulder watcher that are *still* enabled, never the intentionally absent ones. Disable the live timers yourself when you set it (`systemctl --user disable --now <project>-*.timer <project>-<release>-watch.service`); remove the key to reinstall | `false` |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
+| `[release].llm_eval_result`, `.llm_eval_max_age_days` | The result file a project's LLM eval writes, relative to the project (see the `llm-eval` skill). Every daily release run checks it and puts the outcome first in its report. A missing, malformed, unfinished or failed result, a skip past its date, or a pass older than `llm_eval_max_age_days` fails the run. A skip still in date is shown as a skip and lets the run pass. Hook runs do not read it | unset: nothing is read. The age limit is a whole number of days, `7` when unset |
 | `[scribe].publish` | Where a nightly scribe commit goes: `local` (stays on the trunk checkout), `push` (straight to trunk), or `pr` (moved to a `scribe/<utc-stamp>` branch, pushed, opened as a PR with Acceptance/Verification evidence; the trunk checkout is reset back with `git reset --keep` so unrelated local edits survive; older open `scribe/*` PRs are closed as superseded). A fleet PR watcher then merges it when CI is green. Checked before the run starts: with `push` or `pr`, a checkout that is not on trunk skips the run (`job.end status=skipped reason=not_on_trunk`, nothing written); with `pr`, a local trunk ahead of origin keeps the refresh as a local trunk commit (`commit_outcome=committed_local_trunk_ahead`) so it ships with the trunk it documents. With `auto_commit`, content paths that already hold uncommitted edits skip the run (`reason=content_paths_dirty`), and a run whose output does not land (lifecycle gate or commit failed) has that output saved as `<result_dir>/<unit>-uncommitted.patch` and the content paths restored, so a run never leaves the tree dirtier than it found it | unset → `push` if the legacy `auto_push = true`, else `local` |
 | `[memory].mode`, `[memory].ledger` | Opt a project into diff-associated historical-rule retrieval while keeping its ledger project-owned | absent/off; initialize advisory with `shipyard memory init`, validate before use, and promote to `required` only after replay |
 
@@ -147,13 +148,13 @@ grades against. Asked for at install time; never inferred.
 `<project>/.claude/skills/` for Claude/Hermes (both symlink into
 `<harness>/skills/`), plus the root `AGENTS.md` bridge.
 **What:** `write-ticket`, `bugfix`, `feature`, `polish-ticket`, `execute-ticket`,
-`coverage-audit`, `shipyard`, `ui-design`, `eda`, `bug-audit` — **the same files
-agents load headless and humans invoke in-session.** The installer creates the `AGENTS.md`
-bridge when absent and never rewrites an existing one's content, apart from the
-managed worktree hygiene section (see [Repair](#repair-relink)); a core upgrade therefore reaches both discovery
-roots without an agent-only fork. Shipyard guarantees repository-local
-discovery, not registration or labeling in a host-managed/global skill-picker
-UI.
+`coverage-audit`, `shipyard`, `ui-design`, `eda`, `bug-audit`, `llm-eval` —
+**the same files agents load headless and humans invoke in-session.** The
+installer creates the `AGENTS.md` bridge when absent and never rewrites an
+existing one's content, apart from the managed worktree hygiene section (see
+[Repair](#repair-relink)); a core upgrade therefore reaches both discovery roots
+without an agent-only fork. Shipyard guarantees repository-local discovery, not
+registration or labeling in a host-managed/global skill-picker UI.
 
 `eda` keeps exploratory analysis evidence-first and reproducible: typed column
 profiles, distributions and relationships, feature recommendations,
@@ -175,6 +176,13 @@ proposal drafts into a ticket the same way, no agent-only fork.
 lists in `.agents/bug-audit/probes.md`, files the hits that reproduce as tickets,
 and names every probe that did not run. It changes no code. Start it in a session
 or from a job of your own; no crew job runs it.
+
+`llm-eval` tests a feature where a model writes the answer, such as a chat. It
+says how to write the cases, grade them in code, repeat them, compare them with a
+baseline and cap the cost. The project keeps its own in `.agents/llm-eval/`. The
+eval ends in a result file, and
+`python3 <harness>/kit/evals/eval-result.py check FILE` exits 0 only for a
+finished, complete and recent pass.
 
 A project may keep its own skill under one of these names. When either skills
 folder holds a real folder with that name, install, `--relink` and skill updates

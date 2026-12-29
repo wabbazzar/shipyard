@@ -1,7 +1,7 @@
 {
   "meta": {
     "updated": "2026-12-29",
-    "ticket": "citadel:docs/tickets/complete/skill-bug-audit.md",
+    "ticket": "citadel:docs/tickets/complete/skill-llm-eval.md",
     "repo": "https://github.com/wabbazzar/shipyard",
     "note": "The data behind this deck — the crews, the skills each inherits, and the decisions that shaped them. Generated from the skill files themselves, so it can't drift from the system it describes."
   },
@@ -180,6 +180,13 @@
           "source": "shipyard/skills/eda — analytical evidence review rubric",
           "summary": "Audit whether analytical claims survive value-level and rendered checks.",
           "detail": "Checks backing-value agreement, missing-data policy, leakage and collinearity handling, effect and uncertainty reporting, multiplicity, non-causal language, and honest unavailable states. UI-bearing analyses also require contrast, focus, scrolling, and responsive viewport proof."
+        },
+        {
+          "name": "llm-eval",
+          "disposition": "new · shared",
+          "source": "shipyard/skills/llm-eval — how to test a feature where a model writes the answer",
+          "summary": "Shows whether the app's model answers still hold up, and when nobody checked.",
+          "detail": "Cases come from real failures and are graded in code, with a second model only where code cannot decide. Each case runs several times, is compared with a stored baseline, and the whole run stays under a cost cap.\n\nThe eval ends in a result file that counts as a pass only when it is finished, complete and recent. With [release] llm_eval_result set, the nightly runner reads that file itself. A missing, old, broken or failed result fails the run. A skip that a person agreed to is shown as a skip until its last day, never as a pass."
         },
         {
           "name": "shoulder-mode critic",
@@ -607,6 +614,15 @@
         "label": "bug-audit",
         "roles": [
           "human"
+        ],
+        "kind": "shared"
+      },
+      {
+        "id": "llm-eval",
+        "label": "llm-eval",
+        "roles": [
+          "human",
+          "release"
         ],
         "kind": "shared"
       },
