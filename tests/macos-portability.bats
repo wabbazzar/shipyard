@@ -77,6 +77,7 @@ paths.extend((root / "agents/lib").glob("*.sh"))
 paths.extend((root / "agents").glob("*/runner.sh"))
 paths.extend((root / "agents/release").glob("critic-*.sh"))
 paths.extend((root / "scripts").glob("*.sh"))
+paths.extend((root / "kit").rglob("*.sh"))
 
 bash4_case = re.compile(r"\$\{[^}\n]+\^(?:\^)?\}")
 gnu_relative_date = re.compile(r"\bdate\b[^\n]*\s-d\s")
@@ -92,6 +93,23 @@ if violations:
     raise SystemExit(1)
 PY
   [ "$status" -eq 0 ]
+}
+
+@test "the syntax gate catches a broken script anywhere, with or without an extension" {
+  local repo="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$repo/scripts" "$repo/kit/hooks"
+  cp "$QUARTET_ROOT/scripts/check-syntax.sh" "$repo/scripts/"
+  git -C "$repo" init -q
+  run bash "$repo/scripts/check-syntax.sh"
+  [ "$status" -eq 0 ]
+  local broken
+  for broken in kit/deep.sh kit/hooks/pre-push kit/tool.py; do
+    printf '#!/bin/bash\nif then (\n' >"$repo/$broken"
+    run bash "$repo/scripts/check-syntax.sh"
+    echo "$broken: $output"
+    [ "$status" -eq 1 ]
+    rm "$repo/$broken"
+  done
 }
 
 @test "launchd interpreter parses every shipped shell entrypoint" {

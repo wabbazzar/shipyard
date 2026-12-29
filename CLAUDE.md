@@ -52,7 +52,7 @@ agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   nine shared skills + install skill + gates template
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
-tests/                    bats suite (1155 tests)
+tests/                    bats suite (1156 tests)
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ```
 
@@ -62,12 +62,12 @@ docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 bats tests/                      # full suite, ~80s, no network/LLM (PATH shims)
 bash scripts/leak-check.sh       # no owner/machine-specific data (also a pre-commit hook)
 bash scripts/check-deck-fresh.sh # docs/shipyard-data.json regenerates byte-identical
-bash -n install.sh agents/lib/*.sh agents/*/runner.sh .githooks/pre-commit scripts/*.sh   # syntax
+bash scripts/check-syntax.sh     # every tracked shell and Python file parses
 node scripts/check-deck-render.mjs   # optional; exit 3 = playwright absent, not a failure
 ```
 
-CI (`.github/workflows/checks.yml`) runs git-identity, leak-check, `bash -n` +
-`py_compile`, deck-fresh (+ deck-complete), ticket-lifecycle, and bats on push
+CI (`.github/workflows/checks.yml`) runs git-identity, leak-check,
+check-syntax, deck-fresh (+ deck-complete), ticket-lifecycle, and bats on push
 to main and every PR. `core.hooksPath=.githooks`
 is set locally, so leak-check blocks commits with a home path, private email,
 or key-shaped string. If you need a literal example of a forbidden pattern, end
@@ -136,7 +136,7 @@ repoint the fleet (a clone did, 2026-12-06). The live-tree reason below still
 stands.
 
 So: **commit to `main`, in this checkout, in small verified steps.** Every gate
-still applies per commit (`bats tests/`, leak-check, deck-fresh, `bash -n`);
+still applies per commit (`bats tests/`, leak-check, deck-fresh, check-syntax);
 "no branches" is not "no gates", and a red gate still never gets committed.
 
 **Two agents at once → coordinate, don't isolate.** Check `git status` and
