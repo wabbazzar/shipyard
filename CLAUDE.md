@@ -54,7 +54,7 @@ skills/                   the shared skills + install skill + gates template
 kit/evals/eval-result.py  does an LLM eval's result file count as a pass?
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
-tests/                    bats suite (1225 tests)
+tests/                    bats suite (1279 tests)
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ```
 
