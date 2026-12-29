@@ -159,6 +159,15 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
   grep -qF 'stash@{0}: WIP on main' "$NOTIFY_LOG"
 }
 
+@test "level 3: a commit on a checkout that was already on no branch is reported" {
+  project 3; git -C "$P" checkout -q --detach
+  model_runs 'git commit -q --allow-empty -m crew'
+  run run_runner design "$P"
+  cat "$BATS_TEST_TMPDIR/said" "$NOTIFY_LOG"
+  [ "$(git -C "$P" log -1 --format=%s)" = "crew" ]
+  [ "$(grep -c "the checkout changed during a crew run" "$NOTIFY_LOG")" -eq 1 ]
+}
+
 @test "level 3: a gate command that switches the checkout is reported too" {
   project 3; git -C "$P" branch other
   printf '\n[release.blocking_gate]\nresult_key = "suite"\ncommand = "git checkout -q other"\ntimeout_sec = 30\nmodes = ["daily"]\n' >>"$P/.agents/config.toml"

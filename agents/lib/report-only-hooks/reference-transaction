@@ -7,7 +7,14 @@ while read -r _ new ref; do
     refs/heads/*) ;;
     # A stash is allowed: when it is refused, the `git stash pop` that follows
     # takes the owner's own.
-    refs/stash|HEAD) "$(dirname "$0")/note-change"; continue ;;
+    refs/stash) "$(dirname "$0")/note-change"; continue ;;
+    # Newer git also sets the HEAD of a new worktree from here. Git holds a lock
+    # on the checkout's own while that one changes (reftable has no such file).
+    HEAD)
+      if [ -e "${SHIPYARD_GIT_DIR:-}/HEAD.lock" ] || [ -d "${SHIPYARD_GIT_DIR:-}/reftable" ]; then
+        "$(dirname "$0")/note-change"
+      fi
+      continue ;;
     *) continue ;;
   esac
   # A branch may catch up with its remote, or be written with the value it
