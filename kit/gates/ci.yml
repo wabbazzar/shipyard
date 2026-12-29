@@ -1,0 +1,27 @@
+# The checks of the Git hooks again, for commits that were made without them: the
+# secret scan over every tracked file and every new commit, a test for every bug
+# fix, then typecheck and test_cmd from .agents/config.toml. Shipyard writes this
+# file once and does not change it. Add what your tests need before the last step.
+name: shipyard-gates
+on:
+  pull_request:
+  push:
+    branches: ["__TRUNK__"]
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install packages
+        if: hashFiles('package-lock.json') != ''
+        run: npm ci
+      - name: gates
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: python3 scripts/shipyard-gates.py ci --base "$BASE"

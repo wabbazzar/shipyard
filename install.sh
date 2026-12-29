@@ -219,6 +219,20 @@ ROLES_LIST="${AGENTS//,/ }"
 PROJECT_DIR="$(cd "$PROJECT_DIR" 2>/dev/null && pwd)" || \
   { echo "project_dir not found: $PROJECT_DIR" >&2; exit 2; }
 
+# The checks of level 1 and up run on commits, so they need a whole repository.
+require_repo_top() {
+  local top
+  top="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>&1)" || {
+    echo "install: level 1 and up check commits, but Git cannot use $PROJECT_DIR ($top). If it is not a repository yet, run git init there first, or use --level 0." >&2
+    exit 2
+  }
+  [ "$(cd "$top" && pwd -P)" = "$(cd "$PROJECT_DIR" && pwd -P)" ] || {
+    echo "install: $PROJECT_DIR is a folder inside a Git repository. Level 1 and up check the whole repository: install on its top folder, $top." >&2
+    exit 2
+  }
+}
+case "$LEVEL_ARG" in [1-5]) require_repo_top ;; esac
+
 CFG="$PROJECT_DIR/.agents/config.toml"
 # A first install without a crew needs only the project's name. The new config
 # is a scratch file until every check has passed, so a refusal leaves nothing.
@@ -922,6 +936,8 @@ run_doctor() {
        [ "$identity_local_email" != "$identity_canonical_email" ]; then
       emit "identity: local user.email does not match canonical email"
     fi
+    # The gate hooks run the folder they replaced.
+    case "$identity_hooks" in */shipyard-hooks) identity_hooks="$(gate_git config --local --get shipyard.previousHooksPath)" ;; esac
     [ "$identity_hooks" = ".githooks" ] ||
       emit "identity: core.hooksPath must be .githooks"
   fi
@@ -1319,6 +1335,9 @@ run_doctor() {
   done
   exec 3<&-
 
+  # (n) the commit, push and CI checks of level 1 and up.
+  doctor_gate_kit
+
   if [ "$findings" -eq 0 ]; then
     echo "doctor: $PROJECT_NAME crew install clean" >&2
     return 0
@@ -1388,6 +1407,7 @@ run_uninstall() {
     done
   done
 
+  remove_gates
   if [ "$DRY_RUN" = "0" ]; then unregister_project
   elif [ -n "$(registered_lines)" ]; then echo "  would remove: this project's line in $PROJECT_REGISTRY"; fi
 
@@ -1657,6 +1677,277 @@ doctor_principles() {
   done
 }
 
+# ---------- gate kit (level 1 and up) ---------------------------------------
+# kit/gates/shipyard-gates.py does the checking. One copy goes to scripts/, for
+# CI and other machines. One goes with the hooks into <git dir>/shipyard-hooks,
+# which every worktree shares and no branch can change. Git runs hooks from one
+# folder only, so these also run the project's own: from the folder that
+# core.hooksPath named before (kept as shipyard.previousHooksPath), or else from
+# <git dir>/hooks.
+GATE_KIT="$QUARTET_DIR/kit/gates"
+GATE_SCRIPT="scripts/shipyard-gates.py"
+GATE_WORKFLOW=".github/workflows/shipyard-gates.yml"
+
+gates_on() { [ "$(jq_from_json "$CFG_JSON" -r '._shipyard_level.gates // false')" = "true" ]; }
+gate_git() { git -C "$PROJECT_DIR" "$@" 2>/dev/null; }
+# What the configuration files say. A crew run that may not commit has another
+# folder in its environment; that one is not the project's.
+gate_hooks_path() { (unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS; gate_git config "$@" --get core.hooksPath); }
+gate_folder() { (cd "$PROJECT_DIR" && cd "$1" 2>/dev/null && pwd -P); } # absolute, links resolved
+gate_hooks_dir() { printf '%s/shipyard-hooks\n' "$(gate_folder "$(gate_git rev-parse --git-common-dir)")"; }
+
+gate_own_hooks() { # the folder with the project's own hooks
+  local path
+  path="$(gate_hooks_path --type=path)"
+  case "$path" in */shipyard-hooks) path="$(gate_git config --type=path --get shipyard.previousHooksPath)" ;; esac
+  [ -n "$path" ] || path="$(gate_git rev-parse --git-common-dir)/hooks"
+  case "$path" in /*) printf '%s\n' "$path" ;; *) printf '%s/%s\n' "$PROJECT_DIR" "$path" ;; esac
+}
+
+gate_other_hooks() { # the names of the project's own hooks that are not one of the three gates
+  local file name
+  for file in "$(gate_own_hooks)"/*; do
+    name="${file##*/}"
+    case "$name" in pre-commit|commit-msg|pre-push|*[!a-z0-9-]*) continue ;; esac
+    if [ -f "$file" ] && [ -x "$file" ]; then printf '%s\n' "$name"; fi
+  done
+}
+
+# gate_hooks_mode — "managed": Shipyard's hooks go in. "project": the project
+# manages its own. [gates] hooks decides. Unset, a project that has chosen a
+# hooks folder of its own manages it.
+gate_hooks_mode() {
+  local mode path
+  mode="$(jq_from_json "$CFG_JSON" -r '.gates.hooks // empty')"
+  path="$(gate_hooks_path --local --includes --type=path)"
+  if [ -z "$mode" ]; then
+    mode=managed
+    case "$path" in
+      */shipyard-hooks) ;;
+      "") if [ -d "$PROJECT_DIR/.githooks" ] || [ -d "$PROJECT_DIR/.husky" ]; then mode=project; fi ;;
+      *) [ "$(gate_folder "$path")" = "$(gate_folder "$(gate_git rev-parse --git-common-dir)/hooks")" ] || mode=project ;;
+    esac
+  fi
+  printf '%s\n' "$mode"
+}
+
+# gate_runs <file>... — whether one of these files runs the gate script, itself
+# or through a .sh or .py file of the project that it names.
+gate_runs() {
+  local file script code
+  for file in "$@"; do
+    code="$(gate_code "$file")"
+    case "$code" in *shipyard-gates.py*) return 0 ;; esac
+    for script in $(grep -oE '[A-Za-z0-9_./-]+\.(sh|py)' <<<"$code"); do
+      case "$(gate_code "$PROJECT_DIR/$script"; gate_code "${file%/*}/$script")" in *shipyard-gates.py*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+# A script without comments, and without variables: "$ROOT/scripts/x.sh" names /scripts/x.sh.
+gate_code() { sed -E -e 's/(^|[[:space:]])#.*//' -e 's/\$[{]?[A-Za-z_]+[}]?//g' "$1" 2>/dev/null; }
+
+gate_uncovered_hooks() { # for a project that manages its own: the hooks that do not run the scan
+  local dir name
+  dir="$(gate_own_hooks)"
+  for name in pre-commit pre-push; do
+    # husky keeps what the project wrote one folder above the one that git reads.
+    if [ ! -x "$dir/$name" ] || ! gate_runs "$dir/$name" "${dir%/_}/$name"; then printf '%s\n' "$name"; fi
+  done
+}
+
+gate_config() {
+  git -C "$PROJECT_DIR" config --local "$@" || { echo "install: git config --local $* failed" >&2; exit 2; }
+}
+
+gate_put() { # <source> <dest> — install one executable file, whole or not at all
+  if cmp -s "$1" "$2" && [ -x "$2" ]; then echo "  unchanged: $2"; return 0; fi
+  if [ "$DRY_RUN" = "1" ]; then echo "  would write: $2"; return 0; fi
+  if mkdir -p "${2%/*}" && cp "$1" "$2.new" && chmod 755 "$2.new" && mv -f "$2.new" "$2"; then
+    echo "  wrote:     $2"
+  else
+    echo "install: cannot write $2" >&2; exit 2
+  fi
+}
+
+gate_drop() { # <file> — remove it, and its folder when that is now empty
+  if [ "$DRY_RUN" = "1" ]; then echo "  would remove: $1"; return 0; fi
+  rm -f "$1" && echo "  removed: $1"
+  rmdir "${1%/*}" 2>/dev/null || true
+}
+
+# preflight_gates — refuse what the gates cannot work with, before any write.
+# The gate script checks [gates] itself, so the two cannot disagree.
+preflight_gates() {
+  local said
+  gates_on || return 0
+  require_repo_top
+  said="$(cd "$PROJECT_DIR" && "$(toml_python_bin)" "$GATE_KIT/shipyard-gates.py" secrets --staged 2>&1)"
+  if [ $? -eq 2 ]; then printf '%s\n' "$said" >&2; return 2; fi
+}
+
+write_gate_hooks() {
+  local dir name current
+  dir="$(gate_hooks_dir)"
+  gate_put "$GATE_KIT/shipyard-gates.py" "$dir/shipyard-gates.py"
+  for name in pre-commit commit-msg pre-push $(gate_other_hooks); do gate_put "$GATE_KIT/hooks/shim" "$dir/$name"; done
+  current="$(gate_hooks_path)"
+  [ "$current" != "$dir" ] || return 0
+  if [ "$DRY_RUN" = "1" ]; then echo "  would set: git config core.hooksPath $dir"; return 0; fi
+  # The old folder goes on record before git is pointed away from it.
+  case "$current" in
+    */shipyard-hooks) ;; # the repository was moved; what is on record still holds
+    "") gate_git config --local --unset-all shipyard.previousHooksPath || true ;;
+    *) gate_config --replace-all shipyard.previousHooksPath "$current" ;;
+  esac
+  gate_config --replace-all core.hooksPath "$dir"
+  echo "  git now runs the hooks in $dir, and through them those in $(gate_own_hooks)"
+}
+
+remove_gate_hooks() { # give git back the hooks folder it had, then remove ours
+  local dir file previous
+  dir="$(gate_hooks_dir)"
+  case "$(gate_hooks_path --local)" in
+    */shipyard-hooks)
+      previous="$(gate_git config --local --get shipyard.previousHooksPath)"
+      if [ "$DRY_RUN" = "1" ]; then
+        echo "  would set back: git config core.hooksPath ${previous:-(unset)}"
+      else
+        gate_config --unset-all core.hooksPath
+        # A folder from the user's own git config applies again without help.
+        if [ -n "$previous" ] && [ "$(gate_hooks_path)" != "$previous" ]; then
+          gate_config core.hooksPath "$previous"
+        fi
+        gate_git config --local --unset-all shipyard.previousHooksPath || true
+        echo "  git runs the hooks in $(gate_own_hooks) again"
+      fi
+      ;;
+  esac
+  [ -d "$dir" ] || return 0
+  for file in "$dir"/*; do
+    if grep -qs 'shipyard-gates.py' "$file"; then gate_drop "$file"; else echo "  kept (not Shipyard's): $file"; fi
+  done
+}
+
+write_gate_workflow() {
+  local file="$PROJECT_DIR/$GATE_WORKFLOW" trunk name
+  if gate_runs "$PROJECT_DIR"/.github/workflows/*.y*ml; then return 0; fi
+  if [ -e "$file" ]; then echo "  left alone: $GATE_WORKFLOW, which no longer runs the gates (delete it to get a new one)"; return 0; fi
+  trunk="$(jq_from_json "$CFG_JSON" -r '.branch // empty')"
+  [ -n "$trunk" ] || trunk="$(gate_git symbolic-ref --short refs/remotes/origin/HEAD)"
+  trunk="${trunk#origin/}"
+  for name in main master "$(gate_git symbolic-ref --short HEAD)"; do
+    if [ -z "$trunk" ] && gate_git show-ref -q --verify "refs/heads/$name"; then trunk="$name"; fi
+  done
+  [[ "$trunk" =~ ^[A-Za-z0-9._/-]+$ ]] || trunk=main
+  if [ "$DRY_RUN" = "1" ]; then echo "  would write: $file"; return 0; fi
+  if mkdir -p "${file%/*}" && sed "s|__TRUNK__|$trunk|" "$GATE_KIT/ci.yml" >"$file.new" && mv -f "$file.new" "$file"; then
+    echo "  wrote:     $file (for pull requests and pushes to $trunk; add what your tests need before its last step)"
+  else
+    echo "install: cannot write $file" >&2; exit 2
+  fi
+}
+
+# write_gates — at level 1 and up install the gates; at level 0 remove them;
+# with no level set, nothing.
+write_gates() {
+  local changed missing
+  [ -n "$LEVEL" ] || return 0
+  gates_on || { remove_gates; return 0; }
+  echo ""
+  echo "==> gates: commit, push and CI checks"
+  gate_put "$GATE_KIT/shipyard-gates.py" "$PROJECT_DIR/$GATE_SCRIPT"
+  if [ "$(gate_hooks_mode)" = "managed" ]; then
+    write_gate_hooks
+  else
+    remove_gate_hooks
+    if [ -n "$(gate_uncovered_hooks)" ]; then
+      echo "  this project manages its own hooks, so they were left alone. Add these lines to them:"
+      printf '    %s\n' "pre-commit: python3 $GATE_SCRIPT commit || exit \$?" \
+        "commit-msg: python3 $GATE_SCRIPT message \"\$1\" || exit \$?" \
+        "pre-push:   python3 $GATE_SCRIPT push \"\$@\" || exit \$?"
+    fi
+  fi
+  write_gate_workflow
+  changed="$(gate_git status --porcelain -uall -- "$GATE_SCRIPT" "$GATE_WORKFLOW" .agents/config.toml | cut -c4- | tr '\n' ' ')"
+  if [ -n "$changed" ]; then echo "  commit these, CI needs them: $changed"; fi
+  missing="$(jq_from_json "$CFG_JSON" -r '
+    . as $c | ["test_cmd", "typecheck"] | map(select(($c.gates[.] // $c.release[.] // "") == "")) | join(" or ")')"
+  if [ -n "$missing" ]; then
+    echo "  NOTE: $CFG has no $missing, so every push is blocked."
+    echo "        Add them under [gates]. If there is nothing to run, use \"true\"."
+  fi
+}
+
+remove_gates() { # what write_gates put in, except what the project changed or still calls
+  local workflow="$PROJECT_DIR/$GATE_WORKFLOW" script="$PROJECT_DIR/$GATE_SCRIPT" caller=""
+  gate_git rev-parse --git-dir >/dev/null || return 0
+  remove_gate_hooks
+  if [ -f "$workflow" ]; then
+    if cmp -s <(grep -v 'branches:' "$GATE_KIT/ci.yml") <(grep -v 'branches:' "$workflow"); then
+      gate_drop "$workflow"
+      [ "$DRY_RUN" = "1" ] || rmdir "$PROJECT_DIR/.github" 2>/dev/null || true
+    else
+      echo "  kept (not as Shipyard wrote it): $workflow"
+      caller="$GATE_WORKFLOW"
+    fi
+  fi
+  [ -f "$script" ] || return 0
+  # A hook that calls a script that is gone blocks every commit.
+  [ -n "$caller" ] || caller="$(gate_git grep --untracked -lF shipyard-gates.py -- . ":!$GATE_SCRIPT" ":!$GATE_WORKFLOW" | head -1)"
+  if [ -z "$caller" ] && gate_runs "$(gate_own_hooks)"/*; then caller="$(gate_own_hooks)"; fi
+  if [ -n "$caller" ]; then echo "  kept (still named in $caller): $script"; else gate_drop "$script"; fi
+}
+
+verify_gates() { # after an install: whether git now uses the hooks that went in
+  { gates_on && [ "$DRY_RUN" = "0" ] && [ "$(gate_hooks_mode)" = "managed" ]; } || return 0
+  [ "$(gate_hooks_path --type=path)" != "$(gate_hooks_dir)" ] || return 0
+  echo "  gates: NOT RUNNING, because git still uses the hooks in $(gate_hooks_path)."
+  echo "         This shows which file says so: git config --show-origin --get-all core.hooksPath"
+  return 1
+}
+
+doctor_gate_kit() { # findings for run_doctor
+  local dir name own
+  [ -n "$LEVEL" ] || return 0
+  if ! gate_git rev-parse --git-dir >/dev/null; then
+    ! gates_on || emit "gate kit: $PROJECT_DIR has no Git repository, so nothing checks its commits (run git init, then install.sh)"
+    return 0
+  fi
+  dir="$(gate_hooks_dir)"
+  own="$(gate_own_hooks)"
+  if ! gates_on; then
+    if [ "$(gate_hooks_path --type=path)" = "$dir" ]; then
+      emit "gate kit: level $LEVEL has no gates, but git still runs Shipyard's hooks (run install.sh)"
+    fi
+    return 0
+  fi
+  if [ ! -f "$PROJECT_DIR/$GATE_SCRIPT" ]; then
+    emit "gate kit: $GATE_SCRIPT is missing (run install.sh)"
+  elif ! cmp -s "$GATE_KIT/shipyard-gates.py" "$PROJECT_DIR/$GATE_SCRIPT"; then
+    emit "gate kit: $GATE_SCRIPT differs from Shipyard's (run install.sh, then commit it)"
+  fi
+  if [ "$(gate_hooks_mode)" = "project" ]; then
+    for name in $(gate_uncovered_hooks); do
+      emit "gate kit: $name in ${own%/_}, where git looks for it, does not run $GATE_SCRIPT (install.sh prints the line to add)"
+    done
+  elif [ "$(gate_hooks_path --type=path)" != "$dir" ]; then
+    emit "gate kit: git does not use the hooks in $dir (run install.sh)"
+  else
+    cmp -s "$GATE_KIT/shipyard-gates.py" "$dir/shipyard-gates.py" ||
+      emit "gate kit: the gate script beside the hooks in $dir is missing or out of date (run install.sh)"
+    for name in pre-commit commit-msg pre-push; do
+      cmp -s "$GATE_KIT/hooks/shim" "$dir/$name" && [ -x "$dir/$name" ] ||
+        emit "gate kit: $name in $dir is missing or changed (run install.sh)"
+    done
+    for name in $(gate_other_hooks); do
+      [ -x "$dir/$name" ] || emit "gate kit: ${own#"$PROJECT_DIR"/}/$name was added after the last install and does not run (run install.sh)"
+    done
+  fi
+  gate_runs "$PROJECT_DIR"/.github/workflows/*.y*ml ||
+    emit "gate kit: no workflow runs $GATE_SCRIPT (run install.sh)"
+}
+
 # run_relink — repair installer-owned skill links in both the Claude/Hermes and
 # Codex discovery roots that --doctor (check e) flags as drift, then create a
 # missing skill bridge (check f). These deterministic, reversible filesystem ops
@@ -1790,6 +2081,7 @@ fi
 if [ -n "$LEVEL" ] && { [ "$WIRE_SHOULDER" = "1" ] || [ "$SHOULDER_AUTO" = "true" ]; }; then
   preflight_shoulder || exit 2
 fi
+preflight_gates || exit $?
 
 if [[ " $ROLES_LIST " == *" release "* && -f "$HOME/.config/shipyard/release-cpu.toml" ]]; then
   source "$QUARTET_DIR/agents/lib/toml-python.sh"
@@ -2510,6 +2802,9 @@ echo ""
 echo "==> worktree hygiene rules"
 write_hygiene_sections || true
 
+# ---------- step 4.66: commit, push and CI checks ---------------------------
+write_gates
+
 # ---------- step 4.7: shoulder-mode wiring (opt-in) -------------------------
 # OFF unless `--wire-shoulder` or `[shoulder] auto_wire = true`. When off this
 # whole block is skipped, so no harness config, feedback authorization, env, or
@@ -2883,6 +3178,8 @@ for role in $ROLES_LIST; do
       ;;
   esac
 done
+
+verify_gates || all_ok=0
 
 remaining="$([ "$HAS_CREW" = "0" ] || crontab -l 2>/dev/null | grep -E "$CRON_PATTERN" || true)"
 if [ -n "$remaining" ]; then

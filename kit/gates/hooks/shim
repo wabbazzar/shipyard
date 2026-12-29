@@ -1,0 +1,3 @@
+#!/bin/sh
+# Shipyard put this here. It runs the project's own hook of this name, then the gate.
+exec python3 "${0%/*}/shipyard-gates.py" hook "${0##*/}" "$@"

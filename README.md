@@ -43,8 +43,8 @@ includes the ones before it.
 | Level | Adds |
 |---|---|
 | 0 guide | the development skills, the gate file and the working rules |
-| 1 gates | commit, CI and landing checks (not shipped yet: installs as level 0) |
-| 2 deploy | verified deploys with rollback (not shipped yet: installs as level 0) |
+| 1 gates | commit, push and CI checks: a secret scan, your typecheck and tests, and a test for every bug fix |
+| 2 deploy | verified deploys with rollback (not shipped yet: installs as level 1) |
 | 3 watch | agents that watch and propose: Design, Release and Medic. Git refuses their commits |
 | 4 build | agents that open pull requests: Build and Scribe |
 | 5 merge | crew pull requests may merge when their checks pass |
@@ -94,8 +94,9 @@ The installer is idempotent. Besides scheduler jobs and skill symlinks, it can
 add theme and ticket-lifecycle keys to your config, create missing scaffolding
 (`gates.md`, ticket folders, `AGENTS.md`), append `.gitignore` rules, and manage
 the worktree hygiene section in `CLAUDE.md` and `AGENTS.md`. With a level it also
-keeps the engineering principles in one of those two files. Existing prompts,
-data, and gates stay project-owned.
+keeps the engineering principles in one of those two files. From level 1 up it
+adds the gate script, a CI workflow, and Git hooks that run yours first. Existing
+prompts, data, and gates stay project-owned.
 For the full six-layer model, configuration reference, repair, and uninstall
 behavior, read [the installation guide](docs/INSTALL.md).
 

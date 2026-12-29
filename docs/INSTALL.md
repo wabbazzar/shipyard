@@ -18,8 +18,8 @@ the ones before it.
 | Level | Name | Adds | Scheduled roles |
 |---|---|---|---|
 | 0 | guide | engineering principles, skills, gate file, ticket folders, worktree rules | none |
-| 1 | gates | commit, CI and landing checks. Not shipped yet: installs as level 0 | none |
-| 2 | deploy | verified deploys, drift alerts, rollback. Not shipped yet: installs as level 0 | none |
+| 1 | gates | [commit, push and CI checks](#level-1-commit-push-and-ci-checks) | none |
+| 2 | deploy | verified deploys, drift alerts, rollback. Not shipped yet: installs as level 1 | none |
 | 3 | watch | agents that watch and propose | design, release, medic |
 | 4 | build | agents that open pull requests | all five |
 | 5 | merge | `can_merge` is on | all five |
@@ -28,7 +28,8 @@ the ones before it.
   the rest work as documented below.
 - **Levels 0 to 2 run no agents.** They need git, jq and Python 3.11+, and no
   `gh`, `claude`, scheduler, role prompts or existing config. On a repository
-  without `.agents/config.toml`, `--level 0` to `--level 2` creates it.
+  without `.agents/config.toml`, `--level 0` to `--level 2` creates it. From
+  level 1 up the project must be the top folder of its Git repository.
 - **Fewer roles:** `[install] agents = ["scribe"]` keeps only the listed roles
   of those the level allows. It needs a level, and `--agents` is refused next to
   one.
@@ -67,6 +68,50 @@ them in `.git/info/exclude`: each clone of the project runs the installer itself
 `agents/lib/level.py` is the only place these rules live. Levels are always
 written with their name, because `L0` to `L5` below are the configuration
 layers, which are something else.
+
+### Level 1: commit, push and CI checks
+
+One script does the checking, `scripts/shipyard-gates.py`. The installer copies
+it into the project. Commit it, so that CI and other machines have it too: it
+needs Python 3.11+ and no Shipyard checkout. Every install replaces it, so do not
+edit it, and leave it out of your formatter and linter.
+
+| When | What must be true |
+|---|---|
+| commit | nothing staged, and nothing in the message, looks like a secret. A `fix:` commit changes a test, or its message has a `No-test: <reason>` line |
+| push | no commit that the remote lacks holds a secret, not even one that a later commit removes. Then `typecheck` and `test_cmd` pass |
+| CI | the same, for every tracked file and every new commit |
+
+- **A check that cannot run blocks**, like one that fails. A missing `test_cmd`
+  or `typecheck` counts as one. A project with nothing to run says so:
+  `typecheck = "true"`.
+- **Findings** name the file, line and rule, never the text. To make an
+  exception, put `leak-allow` on the line, or add an entry such as
+  `"private-file:config/dev.pem"` to `[gates] allow`. The output counts
+  exceptions. Compressed files are not opened. CI also scans the files you had
+  before: `python3 scripts/shipyard-gates.py secrets` shows what it will find.
+- **Hooks you already have keep running**, before the gate, with the same
+  arguments and input. Git reads hooks from one folder only, so the installer
+  points `core.hooksPath` at `shipyard-hooks` inside the Git folder, and the
+  hooks there call yours. Level 0 and uninstall put the setting back. Git does
+  not copy hooks to a new clone: run the installer there too.
+- **A project that manages its own hooks** is left alone: `core.hooksPath` names
+  another folder, or there is a `.githooks` or `.husky`. Add these lines to them.
+  Doctor looks for the first and the last, in the hooks and in the `.sh` and
+  `.py` files that they name.
+
+  ```sh
+  python3 scripts/shipyard-gates.py commit || exit $?        # pre-commit
+  python3 scripts/shipyard-gates.py message "$1" || exit $?  # commit-msg
+  python3 scripts/shipyard-gates.py push "$@" || exit $?     # pre-push, before anything that reads stdin
+  ```
+
+- **CI** is `.github/workflows/shipyard-gates.yml`. The installer writes it only
+  when no workflow runs the script, and never changes it afterwards. Add what
+  your tests need. It is also what catches a commit made with `--no-verify`.
+- **A push connects twice**, because the script asks the remote what it has. Git
+  also keeps the connection open while the tests run, so keep `[gates] test_cmd`
+  to a few minutes.
 
 ## The layers
 
@@ -127,6 +172,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[design].failure_detail` | When `true`, a `claude_failed` design run adds `exit_code` and `cause` (`empty_output`, `stall_exhausted`, `timeout`, `exit_nonzero`) to `job.end` and appends the stderr to `tmp/<svc>-last-failure.log`, which later runs do not truncate | `false`: `job.end` and files are byte-identical to before |
 | `[explain].required`, `.about`, `.writer_attempts` | When `required = true`, every design proposal and medic repair proposal carries a plain-language `explain` object for the owner, accepted or refused by `agents/lib/explain.py`. `about` is one sentence on what the project is; `writer_attempts` bounds the rewrite calls. See [Operations](OPERATIONS.md#plain-language-explanations) | `false`: prompts, result files and events are as before. `about` falls back to `[design].north_star`; `writer_attempts` defaults to `2` |
 | `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles, which needs a level. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
+| `[gates].profile`, `.hooks`, `.allow`, `.test_cmd`, `.typecheck` | The [level 1 checks](#level-1-commit-push-and-ci-checks). `profile = "public"` also refuses home paths, email addresses, phone numbers and private host names. `hooks = "managed"` installs the Git hooks and `"project"` leaves them to you. `allow` lists exceptions as `"rule:file"`, where `*` matches anything. The two commands are what a push and CI run | `profile = "secrets"`; `hooks` is `managed` unless the project has a hooks folder of its own; no exceptions; the commands under `[release]`. A wrong `profile`, `hooks` or `allow` is refused before any write (exit 2) |
 | `[install].paused` | Switch a project's **scheduled** crew off on purpose while keeping its skills installed. `install.sh` refuses to write or enable any job (exit 2, even `--dry-run`); Doctor reports only jobs or a shoulder watcher that are *still* enabled, never the intentionally absent ones. Disable the live timers yourself when you set it (`systemctl --user disable --now <project>-*.timer <project>-<release>-watch.service`); remove the key to reinstall | `false` |
 | `[doctor].ignore` | Findings you have decided to accept, each by its exact text up to the dash: `ignore = ["fence: src/old/**", "orphan tests: tools"]`. It covers what `agents/lib/gate-audit.py` finds: the [doctor](#doctor--audit-what-an-install-owns) classes `fence`, `check`, `path`, `gates`, `unit env`, `orphan tests`, and `config` for a key nothing reads. An entry that matches no finding is itself a finding (class `ignore`), so the list cannot go stale | `[]`. A list of strings; anything else is a finding (class `audit`) |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
@@ -425,6 +471,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `shoulder` | (opt-in only — flagged only once a project has enabled shoulder mode) the capture hook not wired into the authoring harness's native config, the delivery env or watcher unit/plist missing or stale, or a Linux watcher whose configured reviewer cannot be found on its process PATH; refresh generated wiring with `install.sh --wire-shoulder` |
 | `memory` | (opt-in only) invalid ledger/config, unavailable embedding backend, absent/stale/corrupt derived index for active rules, or a degraded/stale/invalid latest exact-diff receipt; fix with the emitted validate/query/review action |
 | `lifecycle` | a ticket sitting in a folder its own `Status:` line contradicts — delegated to `scripts/ticket-lifecycle.sh --check` (a flat project with no lifecycle layout is not a finding) |
+| `gate kit` | (level 1 and up) `scripts/shipyard-gates.py` is missing or differs from Shipyard's; Git does not use the installed hooks, or the project's own do not run the scan; no workflow runs the script |
 | `hygiene` | `CLAUDE.md` or `AGENTS.md` lacks the current worktree hygiene section (`agents/lib/hygiene-section.md`); a git worktree whose directory is gone, or whose branch is already in trunk and which has sat clean and untouched for a day; any leftover stash. Work in progress in the main tree is not a finding |
 | `principles` | (only with a level) the project's copy of the engineering principles is missing or differs from `agents/lib/principles-section.md`, there is no `CLAUDE.md`, or one of the files cannot be read |
 | `fence` | a `[build] forbidden_paths` or `in_scope_paths` pattern that names a place where git tracks no file, usually because the code moved. Patterns for files that may turn up anywhere (`*.db`) and paths git ignores are not judged |
@@ -519,8 +566,9 @@ the twelve engineering principles in the project, under
 
 ## Uninstall
 
-Remove exactly the installer-owned surface (scheduler jobs + shared-skill
-symlinks); the config you wrote and your data are left in place:
+Remove exactly the installer-owned surface (scheduler jobs, shared-skill
+symlinks and the level 1 checks); the config you wrote and your data are left in
+place:
 
 ```bash
 install.sh --uninstall --project <project_dir> [--dry-run]
@@ -529,7 +577,9 @@ install.sh --uninstall --project <project_dir> [--dry-run]
 It disables + removes this project's systemd units or LaunchAgent plists,
 the release critic with its hook in the project's Claude settings included,
 removes the shared skill symlinks that resolve into `$QUARTET_DIR/skills`
-(a real dir or a symlink pointing elsewhere is left untouched), and prints
+(a real dir or a symlink pointing elsewhere is left untouched), gives Git back
+the hooks folder it had, and removes the gate script and its workflow. A workflow
+you changed stays, and so does the script while another file names it. It prints
 the deliberate leave-behind: `.agents/` (config, prompts, gates.md), `data/`,
 `tmp/`, and the sections it wrote in `CLAUDE.md` and `AGENTS.md`. `--dry-run`
 prints the identical plan without writing.

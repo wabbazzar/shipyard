@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 10 across 2 phases (each ≤5)
@@ -65,9 +65,25 @@ cannot run. That is the one to generalize.
 
 ## Definition of Done
 
-- [ ] `self-test` plants one example per rule and fails if any is missed.
-- [ ] A secret staged and then removed from the working copy is still caught. So
+Each item is a case in `tests/gate-kit.bats` or `tests/gate-kit-install.bats`.
+
+- [x] `self-test` plants one example per rule and fails if any is missed.
+- [x] A secret staged and then removed from the working copy is still caught. So
       is one added and removed in two unpushed commits.
-- [ ] A test command that exits 1 without printing anything blocks the push.
-- [ ] Installing over an existing `.git/hooks/pre-push` keeps that hook running.
-- [ ] Level 0 and unset installs contain none of this.
+- [x] A test command that exits 1 without printing anything blocks the push.
+- [x] Installing over an existing `.git/hooks/pre-push` keeps that hook running.
+- [x] Level 0 and unset installs contain none of this.
+
+## As built, where the text above left a choice
+
+- The hooks go into `shipyard-hooks` inside the Git folder, with their own copy of
+  the script, and `core.hooksPath` names that folder. A tracked hooks folder
+  would vanish, and the gates with it, on every branch that predates it.
+- The project's own hook of the same name runs first, then the gate. All shims
+  are one file. Hooks with other names, such as `post-commit`, get one too.
+- `[gates] allow = ["rule:file"]` was added, for files that cannot carry a
+  `leak-allow` marker.
+- A push skips only commits that the remote has at that moment, which it asks
+  the remote. Remote branches on record can be out of date, or belong to the
+  repository that the URL named before.
+- A missing `test_cmd` or `typecheck` is exit 2 (could not run), not 1.

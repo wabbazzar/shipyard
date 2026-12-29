@@ -53,6 +53,8 @@ agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   the shared skills + install skill + gates template
 kit/evals/eval-result.py  does an LLM eval's result file count as a pass?
 kit/browser/              layout audit: audit.mjs (rules), layout-audit.mjs (runner)
+kit/gates/                what level 1 copies into a project: the gate script,
+                          one shim for every Git hook, the CI workflow
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite (1317 tests)
