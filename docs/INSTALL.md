@@ -75,7 +75,8 @@ the ones before it.
 - **`can_merge` reports the decision; it does not merge.** Merging is done by
   whatever watches your pull requests. It should read `[install] level` from
   `.agents/config.toml` on the remote base branch, where a pull request cannot
-  raise it, and below level 5 leave crew pull requests to the owner.
+  raise it, and below level 5 leave crew pull requests to the owner, except those
+  that change only documentation.
 
 Projects with a level are listed in `~/.config/shipyard/projects`, which is how
 skill updates reach the ones that have no scheduler jobs.
@@ -109,8 +110,9 @@ edit it, and leave it out of your formatter and linter.
   It opens a pull request, waits for the checks and moves the trunk to that same
   commit. It needs `gh`, the GitHub CLI, signed in. Exit 0 landed, 1 the checks
   failed (it prints why; commit the repair on top and run it again), 2 could not
-  run, 3 still waiting, 4 rebase first. A pull request that the crew opened waits
-  for the owner below level 5: `land` then ends with 3.
+  run, 3 still waiting, 4 rebase first. Below level 5 a pull request that the crew
+  opened waits for the owner, and `land` ends with 3, unless it changes only
+  documentation: `README.md` and Markdown files under `docs/`.
 - **Straight to the trunk** may go the first push of a new repository and a push
   that only takes back earlier commits (`git revert`). `landing = "push"` under
   `[gates]` allows all of them, and so does a remote that is not on GitHub. The

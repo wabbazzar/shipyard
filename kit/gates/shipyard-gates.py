@@ -525,7 +525,7 @@ def land(settings, asked):
                     log = gh("run", "view", str(run["databaseId"]), "--repo", repo, "--log-failed", otherwise="").splitlines()
                     print(*(line.split("\t")[-1][:240] for line in log[-60:]), sep="\n")
             return 1
-        if not branch.startswith("land/") and trunk_level(trunk) != 5:
+        if not (branch.startswith("land/") or trunk_level(trunk) == 5 or documentation(trunk, commit)):
             print(f"land: {repo}#{number} passed its checks and waits for the owner to merge it on GitHub.")
             return 3
         if (stop := moved()) is not None:
@@ -538,6 +538,12 @@ def land(settings, asked):
         return stop
     print(f"land: {repo}#{number} is still waiting for its checks after {asked.minutes:g} minutes. Run this again to go on.")
     return 3
+
+
+def documentation(trunk, commit):
+    """Whether a commit changes only documentation. What steers agents, such as CLAUDE.md, is not that."""
+    names = git("diff", "--no-renames", "--name-only", "-z", f"origin/{trunk}...{commit}").decode(errors="replace").split("\0")[:-1]
+    return bool(names) and all(re.fullmatch(r"README\.md|docs/(?:.+/)?(?!CLAUDE\.md|AGENTS\.md)[^/]+\.md", name) for name in names)
 
 
 def clean_up(repo, number, branch):

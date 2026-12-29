@@ -188,6 +188,27 @@ head() { git rev-parse HEAD; }
   [ "$(trunk)" = "$(head)" ]
 }
 
+@test "below level 5 a crew lands documentation, and nothing next to it" {
+  export QUARTET_ROLE=build
+  mkdir -p docs/tickets/pending; echo "# a ticket" >docs/tickets/pending/7.md; echo hi >README.md
+  git add -A; git commit -qm "docs(tickets): 7"
+  land
+  [ "$status" -eq 0 ]
+  [ "$(trunk)" = "$(head)" ]
+  local file
+  # What steers agents is not documentation, and neither is a file moved into docs/.
+  for file in CLAUDE.md docs/build.sh .agents/build.md; do
+    echo x >"$file"; echo more >>docs/tickets/pending/7.md
+    git add -A; git commit -qm "docs: and $file"
+    land
+    [ "$status" -eq 3 ]
+    git reset -q --hard origin/main
+  done
+  git mv notes.txt docs/notes.md; git commit -qm "docs: move a file"
+  land
+  [ "$status" -eq 3 ]
+}
+
 @test "a pull request that someone closed, or that landed with a newer commit, ends the wait" {
   commit "add a thing"
   checks PENDING; touch "$HUB/closed"

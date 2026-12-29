@@ -137,7 +137,7 @@ def raw_events_for(project_dir, item_id):
 
 
 # ------------------------------------------------------------ ticket step ---
-def ticket_prompt(item):
+def ticket_prompt(item, by_level=False):
     proposal = {k: item.get(k) for k in ("id", "title", "type", "severity", "rationale")}
     return (
         "An owner-approved proposal needs a ticket. Use the write-ticket skill to write it, "
@@ -146,18 +146,20 @@ def ticket_prompt(item):
         "must contain this exact line so the queue can find it:\n"
         "- **Item**: `%s`\n"
         "Set `Status: Ready` only if no owner decision is open; otherwise leave it at a status "
-        "that says what is needed. Commit only the ticket file to the trunk branch and push.\n\n"
-        "Proposal:\n%s" % (item["id"], json.dumps(proposal, indent=1)))
+        "that says what is needed. Commit only the ticket file to the trunk branch and push.%s\n\n"
+        "Proposal:\n%s" % (item["id"], " If the push is refused, land the commit the way the message "
+                           "or this project's CLAUDE.md says." if by_level else "", json.dumps(proposal, indent=1)))
 
 
-def spawn(project_dir, prompt, logfile, timeout):
+def spawn(project_dir, prompt, logfile, timeout, role=None):
     script = (
         'source "%s/spawn.sh"; cd "$1"; '
         'spawn_model --harness "${BUILD_HARNESS:-claude}" --model "${BUILD_MODEL:-sonnet}" '
         '--provider "${BUILD_PROVIDER:-}" --prompt "$2" --log "$3" --timeout "$4" '
         '--skip-perms --json; exit "$SPAWN_RC"' % LIB)
+    env = dict(os.environ, QUARTET_ROLE=role) if role else None
     return subprocess.run(["bash", "-c", script, "_", project_dir, prompt, logfile,
-                           str(timeout)], capture_output=True, text=True).returncode
+                           str(timeout)], capture_output=True, text=True, env=env).returncode
 
 
 def write_ticket(project_dir, item, cfg, dry):
@@ -167,7 +169,9 @@ def write_ticket(project_dir, item, cfg, dry):
     append(project_dir, item["id"], "ticket_attempted", "queue", {}, dry)
     if dry:
         return
-    rc = spawn(project_dir, ticket_prompt(item), logfile, 1500)
+    # With a level, what this run lands is crew work, so the level decides who merges it.
+    by_level = bool(cfg.get("_shipyard_level"))
+    rc = spawn(project_dir, ticket_prompt(item, by_level), logfile, 1500, "build" if by_level else None)
     wi.sync(project_dir)
     state = {i["id"]: i for i in wi.reduce_events(
         wi.load_events(project_dir), os.path.basename(project_dir))["items"]}

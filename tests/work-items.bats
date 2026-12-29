@@ -192,6 +192,26 @@ ticket_write_grace_min = 0'
   [ "$(stub_calls claude)" = "$first" ]
 }
 
+@test "queue: with a level the ticket run counts as crew work, so what it lands follows the level" {
+  project 'ticket_trigger = "approval"
+ticket_write_grace_min = 0'
+  python3 "$WI" sync --project "$PROJ" --init
+  sleep 1
+  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  cp -R "$PROJ" "$BATS_TEST_TMPDIR/copy"
+  printf '#!/bin/sh\necho "role=${QUARTET_ROLE:-}" >>"%s"\nprintf "%%s\\n" "$@" >>"%s"\necho "{}"\n' \
+    "$BATS_TEST_TMPDIR/roles" "$BATS_TEST_TMPDIR/prompt" >"$SHIM_BIN/claude"; chmod +x "$SHIM_BIN/claude"
+  QUARTET_DIR="$QUARTET_ROOT" run python3 "$WQ" --root "$ROOT"
+  [ "$(cat "$BATS_TEST_TMPDIR/roles")" = "role=" ]
+  grep -q 'to the trunk branch and push\.$' "$BATS_TEST_TMPDIR/prompt"
+
+  rm -rf "$PROJ" "$BATS_TEST_TMPDIR/roles" "$BATS_TEST_TMPDIR/prompt"; mv "$BATS_TEST_TMPDIR/copy" "$PROJ"
+  printf '\n[install]\nlevel = 4\n' >>"$PROJ/.agents/config.toml"
+  QUARTET_DIR="$QUARTET_ROOT" run python3 "$WQ" --root "$ROOT"
+  [ "$(cat "$BATS_TEST_TMPDIR/roles")" = "role=build" ]
+  grep -q 'If the push is refused' "$BATS_TEST_TMPDIR/prompt"
+}
+
 @test "door: a repeat failure while the fix is in flight is counted, not reopened" {
   source "$QUARTET_ROOT/agents/lib/mentat-proposal.sh"
   PROJ="$BATS_TEST_TMPDIR/p"; mkdir -p "$PROJ/data"
