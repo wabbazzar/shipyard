@@ -1877,6 +1877,12 @@ write_gates() {
     echo "  NOTE: $CFG has no $missing, so every push is blocked."
     echo "        Add them under [gates]. If there is nothing to run, use \"true\"."
   fi
+  case "$(jq_from_json "$CFG_JSON" -r '.gates.landing // "pr"') $(gate_git config remote.origin.url)" in
+    "pr "*github.com*)
+      echo "  commits reach the trunk with: python3 $GATE_SCRIPT land"
+      command -v gh >/dev/null ||
+        echo "  NOTE: that needs gh, the GitHub CLI, signed in. Without it, set landing = \"push\" under [gates]." ;;
+  esac
 }
 
 remove_gates() { # what write_gates put in, except what the project changed or still calls

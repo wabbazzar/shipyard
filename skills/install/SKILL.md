@@ -123,7 +123,7 @@ load_config_json <dir>/.agents/config.toml | jq .
 Config keys the runners actually read (canonical role IDs; don't invent
 others): `project_name, project_dir, project_owner, branch, dev_port`;
 `[names]`; `[install].{level,agents,paused}`; `[install.timers]`; `[paths].{result_dir,worktree_dir,db}`;
-`[gates].{profile,hooks,allow,test_cmd,typecheck}` (level 1 and up);
+`[gates].{profile,hooks,landing,allow,test_cmd,typecheck}` (level 1 and up);
 `[design].{usage_path,...}`; `[explain].{required,about,writer_attempts}`;
 `[release].{test_cmd,typecheck,budget_hook,budget_daily,is_pwa,...}`;
 `[build].{in_scope_paths,forbidden_paths,fyi_log,budget,budget_incident,wall_clock_sec,allow_no_ci}`;

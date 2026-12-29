@@ -530,6 +530,21 @@ d="$(dirname "$(readlink -f "$0")")"; [ -f "$d/../config" ] || { echo "guard los
   inst --doctor; ok
 }
 
+@test "an install on GitHub says how commits land, and what that needs" {
+  commands
+  inst; ok
+  [[ "$output" != *"shipyard-gates.py land"* ]]
+  git -C "$P" remote set-url origin https://github.com/owner/app.git
+  inst; ok
+  [[ "$output" == *"shipyard-gates.py land"* && "$output" != *"NOTE: that needs gh"* ]]
+  rm "$SHIM_BIN/gh"
+  local dir tools="$BATS_TEST_TMPDIR/tools"; mkdir "$tools"
+  for dir in ${PATH//:/ }; do for tool in "$dir"/*; do
+    [ "${tool##*/}" = "gh" ] || [ -e "$tools/${tool##*/}" ] || ln -s "$tool" "$tools/" 2>/dev/null || true; done; done
+  PATH="$tools" inst; ok
+  [[ "$output" == *"NOTE: that needs gh"* ]]
+}
+
 @test "missing commands are named at install time" {
   inst --level 1; ok
   [[ "$output" == *"test_cmd"*"typecheck"* ]]

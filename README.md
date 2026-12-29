@@ -43,7 +43,7 @@ includes the ones before it.
 | Level | Adds |
 |---|---|
 | 0 guide | the development skills, the gate file and the working rules |
-| 1 gates | commit, push and CI checks: a secret scan, your typecheck and tests, and a test for every bug fix |
+| 1 gates | commit, push and CI checks: a secret scan, your typecheck and tests, and a test for every bug fix. Commits reach the trunk only through a green pull request |
 | 2 deploy | verified deploys with rollback (not shipped yet: installs as level 1) |
 | 3 watch | agents that watch and propose: Design, Release and Medic. Git refuses their commits |
 | 4 build | agents that open pull requests: Build and Scribe |

@@ -9,10 +9,12 @@ install, so do not edit the copy. Settings go under [gates] in .agents/config.to
   message FILE         scan a commit message; a "fix:" commit must change a test
   push [REMOTE URL]    scan every commit the remote lacks, then run typecheck and test_cmd
   ci [--base REV]      scan every tracked file and every commit since REV, then the same
+  land                 send HEAD to the trunk: open a pull request, wait for its checks, move the trunk
   self-test            plant one example of each rule and check that it is found
   hook NAME [ARG...]   what the installed Git hooks run
 
 Exit 0 pass, 1 blocked, 2 could not run. Git stops the commit or push on 1 and 2.
+land also exits 3 when it stopped waiting or the owner has to merge, and 4 when you must rebase first.
 A finding names the file, line and rule. It never shows the text that matched.
 """
 import os
@@ -24,9 +26,11 @@ sys.path[:] = [entry for entry in sys.path if entry != os.path.dirname(os.path.r
 import argparse
 import contextlib
 import functools
+import json
 import re
 import subprocess
 import tempfile
+import time
 import traceback
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -127,6 +131,11 @@ def read(oid):
     return data[:-1]
 
 
+def has(commit, ancestor):
+    """Whether `ancestor` is in the history of `commit`. No, when this clone lacks one of them."""
+    return git("merge-base", "--is-ancestor", ancestor, commit, otherwise=False) is not False
+
+
 def changed_files(*command, data=b""):
     """(commit, path, blob id) of each file that a Git diff command says was added or changed."""
     commit, parts = b"", iter(git(*command, "--raw", "-z", "--no-renames", "--no-abbrev", data=data).split(b"\0")[:-1])
@@ -161,8 +170,8 @@ def open_project(profile=None):
     gates, release = config.get("gates", {}), config.get("release", {})
     if not isinstance(gates, dict) or not isinstance(release, dict):
         raise CannotRun(f"[gates] and [release] in {CONFIG} must be tables")
-    settings = {"profile": "secrets", "hooks": "managed", "allow": [], **gates}
-    for key, values in (("profile", ("secrets", "public")), ("hooks", ("managed", "project"))):
+    settings = {"profile": "secrets", "hooks": "managed", "landing": "pr", "allow": [], **gates}
+    for key, values in (("profile", ("secrets", "public")), ("hooks", ("managed", "project")), ("landing", ("pr", "push"))):
         if settings[key] not in values:
             raise CannotRun(f'[gates] {key} in {CONFIG} must be "{values[0]}" or "{values[1]}"')
     if not isinstance(settings["allow"], list) or not all(isinstance(entry, str) for entry in settings["allow"]):
@@ -170,7 +179,8 @@ def open_project(profile=None):
     for key in ("typecheck", "test_cmd"):
         commands = [table[key] for table in (gates, release) if isinstance(table.get(key), str) and table[key].strip()]
         settings[key] = commands[0] if commands else None
-    return {**settings, "profile": profile or settings["profile"]}
+    trunk = config.get("branch") or git_path("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", otherwise=b"")
+    return {**settings, "profile": profile or settings["profile"], "trunk": str(trunk or "main").removeprefix("origin/")}
 
 
 class Scan:
@@ -290,13 +300,55 @@ def push(settings, target, lines):
     sent = scan.push(target, lines)
     if scan.finish():
         return 1
+    verdict = to_trunk(settings, target, lines)
+    if verdict == "refuse":
+        print(f"gates: blocked. Commits reach {settings['trunk']} only after CI has passed. Keep your commit where it is "
+              "and run this, in the background because it waits for the checks:\n    python3 scripts/shipyard-gates.py land")
+        return 1
+    if verdict == "revert":
+        print("gates: this only takes back what an earlier commit did, so it may go straight to the trunk")
+        return 0
     if not sent:
         print("gates: no new commits to push, so typecheck and test_cmd did not run")
+        return 0
+    landing = all(b" refs/heads/land/" in line for line in lines.splitlines() or [b""])
+    if github("origin") and (landing or os.environ.get("QUARTET_ROLE")):  # the crew publishes through pull requests
+        print("gates: this goes to a pull request, so CI runs typecheck and test_cmd")
         return 0
     if git("status", "--porcelain", "--untracked-files=no") or commit_id("HEAD") not in sent:
         print("gates: note: typecheck and test_cmd see the working copy, which is not exactly what is pushed "
               "(uncommitted changes, or another branch)")
     return run_commands(settings)
+
+
+def github(remote):
+    """owner/name of a remote on GitHub. Read from the config, because Git hands hooks a rewritten address."""
+    found = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", git_path("config", f"remote.{remote}.url", otherwise=b""))
+    return found[1] if found else ""
+
+
+def to_trunk(settings, target, lines):
+    """What a push means for the trunk: "refuse", "revert" (may go at once), or nothing."""
+    if settings["landing"] == "push" or not target or target[0] != "origin" or not github("origin"):
+        return ""
+    for line in lines.splitlines():
+        _, new, name, old = line.decode(errors="replace").rsplit(" ", 3)
+        if name == f"refs/heads/{settings['trunk']}" and old.strip("0") and new.strip("0"):  # not its first push or its end
+            return "revert" if only_takes_back(old, new) else "refuse"
+    return ""
+
+
+def only_takes_back(old, new):
+    """Whether each commit from old to new puts files back exactly as they were before one commit that old has."""
+    commits = git("rev-list", f"{old}..{new}", otherwise=b"").split()
+    for commit in commits:
+        undone = re.search(rb"\nThis reverts commit ([0-9a-f]{40,64})", read(commit))
+        if not undone or not has(old, undone[1]) or b"\nThis reverts commit " in read(undone[1]):
+            return False
+        there, back = ([*pair] for pair in ((undone[1], undone[1] + b"^1"), (commit + b"^1", commit)))
+        if git("diff-tree", "-r", "--raw", "--no-abbrev", *there) != git("diff-tree", "-r", "--raw", "--no-abbrev", *back):
+            return False
+    return bool(commits)
 
 
 def run_commands(settings):
@@ -362,6 +414,149 @@ def ci(settings, base):
     return blocked or run_commands(settings)
 
 
+def gh(*args, otherwise=None):
+    """GitHub's answer, or `otherwise` when gh fails."""
+    try:
+        done = subprocess.run(["gh", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise CannotRun("landing needs gh, the GitHub CLI, signed in (gh auth login). A project without it can set "
+                        f'landing = "push" under [gates] in {CONFIG}') from None
+    if done.returncode and otherwise is None:
+        raise CannotRun(f"gh {args[0]} {args[1]}: {(done.stderr.strip().splitlines() or ['failed'])[-1]}")
+    return otherwise if done.returncode else done.stdout
+
+
+def checks_of(repo, number, commit):
+    """One word for where a commit's checks are (passed, failed, running, none, over), and the names that failed."""
+    pull = json.loads(gh("pr", "view", number, "--repo", repo, "--json", "state,headRefOid,statusCheckRollup", otherwise="{}"))
+    if pull.get("state") in ("CLOSED", "MERGED"):
+        return "over", []
+    if pull.get("headRefOid") != commit:  # GitHub is behind, or a newer commit joined
+        return "running", []
+    # A workflow counts too: between two of its jobs every check on record can be green.
+    runs = json.loads(gh("run", "list", "--repo", repo, "--commit", commit, "--json", "status,conclusion,workflowName", otherwise="[{}]"))
+    results = {check.get("name") or check.get("context"): check.get("conclusion") or check.get("state") or "" for check in pull["statusCheckRollup"]}
+    results |= {f"workflow {run.get('workflowName')}": (run.get("conclusion") or "").upper() for run in runs}
+    failed = [name for name, result in results.items() if result not in ("", "PENDING", "EXPECTED", "SUCCESS", "NEUTRAL", "SKIPPED")]
+    if failed:
+        return "failed", failed
+    if not results:
+        return "none", []
+    done = all(result in ("SUCCESS", "NEUTRAL", "SKIPPED") for result in results.values())
+    return ("passed" if done and "SUCCESS" in results.values() else "running"), []
+
+
+def pull_request(repo, trunk, role, commit):
+    """Push the commit and return the number and branch of its pull request."""
+    # One that this commit builds on is reused, so a repair joins it. A commit that
+    # the crew has up for the owner to merge still waits for that, whoever runs this.
+    prefix, number, branch = f"crew/{role}/" if role else "land/", "", ""
+    where = ("--repo", repo, "--base", trunk)
+    for pull in json.loads(gh("pr", "list", *where, "--state", "open", "--limit", "200", "--json", "number,headRefName,headRefOid")):
+        name, tip = pull["headRefName"], pull["headRefOid"]
+        if not name.startswith("land/") and tip == commit:
+            number, branch = str(pull["number"]), name
+            break
+        if not number and name.startswith(prefix) and has(commit, tip):
+            number, branch = str(pull["number"]), name
+    branch = branch or prefix + commit[:10]
+    if subprocess.run(["git", "push", "--quiet", "origin", f"{commit}:refs/heads/{branch}"]).returncode:
+        print(f"land: {branch} was not pushed, for the reason above")
+        return "", ""
+    if not number:
+        title, *_ = git("log", "-1", "--format=%s", commit).decode(errors="replace").splitlines() or ["Land a commit"]
+        commits = git("log", "--reverse", "--format=- %h %s", f"origin/{trunk}..{commit}").decode(errors="replace")
+        number = gh("pr", "create", *where, "--head", branch, "--title", title[:200],
+                    "--body", f"Lands when its checks pass:\n\n{commits[:5000]}").strip().rpartition("/")[2]
+    print(f"land: {commit[:10]} is in {repo}#{number}; waiting for its checks")
+    return number, branch
+
+
+def land(settings, asked):
+    """Push HEAD to a branch, open or reuse its pull request, wait for the checks, then move the trunk to that same commit."""
+    repo, trunk, role, commit = github("origin"), settings["trunk"], os.environ.get("QUARTET_ROLE", ""), commit_id("HEAD").decode()
+    if not repo:
+        raise CannotRun("origin is not on GitHub, so there is no pull request to land through. Use git push")
+    if not commit:
+        raise CannotRun("there is no commit to land")
+    if not re.fullmatch("[a-z]*", role):
+        raise CannotRun("QUARTET_ROLE is not the name of a crew role. When a person lands, it is not set")
+
+    def moved():
+        """0 when the trunk has the commit, 4 when it has others that the commit lacks, else nothing."""
+        if git("fetch", "--quiet", "origin", f"+refs/heads/{trunk}:refs/remotes/origin/{trunk}", otherwise=False) is False:
+            raise CannotRun(f"git fetch origin {trunk} failed. If the trunk is not on GitHub yet, push it once: git push origin {trunk}")
+        if has(f"origin/{trunk}", commit):
+            print(f"land: {trunk} has {commit[:10]}")
+            return 0
+        if not has(commit, f"origin/{trunk}"):
+            print(f"land: {trunk} has commits that yours lacks. Run git pull --rebase origin {trunk}, then land again.")
+            return 4
+        return None
+
+    if (stop := moved()) is not None:
+        return stop
+    scan = Scan(settings)  # again in the pre-push hook, which a fresh clone does not have
+    scan.push(["origin", "origin"], b"refs/heads/x %b refs/heads/x %b\n" % (commit.encode(), b"0" * len(commit)))
+    if scan.findings:
+        return scan.finish()
+
+    number, branch = pull_request(repo, trunk, role, commit)
+    if not number:
+        return 1
+    started, before = time.monotonic(), ""
+    while time.monotonic() - started < asked.minutes * 60:
+        time.sleep(asked.poll)
+        state, failed = checks_of(repo, number, commit)
+        # Twice in a row: right after a push GitHub can still show what it knew before.
+        settled, before = state == before, state
+        if state == "none" and time.monotonic() - started > asked.no_checks_after:
+            raise CannotRun(f"no check ran on {repo}#{number}. Landing needs a workflow that runs on pull requests")
+        if not settled or state in ("none", "running"):
+            continue
+        if state == "over":
+            if (stop := moved()) is None:
+                print(f"land: {repo}#{number} was closed without landing")
+            return 1 if stop is None else stop
+        if state == "failed":
+            print(f"land: checks failed on {repo}#{number}: {', '.join(failed)}. Commit the repair on top and land again.")
+            for run in json.loads(gh("run", "list", "--repo", repo, "--commit", commit, "--json", "databaseId,conclusion", otherwise="[]")):
+                if run["conclusion"] == "failure":
+                    log = gh("run", "view", str(run["databaseId"]), "--repo", repo, "--log-failed", otherwise="").splitlines()
+                    print(*(line.split("\t")[-1][:240] for line in log[-60:]), sep="\n")
+            return 1
+        if not branch.startswith("land/") and trunk_level(trunk) != 5:
+            print(f"land: {repo}#{number} passed its checks and waits for the owner to merge it on GitHub.")
+            return 3
+        if (stop := moved()) is not None:
+            return stop
+        gh("api", "--method", "PATCH", f"repos/{repo}/git/refs/heads/{trunk}", "-f", f"sha={commit}", "-F", "force=false", otherwise="")
+        if (stop := moved()) is None:
+            raise CannotRun(f"GitHub did not move {trunk}, although the checks of {repo}#{number} passed. Its rules may ask for a review")
+        if stop == 0:
+            clean_up(repo, number, branch)
+        return stop
+    print(f"land: {repo}#{number} is still waiting for its checks after {asked.minutes:g} minutes. Run this again to go on.")
+    return 3
+
+
+def clean_up(repo, number, branch):
+    """Delete the landed branch, once GitHub has seen that its pull request is merged: before that it would show as closed."""
+    for _ in range(15):
+        if json.loads(gh("pr", "view", number, "--repo", repo, "--json", "state", otherwise="{}")).get("state") == "MERGED":
+            gh("api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{branch}", otherwise="")
+            return
+        time.sleep(2)
+
+
+def trunk_level(trunk):
+    """The level on the remote trunk, where a pull request cannot raise its own."""
+    try:
+        return tomllib.loads(git("show", f"origin/{trunk}:{CONFIG}", otherwise=b"").decode()).get("install", {}).get("level")
+    except (ValueError, AttributeError):
+        return None
+
+
 def hook(name, *args):
     """Run the project's own hook of this name as Git would, then the gate. Git reads hooks from one folder only."""
     lines = sys.stdin.buffer.read() if name == "pre-push" else None
@@ -402,10 +597,13 @@ def run(argv, lines=None):
         return hook(*argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    parsers = {name: commands.add_parser(name) for name in ("secrets", "commit", "message", "push", "ci", "self-test")}
+    parsers = {name: commands.add_parser(name) for name in ("secrets", "commit", "message", "push", "ci", "land", "self-test")}
     parsers["message"].add_argument("file", type=os.path.abspath)
     parsers["push"].add_argument("target", nargs="*", metavar="REMOTE URL")
     parsers["ci"].add_argument("--base", default="")
+    parsers["land"].add_argument("--minutes", type=float, default=45, help="how long to wait for the checks (45)")
+    parsers["land"].add_argument("--poll", type=float, default=20, help="seconds between two looks (20)")
+    parsers["land"].add_argument("--no-checks-after", type=float, default=300, help="seconds until no check at all is an error (300)")
     parsers["secrets"].add_argument("--profile", choices=("secrets", "public"))
     scope = parsers["secrets"].add_mutually_exclusive_group()
     for flag in ("--tree", "--staged"):
@@ -419,6 +617,8 @@ def run(argv, lines=None):
         return message(settings, asked.file)
     if asked.command == "ci":
         return ci(settings, asked.base)
+    if asked.command == "land":
+        return land(settings, asked)
     scan = Scan(settings)
     if asked.command == "commit" or getattr(asked, "staged", False):
         scan.staged()

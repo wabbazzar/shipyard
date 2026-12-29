@@ -79,9 +79,25 @@ edit it, and leave it out of your formatter and linter.
 | When | What must be true |
 |---|---|
 | commit | nothing staged, and nothing in the message, looks like a secret. A `fix:` commit changes a test, or its message has a `No-test: <reason>` line |
-| push | no commit that the remote lacks holds a secret, not even one that a later commit removes. Then `typecheck` and `test_cmd` pass |
+| push | no commit that the remote lacks holds a secret, not even one that a later commit removes. Then `typecheck` and `test_cmd` pass, here or, on the way to a pull request, in CI. Nothing goes straight to the trunk on GitHub |
 | CI | the same, for every tracked file and every new commit |
 
+- **Commits reach the trunk through CI.** Commit on the trunk as usual. Instead of
+  `git push`, run this in the background:
+
+  ```sh
+  python3 scripts/shipyard-gates.py land
+  ```
+
+  It opens a pull request, waits for the checks and moves the trunk to that same
+  commit. It needs `gh`, the GitHub CLI, signed in. Exit 0 landed, 1 the checks
+  failed (it prints why; commit the repair on top and run it again), 2 could not
+  run, 3 still waiting, 4 rebase first. A pull request that the crew opened waits
+  for the owner below level 5: `land` then ends with 3.
+- **Straight to the trunk** may go the first push of a new repository and a push
+  that only takes back earlier commits (`git revert`). `landing = "push"` under
+  `[gates]` allows all of them, and so does a remote that is not on GitHub. The
+  hook stops accidents: protect the branch on GitHub too, if your plan has that.
 - **A check that cannot run blocks**, like one that fails. A missing `test_cmd`
   or `typecheck` counts as one. A project with nothing to run says so:
   `typecheck = "true"`.
@@ -172,7 +188,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | `[design].failure_detail` | When `true`, a `claude_failed` design run adds `exit_code` and `cause` (`empty_output`, `stall_exhausted`, `timeout`, `exit_nonzero`) to `job.end` and appends the stderr to `tmp/<svc>-last-failure.log`, which later runs do not truncate | `false`: `job.end` and files are byte-identical to before |
 | `[explain].required`, `.about`, `.writer_attempts` | When `required = true`, every design proposal and medic repair proposal carries a plain-language `explain` object for the owner, accepted or refused by `agents/lib/explain.py`. `about` is one sentence on what the project is; `writer_attempts` bounds the rewrite calls. See [Operations](OPERATIONS.md#plain-language-explanations) | `false`: prompts, result files and events are as before. `about` falls back to `[design].north_star`; `writer_attempts` defaults to `2` |
 | `[install].level`, `[install].agents` | How much Shipyard does for the project, and an optional shorter list of roles, which needs a level. See [Automation levels](#automation-levels) | unset: the behavior from before levels |
-| `[gates].profile`, `.hooks`, `.allow`, `.test_cmd`, `.typecheck` | The [level 1 checks](#level-1-commit-push-and-ci-checks). `profile = "public"` also refuses home paths, email addresses, phone numbers and private host names. `hooks = "managed"` installs the Git hooks and `"project"` leaves them to you. `allow` lists exceptions as `"rule:file"`, where `*` matches anything. The two commands are what a push and CI run | `profile = "secrets"`; `hooks` is `managed` unless the project has a hooks folder of its own; no exceptions; the commands under `[release]`. A wrong `profile`, `hooks` or `allow` is refused before any write (exit 2) |
+| `[gates].profile`, `.hooks`, `.landing`, `.allow`, `.test_cmd`, `.typecheck` | The [level 1 checks](#level-1-commit-push-and-ci-checks). `profile = "public"` also refuses home paths, email addresses, phone numbers and private host names. `hooks = "managed"` installs the Git hooks and `"project"` leaves them to you. `allow` lists exceptions as `"rule:file"`, where `*` matches anything. The two commands are what a push and CI run | `profile = "secrets"`; `hooks` is `managed` unless the project has a hooks folder of its own; no exceptions; the commands under `[release]`. A wrong `profile`, `hooks` or `allow` is refused before any write (exit 2) |
 | `[install].paused` | Switch a project's **scheduled** crew off on purpose while keeping its skills installed. `install.sh` refuses to write or enable any job (exit 2, even `--dry-run`); Doctor reports only jobs or a shoulder watcher that are *still* enabled, never the intentionally absent ones. Disable the live timers yourself when you set it (`systemctl --user disable --now <project>-*.timer <project>-<release>-watch.service`); remove the key to reinstall | `false` |
 | `[doctor].ignore` | Findings you have decided to accept, each by its exact text up to the dash: `ignore = ["fence: src/old/**", "orphan tests: tools"]`. It covers what `agents/lib/gate-audit.py` finds: the [doctor](#doctor--audit-what-an-install-owns) classes `fence`, `check`, `path`, `gates`, `unit env`, `orphan tests`, and `config` for a key nothing reads. An entry that matches no finding is itself a finding (class `ignore`), so the list cannot go stale | `[]`. A list of strings; anything else is a finding (class `audit`) |
 | `[<role>].unit_timeout_sec` | systemd's outer limit on one run of that role's unit (`TimeoutStartSec`), for a project whose nightly battery outgrows 65 minutes. Keep it above the role's own limits (for release: the model run's `wall_clock_sec` plus `[release.blocking_gate] timeout_sec`), so a slow suite is reported as a gate timeout instead of a killed run. Re-run `install.sh` after changing it | `3900`, and units are byte-identical when it is unset; whole seconds from 600 to 21600, anything else is refused before any write (exit 2). systemd only |
