@@ -36,6 +36,7 @@ quartet_setup() {
   SHIM_LOG="$BATS_TEST_TMPDIR/shim-log"
   EVENTS_DIR="$BATS_TEST_TMPDIR/events"
   mkdir -p "$SHIM_BIN" "$SHIM_LOG" "$EVENTS_DIR"
+  export XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR"   # the live build queue keeps its lock in the real one
 
   # A fixture HOME must not make the suite depend on the invoking developer's
   # pyenv state. Keep explicit test stubs first, then use the real interpreter
