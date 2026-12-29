@@ -26,10 +26,11 @@ the ones before it.
 
 - **Unset** means the behavior from before levels: `--agents`, `can_merge` and
   the rest work as documented below.
-- **Levels 0 to 2 run no agents.** They need git, jq and Python 3.11+, and no
-  `gh`, `claude`, scheduler, role prompts or existing config. On a repository
-  without `.agents/config.toml`, `--level 0` to `--level 2` creates it. From
-  level 1 up the project must be the top folder of its Git repository.
+- **Levels 0 to 2 run no agents.** They need git, jq and Python 3.11+, from
+  level 1 up `gh` to land on GitHub, and no `claude`, scheduler, role prompts or
+  existing config. On a repository without `.agents/config.toml`, `--level 0` to
+  `--level 2` creates it. From level 1 up the project must be the top folder of
+  its Git repository.
 - **Fewer roles:** `[install] agents = ["scribe"]` keeps only the listed roles
   of those the level allows. It needs a level, and `--agents` is refused next to
   one.
