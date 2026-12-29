@@ -40,15 +40,38 @@ else
 fi
 [[ -n "$FILES" ]] || exit 0
 
+# --staged scans the staged content: the working copy may already be cleaned up
+# while the version about to be committed still holds the secret.
+STAGED_COPY=""
+if [[ "$MODE" == "--staged" ]]; then
+    STAGED_COPY="$(mktemp)" || { echo "leak-check: cannot create a temp file" >&2; exit 2; }
+    trap 'rm -f "$STAGED_COPY"' EXIT
+fi
+
 FAIL=0
 while IFS= read -r f; do
-    [[ -f "$f" ]] || continue
+    src="$f"
+    if [[ -n "$STAGED_COPY" ]]; then
+        # A submodule has no blob to scan.
+        git cat-file -e ":$f" 2>/dev/null || continue
+        git show ":$f" >"$STAGED_COPY" 2>/dev/null || {
+            printf 'leak-check: cannot read staged %s\n' "$f" >&2; exit 2; }
+        src="$STAGED_COPY"
+    fi
+    [[ -f "$src" ]] || continue
     # skip binaries
-    file --mime "$f" 2>/dev/null | grep -q "charset=binary" && continue
+    file --mime "$src" 2>/dev/null | grep -q "charset=binary" && continue
     for entry in "${PATTERNS[@]}"; do
         name="${entry%%|*}"
         regex="${entry#*|}"
-        hits=$(grep -nP "$regex" "$f" 2>/dev/null | grep -v "leak-allow" || true)
+        # -e: a pattern that starts with a dash is not an option. grep exits 1
+        # for "no match" and 2 for "could not run"; only the first one is clean.
+        raw=$(grep -nP -e "$regex" -- "$src" 2>&1); rc=$?
+        if (( rc > 1 )); then
+            printf 'leak-check: pattern %s could not run on %s: %s\n' "$name" "$f" "$raw" >&2
+            exit 2
+        fi
+        hits=$(grep -v "leak-allow" <<<"$raw" || true)
         if [[ -n "$hits" ]]; then
             FAIL=1
             while IFS= read -r h; do
