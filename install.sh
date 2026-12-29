@@ -2090,6 +2090,11 @@ for SKILLS_DEST in "${SKILLS_DESTS[@]}"; do
     fi
   done
 done
+# The links name a path on this machine, so they are not for committing. The
+# relinker keeps the ones the project neither tracks nor ignores out of git status.
+if [ -n "$LEVEL" ] && [ "$DRY_RUN" = "0" ]; then
+  bash "$QUARTET_DIR/scripts/reconcile-skills.sh" --project "$PROJECT_DIR" | grep 'excluded from git status' || true
+fi
 
 # Crew runtime state that lives inside the project tree but is never policy:
 # build worktrees, the machine-local shoulder delivery env and the work-item

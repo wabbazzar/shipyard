@@ -163,6 +163,15 @@ no_crew_tools_path() {
   [ -z "$(crew_timers)" ]
 }
 
+@test "a level install leaves only files worth committing in git status" {
+  bare_repo
+  inst --level 0; ok
+  run git -C "$P" status --porcelain --untracked-files=all
+  echo "$output"
+  [[ "$output" == *".agents/gates.md"* ]]
+  [[ "$output" != *"skills/"* ]]
+}
+
 @test "a level outside 0 to 5 is refused" {
   crew_project
   inst --level 6

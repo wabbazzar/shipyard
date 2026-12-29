@@ -55,6 +55,8 @@ the ones before it.
 
 Projects with a level are listed in `~/.config/shipyard/projects`, which is how
 skill updates reach the ones that have no scheduler jobs.
+The skill links point at this machine's Shipyard checkout, so the installer lists
+them in `.git/info/exclude`: each clone of the project runs the installer itself.
 
 `agents/lib/level.py` is the only place these rules live. Levels are always
 written with their name, because `L0` to `L5` below are the configuration
