@@ -155,6 +155,25 @@ git branch --show-current >"'"$SHIM_LOG"'/branch"; echo 1 >src/widget.js; save "
   [ "$(remote)" = "$REMOTE" ]
   [ -z "$(kept)" ]
   untouched
+  stub_argv claude | grep -F "A night with nothing to ATTEMPT is a normal end"
+  # Whichever words it chooses, it tried nothing, so nobody has to settle anything.
+  project 4
+  model 'echo "{\"pass\":true,\"items\":[{\"id\":\"fyi_1\",\"classification\":\"SKIP\",\"reason\":\"resolved\"}]}" >"$RESULT"
+echo "{\"result\":\"NOT READY: nothing to publish. I have finished triage.\"}"; exit 0'
+  build live
+  [ "$(job_end | jq -r .status)" = ok ]
+  [[ "$(notify_log)" != *FAILED* ]]
+  [ -z "$(kept)" ]
+  untouched
+  # An item that it could not even begin is something to settle.
+  project 4
+  model 'echo "{\"pass\":true,\"items\":[{\"id\":\"fyi_1\",\"classification\":\"ATTEMPT\",\"outcome\":\"scope_blew\"}]}" >"$RESULT"
+echo "{\"result\":\"NOT READY: it needs a file the rules do not allow.\"}"; exit 0'
+  build live
+  [ "$(job_end | jq -r .status)" = fail ]
+  [ "$(notices)" -eq 1 ]
+  [[ "$(notify_log)" == *"needs a file the rules do not allow"* ]]
+  untouched
 }
 
 # ---- the fence, in every mode -----------------------------------------------

@@ -306,6 +306,8 @@ EOF
   Leave branch and pr_url out of your result; the runner fills them in. Use the
   outcome pr_opened for work that is ready to publish. Work marked tests_failed or
   scope_blew stays on the local branch.
+- A night with nothing to ATTEMPT is a normal end: say what you looked at.
+  NOT READY is only for an item that you marked ATTEMPT.
 EOF
   fi
   printf '\n%s\n' "$(_bw_fence --explain --base "$BW_BASE")"
@@ -537,11 +539,12 @@ _bw_says() {
     | if . == "" then . else " It says: \"\(.)\"." end'
 }
 
-# What a nightly result says about the work: ready, failed or unclear.
+# What a nightly result says about the work: ready, failed, none (it tried nothing) or unclear.
 _bw_verdict() {
-  jq -r '[.items[]? | select(.classification == "ATTEMPT") | .outcome // "pr_opened"]
-    | if all(. == "pr_opened") then (if . == [] then "unclear" else "ready" end)
-      elif any(. == "pr_opened") then "unclear" else "failed" end' "$RESULT_FILE" 2>/dev/null
+  jq -r 'if (.items | type) != "array" then "unclear" else
+    [.items[] | select(.classification == "ATTEMPT") | .outcome // "pr_opened"]
+    | if . == [] then "none" elif all(. == "pr_opened") then "ready"
+      elif any(. == "pr_opened") then "unclear" else "failed" end end' "$RESULT_FILE" 2>/dev/null
 }
 
 # Check what the model left, push it and open the pull request.
@@ -579,7 +582,8 @@ _bw_publish() {
     _bw_fail nested_work "No pull request: the build worked in a repository inside this one, and no remote of that has the work: $BW_NESTED.$kept"
   elif [ "$clean" -eq 0 ]; then
     _bw_fail not_committed "No pull request: the model left changes that could not be committed cleanly (a merge conflict, a commit hook that refused them, or work outside its branch). See the end of $LOG_FILE.$kept"
-  elif grep -qE '^[^[:alnum:]]*NOT READY' <<<"$SPAWN_TEXT"; then
+  elif grep -qE '^[^[:alnum:]]*NOT READY' <<<"$SPAWN_TEXT" &&
+       ! { [ -z "$ticket$kept" ] && [ "$(_bw_verdict)" = none ]; }; then # some say it when there was nothing to do
     _bw_fail not_ready "The build stopped before the work was ready.$(_bw_says "${SPAWN_TEXT#*NOT READY}")$kept Settle that, then build again."
   elif [ -z "$kept" ] || _bw_git diff --quiet "$BW_SAFE" "$BW_HEAD"; then
     BW_OUTCOME=nothing
