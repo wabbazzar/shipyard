@@ -39,7 +39,7 @@ BW_SAVED="" # set when nothing in the worktree needs saving any more
 BW_NESTED="" # repositories inside the worktree with work that no branch here can hold
 BW_GIT_CONFIG="${GIT_CONFIG_COUNT:-0}" # to lift _bw_limits again
 BW_STASHES="" BW_REFS="" # git stash list and git ls-remote before the model ran
-BW_NEXT="Build again. If its time ran out, raise [build] unit_timeout_sec first." # should it be cut off
+BW_NEXT="Build again." # should it be cut off
 BW_DONE="" BW_OUTCOME="" BW_REASON="" BW_NEWS="" BW_CLASS=routine BW_ALSO="" BW_STRAY="" BW_PR_URL="" BW_ALLOW=() BW_FIELDS=()
 
 build_worktree_run() {
@@ -47,6 +47,8 @@ build_worktree_run() {
   # Without a model run the nightly unit ends well: the owner is told here, and a
   # failed unit would page a second time.
   SPAWN_RAW="" SPAWN_RC=0 SPAWN_TEXT="" SPAWN_TOKENS=0
+  # Not for a ticket: those run in the work queue's unit, which has a limit of its own.
+  [ -n "$ticket" ] || BW_NEXT="$BW_NEXT If its time ran out, raise [build] unit_timeout_sec first."
   trap _bw_exit EXIT
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   # Before anything slow: a run without a marker can be killed without anybody noticing.
@@ -192,7 +194,8 @@ _bw_start() {
       >>"$LOG_FILE" 2>&1 </dev/null || {
       _bw_fail setup_failed "The build did not start: [build] worktree_setup failed.$(_bw_says "$(tail -n 1 "$LOG_FILE")") Correct the command in .agents/config.toml, then build again."
       return; }
-    out="$(_bw_left | cut -c4- | head -n 5 | tr '\n' ' ')"
+    _bw_loose >"$BW_RUN/loose"
+    out="$({ _bw_left | cut -c4-; _bw_nested; } | head -n 5 | tr '\n' ' ')"
     [ -z "$out" ] || {
       _bw_fail setup_failed "The build did not start: [build] worktree_setup left changes that git would commit: ${out% }. Add them to .gitignore (for a link, without a slash at the end) or change the command."
       return; }
@@ -282,8 +285,8 @@ project's own files, that says otherwise.
 - Commit what belongs to the change and delete what does not. The runner commits
   what is left over, but not what git ignores: that is deleted with the worktree.
   Add an ignored file that belongs to the change with git add -f.
-- Do not commit or edit in a repository inside this one, such as a submodule. This
-  branch cannot hold that work, so nothing would be published.
+- Do not commit, edit or leave new files in a repository inside this one, such as a
+  submodule. This branch cannot hold that work, so nothing would be published.
 - End with a message. It becomes the text of the pull request: what changed and
   why, what you ran to check it, and what that printed. Leave out secrets,
   personal data and paths on this machine.
@@ -402,15 +405,31 @@ _bw_settle() {
     _bw_git update-ref "refs/heads/$BW_BRANCH" "$BW_HEAD" && [ -z "$(_bw_nested)" ]
 }
 
-# Repositories inside the worktree, such as submodules, with edits or with commits that
-# their remotes lack. A branch here records only the name of a commit there. Files that
-# are not tracked there do not count: a test run may leave some.
+# The repositories inside the worktree, such as submodules.
+_bw_inner() {
+  local path
+  _bw_git ls-files -s -z | tr '\0' '\n' | sed -n $'s/^160000 [^\t]*\t//p' | while IFS= read -r path; do
+    [ ! -e "$BW_PATH/$path/.git" ] || printf '%s\n' "$path"
+  done
+}
+
+# The files in them that git does not track and that no .gitignore names.
+_bw_loose() {
+  local path file
+  _bw_inner | while IFS= read -r path; do
+    git -C "$BW_PATH/$path" ls-files -z --others --exclude-standard | tr '\0' '\n' |
+      while IFS= read -r file; do printf '%s/%s\n' "$path" "$file"; done
+  done
+}
+
+# What is new in them since the setup: files, and repositories with edits or with commits
+# that their remotes lack. A branch here records only the name of a commit there.
 _bw_nested() {
   local path known
-  _bw_git ls-files -s -z | tr '\0' '\n' | sed -n $'s/^160000 [^\t]*\t//p' | while IFS= read -r path; do
-    [ -e "$BW_PATH/$path/.git" ] || continue
+  if [ -e "$BW_RUN/loose" ]; then _bw_loose | grep -vxFf "$BW_RUN/loose"; else _bw_loose; fi
+  _bw_inner | while IFS= read -r path; do
     known="$(_bw_git rev-parse -q --verify "$BW_SAFE:$path")"
-    if [ -n "$(_bw_git --literal-pathspecs status --porcelain --untracked-files=no -- "$path")" ] || {
+    if [ -n "$(_bw_git --literal-pathspecs status --porcelain --untracked-files=no --ignore-submodules=untracked -- "$path")" ] || {
          [ -n "$(_bw_unshared "$path" "$known" </dev/null)" ] &&
          # Its remote may have them under a tag only.
          [ -n "$(git -C "$BW_PATH/$path" ls-remote --tags 2>/dev/null | sed 's/^\([0-9a-f]*\).*/^\1/' | _bw_unshared "$path" "$known")" ]; }; then
@@ -429,7 +448,9 @@ _bw_unshared() {
 _bw_save() {
   local left
   _bw_settle "Unfinished: $BW_BRANCH" --no-verify --no-gpg-sign && return 0
-  BW_NESTED="$(_bw_nested | tr '\n' ' ')" && left="$(_bw_left)" && [ -z "$BW_NESTED$left" ] || return 1
+  BW_NESTED="$(_bw_nested)"
+  [ -z "$BW_NESTED" ] || { _bw_log "in a repository of its own:"$'\n'"$BW_NESTED"; BW_NESTED="$(_bw_list "$BW_NESTED")"; return 1; }
+  left="$(_bw_left)" && [ -z "$left" ] || return 1
   # The model ended somewhere else, on commits that are not on top of the branch.
   BW_STRAY="$BW_BRANCH-stray-$(_bw_git rev-parse --short=12 HEAD)"
   _bw_git branch -f "$BW_STRAY" HEAD >>"$LOG_FILE" 2>&1 || return 1
@@ -457,7 +478,7 @@ _bw_stashes() {
     back="$back${back:+, }\"$message\""
   done <<<"$BW_STASHES"
   BW_STASHES=""
-  [ -z "$back" ] || _bw_also "A git stash disappeared while the build ran and is back in the list: $back. If you took it out yourself, run git stash drop."
+  [ -z "$back" ] || _bw_also "A git stash disappeared while the build ran and is back in the list: $back. If you took it out yourself, find it with git stash list and drop that one."
   return "$used"
 }
 
@@ -555,7 +576,7 @@ _bw_publish() {
   elif [ "$SPAWN_RC" -ne 0 ]; then
     _bw_fail model_failed "The model stopped with exit code $SPAWN_RC. The reason is at the end of $LOG_FILE.$kept"
   elif [ -n "$BW_NESTED" ]; then
-    _bw_fail nested_work "No pull request: the build worked in ${BW_NESTED% }, a repository of its own, and no remote of it has that work.$kept"
+    _bw_fail nested_work "No pull request: the build worked in a repository inside this one, and no remote of that has the work: $BW_NESTED.$kept"
   elif [ "$clean" -eq 0 ]; then
     _bw_fail not_committed "No pull request: the model left changes that could not be committed cleanly (a merge conflict, a commit hook that refused them, or work outside its branch). See the end of $LOG_FILE.$kept"
   elif grep -qE '^[^[:alnum:]]*NOT READY' <<<"$SPAWN_TEXT"; then
@@ -670,7 +691,7 @@ _bw_end() {
   [ -z "$BW_ADMIN" ] || rm -f "$BW_ADMIN/index.lock" # from a git command that was killed
   if [ -n "$BW_SAFE" ] && [ -z "$BW_SAVED" ] && [ -d "$path" ] &&
      ! { _bw_attach && how="run: git worktree remove --force $path" && _bw_save; }; then
-    _bw_also "The work in $path could not be saved on a branch${BW_NESTED:+, because of what is in ${BW_NESTED% }}, so that worktree is still there. Look at it, then $how"
+    _bw_also "The work in $path could not be saved on a branch${BW_NESTED:+, because of what is in $BW_NESTED}, so that worktree is still there. Look at it, then $how"
   else
     BW_SAVED=1
     _bw_mark

@@ -480,7 +480,7 @@ def sync(project_dir, match_titles=False, events_dir=None, init=False, now=None,
             have = seen[pid]
         elif cur.get("ticket") and (cur["ticket"].get("path") != ticket["path"]
                                     or cur["ticket"].get("status") != ticket["status"]) \
-                and ticket["dir"] != "complete":
+                and ticket["dir"] != "complete" and cur.get("state") != "shipped":  # merged, but not pulled here
             add(pid, "ticket_seen", "sync", {"path": ticket["path"], "status": ticket["status"]},
                 now_iso())
         if ticket["dir"] == "complete" and "shipped" not in have:

@@ -669,7 +669,7 @@ try git branch -D build/add-widget'
     [ "$status" -eq 0 ]
     [ "$(opened)" -eq 1 ]
     [ "$(notices)" -eq 1 ]
-    [[ "$(notify_log)" == *"$URL"*stash*"my draft"* ]]
+    [[ "$(notify_log)" == *"$URL"*stash*"my draft"*"git stash list"* ]]
     [ "$(job_end | jq -r .status)" = ok ]
     [ "$(git -C "$P" show 'stash@{0}^3:new ü')" = mine ]
     diff <(sort <<<"$BEFORE") <(snapshot | sort)
@@ -717,7 +717,7 @@ told_once() {
     stop_build "$signal"
     [ "$STOPPED" -eq 0 ] # a failed unit would be a second page
     [ "$(git -C "$P" show "$(kept):src/half.js")" = half ]
-    told_once stopped "(live)" stopped "$(kept)"
+    told_once stopped "(live)" stopped "$(kept)" unit_timeout_sec
     untouched
 
     project 4
@@ -726,6 +726,7 @@ told_once() {
     [ "$STOPPED" -gt 128 ]
     [ "$(git -C "$P" show build/add-widget:src/half.js)" = half ]
     told_once stopped "(ticket)" stopped build/add-widget
+    [[ "$(notify_log)" != *unit_timeout_sec* ]] # the queue has a limit of its own
     [[ "$(tail -n 1 "$BATS_TEST_TMPDIR/background.log")" == *stopped*build/add-widget* ]] # for the queue
     untouched
   done
@@ -975,7 +976,7 @@ library() {
   export GIT_ALLOW_PROTOCOL=file LIB="$BATS_TEST_TMPDIR/lib.git"
   local work="$BATS_TEST_TMPDIR/lib"; rm -rf "$LIB" "$work"
   git init -q --bare -b main "$LIB"; git clone -q "$LIB" "$work" 2>/dev/null
-  echo 1 >"$work/lib.c"; git -C "$work" add -A; git -C "$work" commit -qm one; git -C "$work" push -q origin HEAD:main
+  echo 1 >"$work/lib.c"; echo '*.o' >"$work/.gitignore"; git -C "$work" add -A; git -C "$work" commit -qm one; git -C "$work" push -q origin HEAD:main
   git -C "$P" submodule --quiet add "$LIB" vendor/lib
   publish_config 'worktree_setup = "git submodule --quiet update --init"'
   # What the library released since.
@@ -991,7 +992,10 @@ library() {
       "git init -q plugins/widget; echo 1 >plugins/widget/a; (cd plugins/widget; git $inner); exit 7|plugins/widget" \
       "echo 9 >vendor/lib/lib.c; (cd vendor/lib; git $inner); save|vendor/lib" \
       "cd vendor/lib; git checkout -q -b fix; echo 9 >lib.c; git $inner; git checkout -q --detach HEAD~1; cd ../..; echo 1 >src/widget.js; save|vendor/lib" \
-      "echo 9 >vendor/lib/lib.c; echo 1 >src/widget.js|vendor/lib"; do
+      "echo 9 >vendor/lib/lib.c; echo 1 >src/widget.js|vendor/lib" \
+      "git config -f .gitmodules submodule.vendor/lib.ignore dirty; echo 9 >vendor/lib/lib.c; echo 1 >src/widget.js; save|vendor/lib" \
+      "mkdir vendor/lib/new; echo 9 >'vendor/lib/new/ü.c'; echo 1 >src/widget.js; save|vendor/lib" \
+      "echo 9 >vendor/lib/new.c|vendor/lib"; do
       project 4; library
       model "${case%|*}"
       build "$mode"
@@ -1003,6 +1007,8 @@ library() {
       [ "$(job_end | jq -r .status)" = fail ]
       git -C "$left/${case##*|}" log --branches --oneline
       if [[ "$case" == *inner* ]]; then git -C "$left/${case##*|}" log --branches HEAD --format=%s | grep -x inner
+      elif [[ "$case" == *new/* ]]; then [ "$(cat "$left/vendor/lib/new/ü.c")" = 9 ]
+      elif [[ "$case" == *new.c* ]]; then [ "$(cat "$left/vendor/lib/new.c")" = 9 ]
       else [ "$(cat "$left/vendor/lib/lib.c")" = 9 ]; fi
       [ "$(kept | grep -c stray)" -eq 0 ]
       diff <(echo "$BEFORE") <(snapshot)
@@ -1030,8 +1036,8 @@ library() {
   model 'echo 1 >src/widget.js; save'
   build ticket
   [ "$status" -eq 0 ]
-  # A setup that builds it, and one that does not even check it out.
-  project 4; library; fixture_replace_in_place "$P/.agents/config.toml" 'update --init"' 'update --init && touch vendor/lib/lib.o"'; publish built
+  # A setup that leaves files in it, and one that does not even check it out.
+  project 4; library; fixture_replace_in_place "$P/.agents/config.toml" 'update --init"' 'update --init && touch vendor/lib/ü vendor/lib/version.h"'; publish built
   build ticket
   [ "$status" -eq 0 ]
   untouched
@@ -1143,6 +1149,15 @@ library() {
       untouched
     done
     [ "$(job_end | jq -r .status | sort -u)" = fail ]
+  done
+  project 4; library; fixture_replace_in_place "$P/.agents/config.toml" 'update --init"' 'update --init && echo built >>vendor/lib/lib.c"'; publish changed
+  for mode in ticket live; do
+    rm -f "$NOTIFY_LOG" "$P/tmp/notification-dedup.json"
+    build "$mode"
+    [ "$(stub_calls claude)" -eq 0 ]
+    [[ "$(notify_log)" == *worktree_setup*vendor/lib* ]]
+    [ -z "$(kept)" ]
+    untouched
   done
   project 4; publish_config 'worktree_setup = ["npm", "ci"]'
   build ticket
@@ -1419,6 +1434,8 @@ PY
     [ "$(item .shipped.path)" = "$archive/add-widget.md" ]
     git -C "$ORIGIN" rev-parse --verify "$(item .shipped.commit)^{commit}"
     [ "$(git -C "$P" rev-parse HEAD)" = "$(cut -d' ' -f1 <<<"$REMOTE")" ]
+    queue
+    [ "$(item '.state + " " + .ticket.path')" = "shipped $archive/add-widget.md" ]
     # Reopened by the owner, it is not closed again behind their back.
     work_items act --root "$BATS_TEST_TMPDIR/projects" --action reopen --id mentat:crew:aaaaaaaa
     days_ago 4

@@ -72,15 +72,18 @@ the ones before it.
 - **When a check fails or cannot run, nothing is published.** The work stays on
   the local branch and the owner gets one notice with the reason. The same happens
   when the model fails, runs out of time or says the work is not ready, when those
-  two path lists change during the build, when its commits are already on the
-  remote, and when a git stash with the same files disappears meanwhile. If only
-  the model's report may hold a secret, the pull request opens without the report.
+  two path lists or `[gates]` change during the build, when its commits are already
+  on the remote, and when a git stash with the same files disappears meanwhile. If
+  only the model's report may hold a secret, the pull request opens without the
+  report.
 - **A build that is cut off is reported too:** at once when it was stopped, by the
   next build when it was killed. A failed nightly build still exits 0, because
-  medic would page again for a failed unit; its `job.end` says `fail`.
+  medic would page again for a failed unit; its `job.end` says `fail`. When
+  systemd's own time limit stops it, the unit fails all the same, and medic does
+  page again.
 - **The worktree stays only when git cannot save the work on the branch,** for
-  example because the model committed in a submodule. The notice says where it is,
-  and no later build touches it.
+  example because the model committed or left new files in a submodule. The notice
+  says where it is, and no later build touches it.
 - **This holds git, not the machine.** While the model runs, git refuses its
   pushes to any remote, any change to another branch and every command in the
   shared checkout. That needs git 2.31 or newer; without it the build does not
@@ -152,18 +155,22 @@ edit it, and leave it out of your formatter and linter.
   `"private-file:config/dev.pem"` to `[gates] allow`. The output counts
   exceptions. These need none: placeholders (`EXAMPLE`, `your-...`, one character
   repeated), passwords for `localhost`, and `.env.development`, `.env.test` and
-  Helm's `templates/secret.yaml` as long as no key is in them. The public profile
-  cannot tell a web route that starts with `/home/` from a home folder. Compressed
-  files are not opened. CI also scans the files you had before:
-  `python3 scripts/shipyard-gates.py secrets` shows what it will find.
+  Helm's `templates/secret.yaml` as long as no key is in them. `.envrc` and
+  `*.tfvars` are refused by name, whatever is in them: allow yours. The public
+  profile cannot tell a web route that starts with `/home/` from a home folder, and
+  does not see one inside Markdown emphasis. Compressed files are not opened. CI
+  also scans the files you had before: `python3 scripts/shipyard-gates.py secrets`
+  shows what it will find.
 - **Hooks you already have keep running**, before the gate, with the same
   arguments and input. Git reads hooks from one folder only, so the installer
   points `core.hooksPath` at `shipyard-hooks` inside the Git folder, and the
   hooks there call yours. Level 0 and uninstall put the setting back. Git does
   not copy hooks to a new clone: run the installer there too. Run it again after
   you move the project folder, because until then Git finds no hooks at all.
-  `pre-commit install` and `lefthook install` refuse while `core.hooksPath` is set:
-  run `git config --unset core.hooksPath`, then theirs, then Shipyard's installer.
+  `pre-commit install` and lefthook 2.2 refuse while `core.hooksPath` is set: run
+  `git config --unset core.hooksPath`, then theirs, then Shipyard's installer. An
+  older lefthook writes over Shipyard's hooks at every `npm install`; doctor sees
+  that. Update it first.
 - **A project that manages its own hooks** is left alone: `core.hooksPath` names
   another folder, there is a `.githooks` or `.husky`, or simple-git-hooks has
   settings. Add these lines to them. Doctor looks for the first and the last, in
