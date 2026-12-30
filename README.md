@@ -53,7 +53,7 @@ includes the ones before it.
 /bin/bash ./install.sh --project /path/to/project --level 0
 ```
 
-Levels 0 to 2 need only git, jq and Python 3.11+, and `gh` to land on GitHub.
+Levels 0 to 2 need only git, jq and Python 3.11+, and `gh` 2.40+ to land on GitHub.
 They work on a repository with no Shipyard configuration.
 [Automation levels](docs/INSTALL.md#automation-levels) has the rules.
 

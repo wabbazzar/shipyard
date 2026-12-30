@@ -472,16 +472,16 @@ _bw_applied() {
   done < <(_bw_names ls-tree -r --name-only "$1^3")
 }
 
-# The path lists of a project's config, to see whether they changed.
-_bw_paths() { jq -c '.build // {} | [.forbidden_paths, .in_scope_paths] | map(. // [] | sort)' 2>/dev/null; }
+# What a project's config says about judging a build, to see whether it changed.
+_bw_measure() { jq -c '[(.build // {} | .forbidden_paths, .in_scope_paths | . // [] | sort), .gates]' 2>/dev/null; }
 
-# Whether other path rules hold now than when this run started. A checkout that has no
+# Whether other rules hold now than when this run started. A checkout that has no
 # config right now, or half of one, changes nothing if git has it: _bw_fence reads that too.
 _bw_rules_changed() {
   local now
-  now="$(load_config_json "$CONFIG_FILE" 2>/dev/null | _bw_paths)"
+  now="$(load_config_json "$CONFIG_FILE" 2>/dev/null | _bw_measure)"
   [ -n "$now" ] || ! git -C "$PROJECT_DIR" cat-file -e "$BW_BASE:.agents/config.toml" 2>/dev/null || return 1
-  [ "$now" != "$(jq_from_json "$CFG_JSON" -c . | _bw_paths)" ]
+  [ "$now" != "$(jq_from_json "$CFG_JSON" -c . | _bw_measure)" ]
 }
 
 # _bw_pushed TRUNK-COMMIT: name what changed on origin during the run and holds
@@ -549,7 +549,7 @@ _bw_publish() {
   elif ! _bw_stashes; then
     _bw_fail stash_taken "No pull request: a git stash of this project disappeared while the build ran, and the build changed the same files, so the model may have used it.$kept Take out what came from the stash, then build again."
   elif _bw_rules_changed; then
-    _bw_fail fence_changed "No pull request: forbidden_paths or in_scope_paths in .agents/config.toml changed while the build ran, so it is unclear which path rules count.$kept Check that file, then build again."
+    _bw_fail fence_changed "No pull request: forbidden_paths, in_scope_paths or [gates] in .agents/config.toml changed while the build ran, so it is unclear which rules count.$kept Check that file, then build again."
   elif [ "$SPAWN_RC" -eq 124 ]; then
     _bw_fail timed_out "The model ran out of time ($WALL_CLOCK seconds).$kept Raise [build] wall_clock_sec or make the task smaller, then build again."
   elif [ "$SPAWN_RC" -ne 0 ]; then

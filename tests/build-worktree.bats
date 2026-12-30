@@ -238,6 +238,12 @@ echo 1 >src/widget.js; save'
   build ticket
   [ "$(opened)" -eq 0 ]
   [ "$(remote)" = "$REMOTE" ]
+  # What the secret scan lets through is a rule too.
+  project 4; untrack_config
+  model 'printf "\n[gates]\nallow = [\"src/widget.js\"]\n" >>"$P/.agents/config.toml"; echo 1 >src/widget.js; save'
+  build ticket
+  [ "$(opened)" -eq 0 ]
+  [[ "$(notify_log)" == *"[gates]"* ]]
 }
 
 @test "a path check that cannot tell stops the pull request too" {
@@ -680,7 +686,7 @@ os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     >"$BATS_TEST_TMPDIR/background.log" 2>&1 3>&- &
   PID=$!
   local i
-  for i in $(seq 100); do [ ! -s "$SHIM_LOG/started" ] || return 0; sleep 0.1; done
+  for i in $(seq 600); do [ ! -s "$SHIM_LOG/started" ] || return 0; sleep 0.1; done
   cat "$BATS_TEST_TMPDIR/background.log" "$P"/tmp/*last-run.log; return 1
 }
 
