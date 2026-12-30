@@ -404,6 +404,10 @@ verdict() {
   verdict 1 "$replaced,$(check SUCCESS 1)" "$(ran 1 pull_request cancelled 3),$(ran 1 pull_request success 1)"
   verdict 1 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 push cancelled 1)"
   verdict 1 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 pull_request cancelled 1)"
+  # Of an event other than the pull request's, a cancelled run says nothing, also when only skipped ones follow it.
+  verdict 0 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 pull_request_target skipped 2),$(ran 2 pull_request_target cancelled 1)"
+  verdict 1 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 pull_request skipped 2),$(ran 2 pull_request cancelled 1)"
+  verdict 1 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 pull_request_target skipped 2),$(ran 2 pull_request_target failure 1)"
   # Two runs in the same second: the higher number is the newer one, wherever GitHub lists it.
   verdict 0 "$(check CANCELLED 1),$(check SUCCESS 1)" "$(ran 1 pull_request cancelled 1 7),$(ran 1 pull_request success 1 8)"
   verdict 1 "$(check SUCCESS 1)" "$(ran 1 pull_request success 1 7),$(ran 1 pull_request failure 1 8)"
@@ -588,8 +592,15 @@ branches() { git -C "$O" for-each-ref --format='%(refname:short)' refs/heads | p
     [ "$status" -eq 4 ]
     [[ "$output" == *"is in owner/app#$number;"* ]]
   done
+  # Somebody else is landing their own work.
+  git -C "$BATS_TEST_TMPDIR/other" commit -q --allow-empty -m "their next"
+  git -C "$BATS_TEST_TMPDIR/other" push -q origin HEAD:refs/heads/land/0123456789
+  printf land/0123456789 >"$HUB/pr-4"
+  commit "mine again"
+  land
+  [ "$status" -eq 4 ]
   [ -z "$(ls "$HUB" | grep closed-)" ]
-  [ "$(branches)" = "$crew feature land/by-hand main" ]
+  [ "$(branches)" = "$crew feature land/0123456789 land/by-hand main" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -690,8 +701,8 @@ branches() { git -C "$O" for-each-ref --format='%(refname:short)' refs/heads | p
 }
 
 @test "an insteadOf shorthand for GitHub is recognized, and land works through it" {
-  # Git resolves a shorthand once. The second step to the folder is what a server would be.
-  make_stub_script ssh 'if [ "$1" = -G ]; then echo "hostname github.com"; else exec sh -c "$(sed "s|.owner/app.git.|$O|" <<<"${*: -1}")"; fi'
+  # Git resolves a shorthand once. The second step to the folder is what a server would be. Ssh knows no gh:.
+  make_stub_script ssh 'if [ "$1" = -G ]; then echo "hostname ${*: -1}" | sed "s/ .*@/ /"; else exec sh -c "$(sed "s|.owner/app.git.|$O|" <<<"${*: -1}")"; fi'
   git config --global --unset-all "url.$O.insteadOf"
   git config --global "url.git@github.com:.insteadOf" "gh:"
   git remote set-url origin gh:owner/app.git
@@ -779,9 +790,15 @@ rename() { git branch -q -m main "$1"; git -C "$O" branch -q -m main "$1"; git -
   land
   [ "$status" -eq 0 ]
   [ "$(git -C "$O" rev-parse develop)" = "$(head)" ]
-  # A branch called main beside it does not count when the config names the trunk.
+  # A branch called main beside it does not count, neither with origin/HEAD nor when the config names the trunk.
+  git branch main HEAD~3; git switch -q develop; git merge -q --ff-only topic; commit "more"
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
+  run git push origin develop
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Commits reach develop"* ]]
+  git symbolic-ref -d refs/remotes/origin/HEAD
   printf 'branch = "develop"\n%s\n' "$(cat .agents/config.toml)" >.agents/config.toml
-  git branch main HEAD~3; git switch -q develop; commit "more"
   run git push origin develop
   [ "$status" -ne 0 ]
   run git push origin main topic

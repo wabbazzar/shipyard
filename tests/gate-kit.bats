@@ -225,12 +225,13 @@ finds() { local rule="$1"; shift; for line in "$@"; do put a.txt "$line"; git ad
 @test "a home path is one only at the start of a path, and container users are not people" {
   put .agents/config.toml $'[gates]\nprofile = "public"'
   local h=/ho''me u=/Us''ers
-  passes "import { Hero } from \"@/components$h/hero\"" "import x from \"@$h/hero\"" "from '.$h/hero'" "from '..$h/hero'" "'~$h/hero'" \
+  passes "import { Hero } from \"@/components$h/hero\"" "import x from \"@$h/hero\"" "import '@$h/hero.css'" "ssh://git@forge$h/node/app" "from '.$h/hero'" "from '..$h/hero'" "'~$h/hero'" \
     "fetch(\`\${base}$h/feed\`)" "https://example.org$h/about" "\$(pwd)$h/feed" "\"/api$u/Login\"" "src/pages$u/List.tsx" \
     "app/[locale]$h/page.tsx" "app/(shop)$h/page.tsx" "src/**$h/*.ts **$h/index.ts" "--- a$h/index.html" "src/x$h/y" "“.$h/hero”" "“~$h/x”" "é$h" "\$1$h/x" \
     "WORKDIR $h/node/app" "$h/runner/work/app" "$h/vscode/.cache" "$h/ubuntu" "$h/linuxbrew/.linuxbrew/bin" "$u/runner/work/app" "$h/user/x" "$h/example/x"
   finds home-path "$h/alice/x" "\"$h/alice\"" "see $h/alice." "file://$h/alice/x" "nas:$h/alice" "PATH=$h/alice/bin:$h/node" \
     "cc -I$h/alice/include" "docker run -v$h/alice:/data" "{\"out\": \"failed\\n$h/alice/x.py\"}" "\\u001b[0;32m$h/alice/x.py" "/var$h/alice" \
+    "@$h/alice/.claude/shared.md" "curl -d @$h/alice/x.json" "-F file=@$h/alice/x.png" "@$u/alice/x" "git clone ssh://alice@nas$h/alice/app.git" "rsync://mac$u/alice/x" \
     $'\e[m'"$h/alice/x" $'\e[K'"$h/alice/x" "EnvironmentFile=-$h/alice/app.conf" "LDFLAGS=-L$h/alice/lib" "file:///C:$u/alice/x" \
     $'\xda'"0$h/alice/app/cache.py" $'\xda'")$h/alice/app/cache.py" $'\x12'"A$u/alice/app/cache.py" "$h/nodejs" "$h/runner2/x" "$h/ubuntu-alice" "C:$u/alice" "/c$u/alice" "/mnt/c$u/alice/x" "$u/alice" "($h/alice)" "<b>$h/alice</b>"
 }
@@ -551,6 +552,17 @@ push_head() { gates push origin "$O" <<<"refs/heads/main $(git rev-parse HEAD) r
     [[ "$output" == *"types-ran"*"tests-ran"* && "$output" == *"allowed: 1"* ]]
     if [ "$step" = local ]; then seed_remote main; git branch -qD main; fi
   done
+  # A project with a crew had a config before the install: that one says nothing about the checks.
+  commit "work" .agents/config.toml 'project_name = "app"'
+  push_head
+  clean
+  [[ "$output" == *"types-ran"*"tests-ran"* ]]
+  # One that has checks of its own keeps them.
+  commit "work" .agents/config.toml $'[gates]\nallow = ["private-file:cert.pem"]\ntypecheck = "true"\ntest_cmd = "echo own-tests"'
+  push_head
+  clean
+  [[ "$output" == *"own-tests"* && "$output" != *"tests-ran"* ]]
+  git reset -q --hard HEAD~2
   # From a linked worktree too, whatever the main checkout has.
   git worktree add -q -b old "$BATS_TEST_TMPDIR/old tree" feature
   put .agents/config.toml $'[gates]\ntypecheck = "true"\ntest_cmd = "exit 1"'

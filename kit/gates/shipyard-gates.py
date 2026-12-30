@@ -99,13 +99,16 @@ RULES = [
      rb"|(?:client_secret|service[-_]account)[^/]*\.json|(?:cookies|storage[-_]?state)\.(?:json|txt))$", ".env\n.envrc\nprod.tfvars"),
     # Only where a path starts: not after a name, a dot or a closing bracket. One letter is no name in "\n", in an option
     # such as -I, in a color code and in /c/Users, and in a binary file it can be a length. /var and /usr can hold /home.
+    # "@/home/..." in quotes is an import alias; without them it is a file for curl or Claude Code.
     ("home-path", "public",
-     rb"/home/(?:(?<![\w.@~*)}\]]/home/)|(?<=[\\-]\w/home/)|(?<=[0-9\[][mK]/home/)|(?<=/(?:var|usr)/home/)"
+     rb"/home/(?:(?<![\w.@~*)}\]]/home/)|(?<=@/home/)(?<![\"'`~]@/home/)|(?<=[\\-]\w/home/)|(?<=[0-9\[][mK]/home/)|(?<=/(?:var|usr)/home/)"
      rb"|(?<=[\0-\x08\x0e-\x1f\xc0-\xff][!-~]/home/))"
      rb"(?!user\b|(?:node|runner|vscode|ubuntu|linuxbrew)(?![\w-]))[a-z][a-z0-9_-]+"
-     rb"|/Users/(?:(?<![\w.@~*)}\]]/Users/)|(?<=[\\/-]\w/Users/)|(?<=[0-9\[][mK]/Users/)"
+     rb"|/Users/(?:(?<![\w.@~*)}\]]/Users/)|(?<=@/Users/)(?<![\"'`~]@/Users/)|(?<=[\\/-]\w/Users/)|(?<=[0-9\[][mK]/Users/)"
      rb"|(?<=[\0-\x08\x0e-\x1f\xc0-\xff][!-~]/Users/))"
-     rb"(?!(?:you|user|name|username|me|Shared|runner)\b)[A-Za-z][\w.-]+", "/home" "/alice\n/Users" "/alice"),
+     rb"(?!(?:you|user|name|username|me|Shared|runner)\b)[A-Za-z][\w.-]+"
+     rb"|(?:ssh|sftp|rsync)://[^\s/]+/(?:home|Users)/(?!(?:you|user|name|username|me|node|runner|vscode|ubuntu)(?![\w-]))[A-Za-z][\w.-]+",
+     "/home" "/alice\n/Users" "/alice\nssh" "://alice@nas/home/" "alice"),
     ("private-email", "public", rb"(?i)(?<=[\w.%+-])@(?:gmail|googlemail|yahoo|outlook|hotmail|icloud|proton"
                                 rb"|protonmail|aol|gmx|fastmail)\.[a-z]+", "alice" "@gmail.com"),
     # 555-0100 to 555-0199 are for examples, in every area code.
@@ -198,6 +201,13 @@ def trunk_of(config, ask):
     return (trunk or git_path("symbolic-ref", "-q", "--short", "HEAD", otherwise=b"") or "main").removeprefix("origin/")
 
 
+def parsed(text):
+    try:
+        return tomllib.loads(text.decode())
+    except ValueError:
+        raise CannotRun(f"{CONFIG} is not valid TOML; fix it first") from None
+
+
 def open_project(profile=None, ask=False):
     """Go to the top of the project and read [gates]. typecheck and test_cmd fall back to [release]."""
     top = git_path("rev-parse", "--show-toplevel", otherwise=b"")
@@ -205,17 +215,17 @@ def open_project(profile=None, ask=False):
         raise CannotRun("no Git working copy here; run it inside the project")
     os.chdir(top)
     file, text = Path(CONFIG), b""
-    if not file.exists():
+    config = parsed(file.read_bytes()) if file.exists() else {}
+    if "gates" not in config and "level" not in config.get("install", {}):
         # A branch from before the install takes the settings of the trunk. One that removed them has none.
-        trunk = trunk_of({}, ask)
+        trunk = trunk_of(config, ask)
         for place in (f"refs/remotes/origin/{trunk}", f"refs/heads/{trunk}"):
             text = text or (b"" if has("HEAD", place) else git("show", f"{place}:{CONFIG}", otherwise=b""))
-        # A linked worktree of a project that does not track its config has that of the main checkout.
-        file = Path(git_path("rev-parse", "--git-common-dir")).parent / CONFIG
-    try:
-        config = tomllib.loads((text or (file.read_bytes() if file.exists() else b"")).decode())
-    except ValueError:
-        raise CannotRun(f"{CONFIG} is not valid TOML; fix it first") from None
+        if not text and not file.exists():
+            # A linked worktree of a project that does not track its config has that of the main checkout.
+            file = Path(git_path("rev-parse", "--git-common-dir")).parent / CONFIG
+            text = file.read_bytes() if file.exists() else b""
+        config = parsed(text) if text else config
     gates, release = config.get("gates", {}), config.get("release", {})
     if not isinstance(gates, dict) or not isinstance(release, dict):
         raise CannotRun(f"[gates] and [release] in {CONFIG} must be tables")
@@ -521,8 +531,10 @@ def checks_of(repo, number, commit):
     entries.sort(key=lambda one: ((one[1].get("startedAt") or "9").replace("0001-", "9"), one[1].get("databaseId", 0)), reverse=True)
     results = {}
     for key, entry in entries:
-        if results.get(key, "SKIPPED") == "SKIPPED":  # a run that was skipped takes nothing back
-            results[key] = (entry.get("conclusion") or entry.get("state") or "").upper()
+        result = (entry.get("conclusion") or entry.get("state") or "").upper()
+        # A run that was skipped takes nothing back, except that another event's run was cancelled.
+        if key not in results or results[key] == "SKIPPED" and (result != "CANCELLED" or key[2:] == ("pull_request",)):
+            results[key] = result
     # A newer run often cancels an older one. That has no say when the workflow runs, or has passed, for the pull request.
     alive = {part for key, result in results.items() if key[2:] == ("pull_request",) and result in ("", "SUCCESS") for part in key[:2]}
     results = {key: result for key, result in results.items() if result != "CANCELLED" or key[1] not in alive}
