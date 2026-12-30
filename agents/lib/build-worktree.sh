@@ -47,11 +47,11 @@ build_worktree_run() {
   # Without a model run the nightly unit ends well: the owner is told here, and a
   # failed unit would page a second time.
   SPAWN_RAW="" SPAWN_RC=0 SPAWN_TEXT="" SPAWN_TOKENS=0
-  BW_COMMON="$(cd "$PROJECT_DIR" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
   trap _bw_exit EXIT
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   # Before anything slow: a run without a marker can be killed without anybody noticing.
-  { mkdir -p "$BW_COMMON/shipyard" && BW_RUN="$(mktemp -d "$BW_COMMON/shipyard/build.XXXXXX")" && _bw_mark; } 2>>"$LOG_FILE"
+  { BW_COMMON="$(cd "$PROJECT_DIR" && common="$(git rev-parse --git-common-dir)" && cd "$common" && pwd -P)" &&
+      mkdir -p "$BW_COMMON/shipyard" && BW_RUN="$(mktemp -d "$BW_COMMON/shipyard/build.XXXXXX")" && _bw_mark; } 2>>"$LOG_FILE"
   (_bw_sweep)
   if _bw_start "$id" "$ticket"; then
     _bw_spawn "$@" --prompt "$PROMPT$(_bw_rules "$ticket")"
@@ -318,14 +318,14 @@ _bw_guard() {
   theirs="$(cd "$BW_PATH" && cd "$(git rev-parse --git-path hooks)" 2>/dev/null && pwd)"
   mkdir -p "$hooks" || return
   for hook in ${theirs:+"$theirs"/*}; do
-    [ -f "$hook" ] && [ -x "$hook" ] && printf '#!/bin/bash\nexec %q "$@"\n' "$hook" >"$hooks/${hook##*/}"
+    [ ! -f "$hook" ] || [ ! -x "$hook" ] || printf '#!/bin/bash\nexec %q "$@"\n' "$hook" >"$hooks/${hook##*/}" || return
   done
-  cat >"$hooks/pre-push" <<'EOF'
+  cat >"$hooks/pre-push" <<'EOF' || return
 #!/bin/bash
 echo "shipyard: nothing was pushed. The build runner checks this branch and pushes it when you stop." >&2
 exit 1
 EOF
-  cat >"$hooks/reference-transaction" <<EOF
+  cat >"$hooks/reference-transaction" <<EOF || return
 #!/bin/bash
 [ "\${1:-}" = prepared ] || exit 0
 while read -r _ new ref; do
@@ -341,15 +341,15 @@ done
 exit 0
 EOF
   chmod +x "$hooks"/*
-  git config --file "$BW_RUN/config" core.hooksPath "$hooks"
-  git config --file "$BW_RUN/config" "url.$nowhere.pushInsteadOf" ""
+  git config --file "$BW_RUN/config" "url.$nowhere.pushInsteadOf" "" || return
   # A longer rule in the owner's own settings wins over that one, but not over this.
-  for remote in $(git -C "$PROJECT_DIR" remote); do git config --file "$BW_RUN/config" "remote.$remote.pushurl" "$nowhere"; done
+  for remote in $(git -C "$PROJECT_DIR" remote); do git config --file "$BW_RUN/config" "remote.$remote.pushurl" "$nowhere" || return; done
   # Where the project sets a push address itself, git pushes to both. There a push has to
   # be signed, which GitHub does not accept.
-  git config --file "$BW_RUN/config" push.gpgSign true
-  git config --file "$BW_RUN/config-shared" core.fileMode \
-    "shipyard: not in the shared checkout. This build works in $BW_PATH"
+  git config --file "$BW_RUN/config" push.gpgSign true &&
+    git config --file "$BW_RUN/config" core.hooksPath "$hooks" &&
+    git config --file "$BW_RUN/config-shared" core.fileMode \
+      "shipyard: not in the shared checkout. This build works in $BW_PATH" || return
   [ "$(_bw_limits; _bw_git config core.hooksPath)" = "$hooks" ] || {
     echo "git does not apply them. It must be 2.31 or newer, and the project's path must be without * ? [ ]"
     return 1; }
@@ -461,7 +461,7 @@ _bw_stashes() {
   return "$used"
 }
 
-_bw_names() { git -C "$PROJECT_DIR" -c core.quotePath=false "$@" 2>/dev/null; }
+_bw_names() { git -C "$PROJECT_DIR" -c core.quotePath=false -c diff.renames=false "$@" 2>/dev/null; }
 
 # _bw_applied STASH FILES: the shared checkout has each of these files as the stash has it.
 _bw_applied() {
@@ -602,8 +602,8 @@ _bw_publish() {
   _bw_mark
   # The gate script reads this as a commit message: there "fix:" at the start asks for a
   # test, and some lines count as comments. Neither goes for a pull request.
-  { echo "A pull request"; printf '%s\n' "$title" "$report" | sed 's/^/ /'; } >"$BW_RUN/message"
-  if ! scan="$(_bw_gate message "$BW_RUN/message")"; then
+  if ! { { echo "A pull request"; printf '%s\n' "$title" "$report" | sed 's/^/ /'; } >"$BW_RUN/message" &&
+         scan="$(_bw_gate message "$BW_RUN/message")"; }; then
     _bw_log "scan of the pull request's text: $scan"
     title="Build ${BW_BRANCH#build/}"
     report="The build's own report was left out, because it may hold a secret."

@@ -383,6 +383,12 @@ printf '%s' '{\"result\":\"I ran the tests.\\nx ------------------------ >8 ----
   build ticket
   [ "$(opened)" -eq 1 ]
   [[ "$(stub_argv gh)" != *"$KEY"* ]]
+  # A text that could not be scanned is left out as well. This hook runs with the runner's own push.
+  project 4; mkdir -p "$P/.git/hooks"; printf '#!/bin/sh\nfor run in "%s"/.git/shipyard/build.*; do mkdir "$run/message"; done\n' "$P" >"$P/.git/hooks/pre-push"; chmod +x "$P/.git/hooks/pre-push"
+  model "echo 1 >src/widget.js; save; printf '%s' '{\"result\":\"They printed $KEY\"}'; exit 0"
+  build ticket
+  [ "$(opened)" -eq 1 ]
+  [[ "$(stub_argv gh)" != *"$KEY"* && "$(stub_argv gh)" == *"left out"* ]]
   # Not a commit message: "fix:" asks for no test here, and headings are read too.
   project 4; printf '# fix: the widget\n\n- **Status**: Ready\n' >"$P/$TICKET"; publish title
   model 'echo 1 >src/widget.js; save'
@@ -622,6 +628,12 @@ try git branch -D build/add-widget'
   [ "$(opened)" -eq 0 ]
   untouched
   git -C "$P" stash pop -q; [ "$(cat "$P/plan ü")" = mine ]
+  # A file that it moves counts under its old name too.
+  project 4; git -C "$P" mv src/app.js src/moved.js; git -C "$P" stash -q; BEFORE="$(snapshot)"
+  model 'git stash pop -q; git mv src/moved.js src/elsewhere.js; save'
+  build ticket
+  [ "$(opened)" -eq 0 ]
+  untouched
 }
 
 @test "a person's own use of git stash during a build does not stop it" {
@@ -1212,6 +1224,12 @@ library() {
   [ "$(stub_calls claude)" -eq 0 ]
   [ -z "$(kept)" ]
   untouched
+  # Git may refuse to look at the project at all, when somebody else owns the folder for one.
+  project 4; mv "$P/.git" "$BATS_TEST_TMPDIR/git"
+  build ticket
+  [ "$status" -eq 1 ]
+  [ "$(notices)" -eq 1 ]
+  [ ! -e "$P/shipyard" ]
 }
 
 @test "a worktree that cannot be made or guarded stops the build before the model" {
