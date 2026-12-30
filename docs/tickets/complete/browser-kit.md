@@ -54,10 +54,9 @@ sideways scrolling with a measurement that cannot fail on emulated phones.
 - [x] Every rule has a page that triggers it and nothing else. One clean page,
       full of known false alarms, triggers nothing at 320, 390 and 1280 wide.
 - [x] Switching a rule off makes its test fail.
-- [ ] CI runs the browser tests in a real browser and fails if it is missing.
-      The job is written, and its test command was run here with `CI=true`: it
-      passes with a browser and fails without one. Tick this after the job's
-      first run on GitHub.
+- [x] CI runs the browser tests in a real browser and fails if it is missing.
+      The first run on GitHub failed (#50): one test looked for the browser in
+      the wrong cache folder. The second passed.
 - [x] Run against the running apps read-only; real findings are listed.
       15 apps, 372 page views. The list is in the build report and not here: it
       names pages of private apps, and this repository is public.
