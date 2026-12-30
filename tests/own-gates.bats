@@ -20,8 +20,12 @@ setup() {
 @test "doctor finds every gate of level 4 in Shipyard's own repository" {
   mkdir -p "$OWN/.agents"
   printf 'project_name = "shipyard"\n[install]\nlevel = 4\n' >"$OWN/.agents/config.toml"
+  make_stub claude 0
+  make_stub gh 0
+  make_stub systemctl 1
   run env SHIPYARD_SCHEDULER=systemd bash "$QUARTET_ROOT/install.sh" --doctor --project "$OWN"
-  [[ "$output" == *"doctor"* ]]
+  echo "$output"
+  [[ "$output" == *"doctor: shipyard"* ]]
   [[ "$output" != *"gate kit"* ]]
 }
 
