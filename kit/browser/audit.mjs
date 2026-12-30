@@ -407,7 +407,7 @@ function measure({ off, insets, touchTarget, lightPalette }) {
     if (letsThrough) el.style.pointerEvents = pointerEvents;
     return cover;
   };
-  const targets = new Set([...controls, ...shown.filter(el => style(el).position === 'fixed' && el.innerText.trim() && !outOfUse(el))]);
+  const targets = new Set([...controls, ...shown.filter(el => style(el).position === 'fixed' && el.innerText?.trim() && !outOfUse(el))]);
   const tryCovers = atStart => {
     for (const el of targets) {
       const cover = usable(el) && coverOf(el);
