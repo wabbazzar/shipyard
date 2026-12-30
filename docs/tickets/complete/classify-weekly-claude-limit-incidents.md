@@ -2,7 +2,7 @@
 
 - **Created:** 2026-08-10
 - **Owner:** wabbazzar
-- **Status:** Pending — polished; no open decisions
+- **Status:** Built 2026-08-10
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 5 (two phases: 3 · 2)
@@ -375,6 +375,10 @@ are success, and no worktree-linked skill symlink exists.
   as boolean true. A concurrent non-overlapping scribe runner/test edit appeared
   after the battery; it is preserved, excluded from this ticket's staging, and
   not attributed to this work.
+- 2026-12-30 — Closed. `34a9372` has been on `main` since 2026-08-10, `[medic]
+  weekly_limit_classification` is on in Shipyard's own settings, and
+  `tests/medic-rate-limit-classification.bats` passes. Only this file had stayed in
+  `pending/`, so its work item stayed open.
 
 ---
 

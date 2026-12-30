@@ -2,7 +2,7 @@
 
 - **Created:** 2026-08-10
 - **Owner:** wabbazzar
-- **Status:** Pending — polished; no open decisions
+- **Status:** Built 2026-08-10
 - **Priority:** high
 - **Type:** bugfix
 - **Estimated Points:** 5 (two phases: 3 · 2)
@@ -492,6 +492,9 @@ not permission to treat CI as green.
   required checks run. This Ledger commit is the final intended head; push it to
   the same branch, wait for all required checks, alert once if green, and do not
   merge.
+- 2026-12-30 — Closed. Merged as pull request 20 on 2026-08-11. The daily check has run
+  the suite itself since then. Only this file had stayed in `pending/`, so its work
+  item stayed open.
 
 ---
 
