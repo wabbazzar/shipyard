@@ -424,7 +424,7 @@
     "open": []
   },
   "install": {
-    "intro": "A harness ships in layers — generic core at the bottom, operator taste at the top. Installing is writing the top layers; upgrading is pulling the bottom one. How much of it runs is one setting, a level from 0 to 5: from skills with no agents, to a crew whose pull requests may merge when their checks pass. From level 1 up a script, not an agent, scans every commit for secrets, asks each bug fix for a test, and lets commits reach the trunk only through a green pull request.",
+    "intro": "A harness ships in layers — generic core at the bottom, operator taste at the top. Installing is writing the top layers; upgrading is pulling the bottom one. How much of it runs is one setting, a level from 0 to 5: from skills with no agents, to a crew whose pull requests may merge when their checks pass. From level 1 up a script, not an agent, scans every commit for secrets, asks each bug fix for a test, and lets commits reach the trunk only through a green pull request. From level 2 up another script publishes a static site, asks the web server what it really serves, and puts the previous release back when that is wrong.",
     "layers": [
       {
         "n": 0,
