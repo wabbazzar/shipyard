@@ -4,8 +4,8 @@
 # Sourced by agents/build/runner.sh and used only at level 4 and 5. The model
 # edits and commits in <worktree_dir>/build-<id> on branch build/<id>, cut from
 # the remote trunk. When it stops, this code compares the diff with the path
-# fence, pushes the branch, opens the pull request and removes the worktree.
-# What the model says it published decides nothing.
+# fence, scans the commits for secrets, pushes the branch, opens the pull request
+# and removes the worktree. What the model says it published decides nothing.
 #
 #   build_worktree_run ID TICKET TITLE ABOUT SPAWN-ARGS...
 #
@@ -18,40 +18,65 @@
 #               stopped the pull request
 #   BW_REASON   for the owner: what happened and what to do next. "" if all is
 #               well, which includes a nightly run that found nothing to do
+#   BW_NEWS     BW_REASON, or the address of the pull request
 #   BW_CLASS    how loud that is: routine, actionable or urgent
 #   BW_PR_URL, BW_HEAD, and BW_FIELDS for the job.end event
 #
-# Work that is not published stays on its local branch. The worktree does not
-# stay: an exit trap removes it, and the next build cleans up after one that was
-# killed outright.
+# The runner then tells the owner and writes job.end. For a run that is stopped
+# the exit trap does that, and for one that was killed outright the next build.
+#
+# Work that is not published stays on its local branch. The worktree goes, unless
+# it holds something that git cannot put on a branch.
 
 # shellcheck source=agents/lib/toml-python.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/toml-python.sh"
 
-BW_PATH="" BW_BRANCH="" BW_ADMIN="" BW_BASE="" BW_HEAD="" BW_RAN=""
+BW_COMMON="" # the shared .git folder
+BW_RUN="" # this run's folder in there: a marker that says whose it is, and _bw_guard's files
+BW_PATH="" BW_BRANCH="" BW_ADMIN="" BW_BASE="" BW_HEAD=""
 BW_SAFE="" # this commit needs no saving: the base, the ticket, then what is pushed
+BW_SAVED="" # set when nothing in the worktree needs saving any more
+BW_NESTED="" # repositories inside the worktree with work that no branch here can hold
 BW_GIT_CONFIG="${GIT_CONFIG_COUNT:-0}" # to lift _bw_limits again
 BW_STASHES="" BW_REFS="" # git stash list and git ls-remote before the model ran
-BW_OUTCOME="" BW_REASON="" BW_CLASS=routine BW_LEFT="" BW_STRAY="" BW_PR_URL="" BW_ALLOW=() BW_FIELDS=()
+BW_NEXT="Build again. If its time ran out, raise [build] unit_timeout_sec first." # should it be cut off
+BW_DONE="" BW_OUTCOME="" BW_REASON="" BW_NEWS="" BW_CLASS=routine BW_ALSO="" BW_STRAY="" BW_PR_URL="" BW_ALLOW=() BW_FIELDS=()
 
 build_worktree_run() {
   local id="$1" ticket="$2" title="$3" about="$4"; shift 4
   # Without a model run the nightly unit ends well: the owner is told here, and a
   # failed unit would page a second time.
   SPAWN_RAW="" SPAWN_RC=0 SPAWN_TEXT="" SPAWN_TOKENS=0
-  trap '_bw_end; [ -z "$MODEL_RESULT" ] || rm -f "$MODEL_RESULT"' EXIT
+  BW_COMMON="$(cd "$PROJECT_DIR" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+  trap _bw_exit EXIT
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-  _bw_sweep
+  # Before anything slow: a run without a marker can be killed without anybody noticing.
+  { mkdir -p "$BW_COMMON/shipyard" && BW_RUN="$(mktemp -d "$BW_COMMON/shipyard/build.XXXXXX")" && _bw_mark; } 2>>"$LOG_FILE"
+  (_bw_sweep)
   if _bw_start "$id" "$ticket"; then
     _bw_spawn "$@" --prompt "$PROMPT$(_bw_rules "$ticket")"
     if [ -z "$ticket" ] && [ -s "$MODEL_RESULT" ]; then cat "$MODEL_RESULT" >"$RESULT_FILE"; fi
     _bw_publish "$ticket" "$title" "$about"
   fi
+  # The rest takes seconds, so a stop waits for it.
+  trap '' HUP INT TERM
+  BW_DONE=1
   [ -n "$ticket" ] || _bw_result
-  _bw_end || BW_REASON="${BW_REASON:+$BW_REASON }${BW_PR_URL:+Pull request $BW_PR_URL is open. }$BW_LEFT"
+  _bw_end
+  [ -z "$BW_ALSO" ] || BW_REASON="${BW_REASON:+$BW_REASON }${BW_PR_URL:+Pull request $BW_PR_URL is open. }$BW_ALSO"
   [ -z "$BW_REASON" ] || BW_CLASS=actionable
-  [ "$BW_OUTCOME" != self_published ] || BW_CLASS=urgent
+  [ "$BW_OUTCOME" != already_published ] || BW_CLASS=urgent
+  BW_NEWS="${BW_REASON:-Pull request: $BW_PR_URL}"
 }
+
+# For the runner, once it has told the owner: what comes next, medic for one, can
+# take long. It can be stopped, and that is no longer news about the build.
+build_worktree_told() {
+  _bw_forget
+  trap - HUP INT TERM
+}
+
+_bw_forget() { [ -z "$BW_RUN" ] || rm -rf "$BW_RUN"; }
 
 _bw_log() { echo "[$SVC] $*" >>"$LOG_FILE"; }
 
@@ -61,7 +86,16 @@ _bw_fail() {
   return 1
 }
 
+# _bw_also SENTENCE: something the owner has to know, whatever the outcome.
+_bw_also() {
+  BW_ALSO="${BW_ALSO:+$BW_ALSO }$1"
+  _bw_log "$1"
+}
+
 _bw_git() { git -C "$BW_PATH" "$@"; }
+
+# What git would commit. The files in a submodule are for _bw_nested.
+_bw_left() { _bw_git -c diff.ignoreSubmodules=dirty status --porcelain; }
 
 # Fetch the remote trunk and print its commit.
 _bw_fetch() {
@@ -78,6 +112,36 @@ _bw_fence() {
     --repo "$PROJECT_DIR" --config - ${BW_ALLOW[@]+"${BW_ALLOW[@]}"} "$@" 2>&1
 }
 
+# Shipyard's own copy of the gate script, whatever hooks the project has. Its settings
+# come from the worktree if git tracks them, else from the shared checkout: a file that
+# only the model can see must not allow anything.
+_bw_gate() {
+  local python from="$PROJECT_DIR"
+  python="$(toml_python_bin)" || { echo "Python 3.11 or newer was not found"; return 2; }
+  ! _bw_git cat-file -e HEAD:.agents/config.toml 2>/dev/null || from="$BW_PATH"
+  (cd "$from" && "$python" "$QUARTET_DIR/kit/gates/shipyard-gates.py" "$@" 2>&1)
+}
+
+# _bw_scan BASE: look for secrets in the commits after BASE. Exit 1 prints what it
+# found, any other failure why it could not look.
+_bw_scan() {
+  local out rc
+  out="$(printf '%s\n' "refs/heads/$BW_BRANCH $BW_HEAD refs/heads/$BW_BRANCH $1" | _bw_gate secrets --push origin origin)"; rc=$?
+  _bw_log "secret scan (exit $rc): $out"
+  [ "$rc" -ne 0 ] || return 0
+  if [ "$rc" -eq 1 ] && grep '^LEAK' <<<"$out"; then return 1; fi
+  tail -n 1 <<<"$out" | sed 's/^gates: could not run: //'
+  return 2
+}
+
+# The first lines of a check's output, as one line.
+_bw_list() {
+  local text
+  text="$(head -n 5 <<<"$1" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  [ "$(wc -l <<<"$1")" -le 5 ] || text="$text; and more, listed in $LOG_FILE"
+  printf '%s' "$text"
+}
+
 # True when the build's branch holds commits that are nowhere else.
 _bw_has_work() {
   local count
@@ -87,10 +151,19 @@ _bw_has_work() {
   [ "$count" -gt 0 ]
 }
 
+# Where that work is, to follow another sentence.
+_bw_kept() {
+  ! _bw_has_work || printf ' The work is kept on local branch %s.' "$BW_BRANCH"
+  [ -z "$BW_STRAY" ] || printf " Commits made outside the build's branch are on local branch %s." "$BW_STRAY"
+}
+
 # ---- before the model -------------------------------------------------------
 
 _bw_start() {
-  local id ticket="$2" name n=1 setup out
+  local id ticket="$2" name n=1 path setup out
+  [ -n "$BW_RUN" ] && [ -f "$BW_RUN/run" ] || {
+    _bw_fail worktree_failed "The build did not start: nothing could be written to the project's .git folder. The reason is at the end of $LOG_FILE."
+    return; }
   id="$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-' | cut -c1-80)"
   BW_BASE="$(_bw_fetch)" &&
     BW_REFS="$(git -C "$PROJECT_DIR" ls-remote origin 2>>"$LOG_FILE")" || {
@@ -103,12 +176,14 @@ _bw_start() {
         [ -e "$WORKTREE_DIR/build-$name" ] || grep -q "refs/heads/build/$name\$" <<<"$BW_REFS"; do
     n=$((n + 1)); name="$id-$n"
   done
-  BW_BRANCH="build/$name"
-  BW_PATH="$(cd "$WORKTREE_DIR" && pwd)/build-$name"
-  _bw_add --no-track -b "$BW_BRANCH" "$BW_PATH" "$BW_BASE" || {
-    _bw_fail worktree_failed "The build did not start: git could not create $BW_PATH. The reason is at the end of $LOG_FILE."
-    [ -n "$BW_ADMIN" ] || BW_PATH="" # what is there belongs to somebody else
-    return 1; }
+  path="$(cd "$WORKTREE_DIR" && pwd)/build-$name"
+  _bw_hide "${path%/*}"
+  # Take the name before git fills the folder. Then whatever goes wrong from here on, what
+  # is there is ours to remove.
+  mkdir "$path" 2>>"$LOG_FILE" && BW_PATH="$path" BW_BRANCH="build/$name" &&
+    _bw_mark && _bw_add --no-track -b "$BW_BRANCH" "$BW_PATH" "$BW_BASE" || {
+    _bw_fail worktree_failed "The build did not start: git could not create $path. The reason is at the end of $LOG_FILE."
+    return; }
   BW_HEAD="$BW_BASE"
 
   setup="$(jq_from_json "$CFG_JSON" -r '.build.worktree_setup // empty')"
@@ -117,7 +192,7 @@ _bw_start() {
       >>"$LOG_FILE" 2>&1 </dev/null || {
       _bw_fail setup_failed "The build did not start: [build] worktree_setup failed.$(_bw_says "$(tail -n 1 "$LOG_FILE")") Correct the command in .agents/config.toml, then build again."
       return; }
-    out="$(_bw_git status --porcelain | cut -c4- | head -n 5 | tr '\n' ' ')"
+    out="$(_bw_left | cut -c4- | head -n 5 | tr '\n' ' ')"
     [ -z "$out" ] || {
       _bw_fail setup_failed "The build did not start: [build] worktree_setup left changes that git would commit: ${out% }. Add them to .gitignore (for a link, without a slash at the end) or change the command."
       return; }
@@ -125,18 +200,41 @@ _bw_start() {
 
   if [ -n "$ticket" ]; then _bw_bring "$ticket" || return; fi
   BW_SAFE="$BW_HEAD"
+  _bw_mark
   out="$(_bw_fence --base "$BW_BASE" --head "$BW_HEAD")" || {
     _bw_fail fence_failed "The build did not start. $out. Correct [build] in .agents/config.toml, then build again."
+    return; }
+  out="$(_bw_scan "$BW_BASE")" || {
+    _bw_fail scan_failed "The build did not start, because the secret scan would stop it: $(_bw_list "$out"). Correct that, then build again."
     return; }
   _bw_guard >>"$LOG_FILE" 2>&1 || {
     _bw_fail worktree_failed "The build did not start: the limits on what the model may do with git could not be set. The reason is at the end of $LOG_FILE."
     return; }
 }
 
+# Keep the worktrees out of the shared checkout's git status. The installer can do that
+# only for the default folder, and only in a project that has a .gitignore.
+_bw_hide() {
+  local top line file="$BW_COMMON/info/exclude"
+  top="$(cd "$PROJECT_DIR" && pwd)"
+  [ "${1#"$top"/}" != "$1" ] && ! git -C "$PROJECT_DIR" check-ignore -q "$1/build-x" 2>/dev/null || return 0
+  line="$(sed 's/[][*?\\ ]/\\&/g' <<<"${1#"$top"}")/build-*/"
+  grep -qxF -e "$line" "$file" 2>/dev/null || { mkdir -p "${file%/*}" && printf '\n%s\n' "$line" >>"$file"; }
+}
+
+# What the next build has to know about this one, should it be killed.
+_bw_mark() {
+  printf '%s\n' "$$" "$MODE" "${QUARTET_RUN_ID:-}" "$BW_PATH" "$BW_BRANCH" "$BW_ADMIN" "$BW_SAFE" "$BW_SAVED" "$BW_NEXT" \
+    >"$BW_RUN/run.new" && mv -f "$BW_RUN/run.new" "$BW_RUN/run"
+}
+
+# Without the project's hooks: one that fails there would count as a worktree that failed.
+# The lock stops a model that tidies up behind itself.
 _bw_add() {
-  git -C "$PROJECT_DIR" worktree add "$@" >>"$LOG_FILE" 2>&1 &&
+  { git -C "$PROJECT_DIR" -c core.hooksPath=/dev/null worktree add "$@" &&
     BW_ADMIN="$(_bw_git rev-parse --absolute-git-dir)" &&
-    printf '%s\n' "$$" "$BW_PATH" "$BW_BRANCH" >"$BW_ADMIN/shipyard-build"
+    git -C "$PROJECT_DIR" worktree lock --reason "the build runner removes this worktree when you stop" "$BW_PATH" &&
+    _bw_mark; } >>"$LOG_FILE" 2>&1
 }
 
 # Build the ticket as the owner approved it: this checkout's version, when it has
@@ -182,7 +280,10 @@ project's own files, that says otherwise.
   below, pushes this branch, opens the pull request, tells the owner and removes
   the worktree. A run that publishes anything by itself counts as failed.
 - Commit what belongs to the change and delete what does not. The runner commits
-  what is left over.
+  what is left over, but not what git ignores: that is deleted with the worktree.
+  Add an ignored file that belongs to the change with git add -f.
+- Do not commit or edit in a repository inside this one, such as a submodule. This
+  branch cannot hold that work, so nothing would be published.
 - End with a message. It becomes the text of the pull request: what changed and
   why, what you ran to check it, and what that printed. Leave out secrets,
   personal data and paths on this machine.
@@ -213,7 +314,7 @@ EOF
 # cannot read, and prints it. Other repositories are not affected: a project's
 # tests may commit and push in ones of their own.
 _bw_guard() {
-  local hooks="$BW_ADMIN/shipyard-hooks" theirs hook
+  local hooks="$BW_RUN/hooks" nowhere=/nonexistent/the-build-runner-pushes-this-branch-when-you-stop/ theirs hook remote
   theirs="$(cd "$BW_PATH" && cd "$(git rev-parse --git-path hooks)" 2>/dev/null && pwd)"
   mkdir -p "$hooks" || return
   for hook in ${theirs:+"$theirs"/*}; do
@@ -227,9 +328,9 @@ EOF
   cat >"$hooks/reference-transaction" <<EOF
 #!/bin/bash
 [ "\${1:-}" = prepared ] || exit 0
-while read -r _ _ ref; do
+while read -r _ new ref; do
   case "\$ref" in
-    refs/heads/$BW_BRANCH) continue ;;
+    refs/heads/$BW_BRANCH) [ -z "\${new//0/}" ] || continue ;; # all zeros: it would be deleted
     refs/heads/*|refs/stash) ;;
     HEAD) [ "\$(git rev-parse --absolute-git-dir)" -ef $(printf %q "$BW_ADMIN") ] && continue ;;
     *) continue ;;
@@ -240,10 +341,14 @@ done
 exit 0
 EOF
   chmod +x "$hooks"/*
-  git config --file "$BW_ADMIN/shipyard-config" core.hooksPath "$hooks"
-  git config --file "$BW_ADMIN/shipyard-config" remote.origin.pushurl \
-    /nonexistent/the-build-runner-pushes-this-branch-when-you-stop
-  git config --file "$BW_ADMIN/shipyard-config-shared" core.fileMode \
+  git config --file "$BW_RUN/config" core.hooksPath "$hooks"
+  git config --file "$BW_RUN/config" "url.$nowhere.pushInsteadOf" ""
+  # A longer rule in the owner's own settings wins over that one, but not over this.
+  for remote in $(git -C "$PROJECT_DIR" remote); do git config --file "$BW_RUN/config" "remote.$remote.pushurl" "$nowhere"; done
+  # Where the project sets a push address itself, git pushes to both. There a push has to
+  # be signed, which GitHub does not accept.
+  git config --file "$BW_RUN/config" push.gpgSign true
+  git config --file "$BW_RUN/config-shared" core.fileMode \
     "shipyard: not in the shared checkout. This build works in $BW_PATH"
   [ "$(_bw_limits; _bw_git config core.hooksPath)" = "$hooks" ] || {
     echo "git does not apply them. It must be 2.31 or newer, and the project's path must be without * ? [ ]"
@@ -252,20 +357,18 @@ EOF
 
 # From here on those limits hold for every git command this run starts.
 _bw_limits() {
-  local n="$BW_GIT_CONFIG" common
-  common="$(cd "$BW_ADMIN/../.." && pwd -P)"
+  local n="$BW_GIT_CONFIG"
   # The first pattern is the shared checkout, the second each of its worktrees.
   export "GIT_CONFIG_COUNT=$((n + 2))" \
-    "GIT_CONFIG_KEY_$n=includeIf.gitdir:$common.path" \
-    "GIT_CONFIG_VALUE_$n=$BW_ADMIN/shipyard-config-shared" \
-    "GIT_CONFIG_KEY_$((n + 1))=includeIf.gitdir:$common/worktrees/*.path" \
-    "GIT_CONFIG_VALUE_$((n + 1))=$BW_ADMIN/shipyard-config"
+    "GIT_CONFIG_KEY_$n=includeIf.gitdir:$BW_COMMON.path" \
+    "GIT_CONFIG_VALUE_$n=$BW_RUN/config-shared" \
+    "GIT_CONFIG_KEY_$((n + 1))=includeIf.gitdir:$BW_COMMON/worktrees/*.path" \
+    "GIT_CONFIG_VALUE_$((n + 1))=$BW_RUN/config"
 }
 
 _bw_spawn() {
   cd "$BW_PATH" || return
   BW_STASHES="$(_bw_stash_list)"
-  BW_RAN=1
   _bw_limits
   spawn_model "$@"
   export "GIT_CONFIG_COUNT=$BW_GIT_CONFIG"
@@ -283,20 +386,41 @@ _bw_attach() {
 }
 
 # _bw_settle MESSAGE [GIT-COMMIT-OPTIONS]: put everything in the worktree on the
-# build's branch. Fails when git or a commit hook refuses, or when the model
-# ended somewhere else.
+# build's branch. Fails when git or a commit hook refuses, when the model ended
+# somewhere else, or when a branch cannot hold it (_bw_nested).
 _bw_settle() {
   local message="$1" left; shift
   if [ "$(_bw_git symbolic-ref -q HEAD)" != "refs/heads/$BW_BRANCH" ]; then
-    _bw_git checkout -q --detach >>"$LOG_FILE" 2>&1 || return 1
+    _bw_git -c core.hooksPath=/dev/null checkout -q --detach >>"$LOG_FILE" 2>&1 || return 1
   fi
-  left="$(_bw_git status --porcelain)" || return 1
+  left="$(_bw_left)" || return 1
   if [ -n "$left" ]; then
     { _bw_git add -A && _bw_git commit -q -m "$message" "$@"; } >>"$LOG_FILE" 2>&1 || return 1
   fi
   BW_HEAD="$(_bw_git rev-parse HEAD)" || return 1
   _bw_git merge-base --is-ancestor "refs/heads/$BW_BRANCH" "$BW_HEAD" &&
-    _bw_git update-ref "refs/heads/$BW_BRANCH" "$BW_HEAD"
+    _bw_git update-ref "refs/heads/$BW_BRANCH" "$BW_HEAD" && [ -z "$(_bw_nested)" ]
+}
+
+# Repositories inside the worktree, such as submodules, with edits or with commits that
+# their remotes lack. A branch here records only the name of a commit there. Files that
+# are not tracked there do not count: a test run may leave some.
+_bw_nested() {
+  local path known
+  _bw_git ls-files -s -z | tr '\0' '\n' | sed -n $'s/^160000 [^\t]*\t//p' | while IFS= read -r path; do
+    [ -e "$BW_PATH/$path/.git" ] || continue
+    known="$(_bw_git rev-parse -q --verify "$BW_SAFE:$path")"
+    if [ -n "$(_bw_git --literal-pathspecs status --porcelain --untracked-files=no -- "$path")" ] || {
+         [ -n "$(_bw_unshared "$path" "$known" </dev/null)" ] &&
+         # Its remote may have them under a tag only.
+         [ -n "$(git -C "$BW_PATH/$path" ls-remote --tags 2>/dev/null | sed 's/^\([0-9a-f]*\).*/^\1/' | _bw_unshared "$path" "$known")" ]; }; then
+      printf '%s\n' "$path"
+    fi
+  done
+}
+
+_bw_unshared() {
+  git -C "$BW_PATH/$1" rev-list -1 --ignore-missing --stdin HEAD --branches --not --remotes ${2:+"$2"} 2>/dev/null
 }
 
 # Keep what is there on a local branch, whatever the commit hooks say. Fails when
@@ -305,7 +429,7 @@ _bw_settle() {
 _bw_save() {
   local left
   _bw_settle "Unfinished: $BW_BRANCH" --no-verify --no-gpg-sign && return 0
-  left="$(_bw_git status --porcelain)" && [ -z "$left" ] || return 1
+  BW_NESTED="$(_bw_nested | tr '\n' ' ')" && left="$(_bw_left)" && [ -z "$BW_NESTED$left" ] || return 1
   # The model ended somewhere else, on commits that are not on top of the branch.
   BW_STRAY="$BW_BRANCH-stray-$(_bw_git rev-parse --short=12 HEAD)"
   _bw_git branch -f "$BW_STRAY" HEAD >>"$LOG_FILE" 2>&1 || return 1
@@ -314,24 +438,55 @@ _bw_save() {
 
 _bw_stash_list() { git -C "$PROJECT_DIR" stash list --format='%H %gs' 2>/dev/null; }
 
-# All worktrees share one list of stashes, and no hook sees a `git stash pop`. Put
-# back what disappeared from the list during the run. Fails when something had.
+# All worktrees share one list of stashes, and no hook sees a `git stash pop`. Look at
+# what disappeared from the list during the run, and put it back unless somebody applied
+# it in the shared checkout. Fails when the build changed the same files, because then
+# that work may be in it.
 _bw_stashes() {
-  local now sha message gone=0
+  local now sha message files back="" used=0
   now="$(_bw_stash_list)"
   while read -r sha message; do
     [ -n "$sha" ] && ! grep -q "^$sha" <<<"$now" || continue
-    gone=1
+    # New files that were stashed with -u are in a third parent.
+    files="$(_bw_names diff --name-only "$sha^" "$sha"; _bw_names ls-tree -r --name-only "$sha^3")"
+    ! grep -qxFf <(printf '%s\n' "$files") <(_bw_names diff --name-only "$BW_SAFE" "$BW_HEAD") || used=1
+    ! _bw_applied "$sha" "$files" || continue
+    # Git drops the last stash in two steps, and the model's limits stop the second one.
+    [ -n "$now" ] || git -C "$PROJECT_DIR" update-ref -d refs/stash "$sha" 2>/dev/null
     git -C "$PROJECT_DIR" stash store -m "$message" "$sha" >>"$LOG_FILE" 2>&1
-    _bw_log "put back a stash that disappeared during the build: $message"
+    back="$back${back:+, }\"$message\""
   done <<<"$BW_STASHES"
   BW_STASHES=""
-  return "$gone"
+  [ -z "$back" ] || _bw_also "A git stash disappeared while the build ran and is back in the list: $back. If you took it out yourself, run git stash drop."
+  return "$used"
+}
+
+_bw_names() { git -C "$PROJECT_DIR" -c core.quotePath=false "$@" 2>/dev/null; }
+
+# _bw_applied STASH FILES: the shared checkout has each of these files as the stash has it.
+_bw_applied() {
+  local file
+  ! grep -qxFf <(printf '%s\n' "$2") <(_bw_names diff --name-only "$1") || return 1
+  while IFS= read -r file; do
+    [ -e "$PROJECT_DIR/$file" ] || return 1
+  done < <(_bw_names ls-tree -r --name-only "$1^3")
+}
+
+# The path lists of a project's config, to see whether they changed.
+_bw_paths() { jq -c '.build // {} | [.forbidden_paths, .in_scope_paths] | map(. // [] | sort)' 2>/dev/null; }
+
+# Whether other path rules hold now than when this run started. A checkout that has no
+# config right now, or half of one, changes nothing if git has it: _bw_fence reads that too.
+_bw_rules_changed() {
+  local now
+  now="$(load_config_json "$CONFIG_FILE" 2>/dev/null | _bw_paths)"
+  [ -n "$now" ] || ! git -C "$PROJECT_DIR" cat-file -e "$BW_BASE:.agents/config.toml" 2>/dev/null || return 1
+  [ "$now" != "$(jq_from_json "$CFG_JSON" -c . | _bw_paths)" ]
 }
 
 # _bw_pushed TRUNK-COMMIT: name what changed on origin during the run and holds
-# commits made here. The runner has pushed nothing yet, so the model did. The
-# reflogs tell the commits it made from the ones it only fetched.
+# commits made here. The runner has pushed nothing yet. The reflogs tell the
+# commits the model made from the ones it only fetched.
 _bw_pushed() {
   local refs
   refs="$(git -C "$PROJECT_DIR" ls-remote origin 2>>"$LOG_FILE")" || return 1
@@ -370,12 +525,12 @@ _bw_verdict() {
 
 # Check what the model left, push it and open the pull request.
 _bw_publish() {
-  local ticket="$1" title="${2:0:200}" about="$3" clean=1 kept="" base pushed out rc body owner
+  local ticket="$1" title="${2:0:200}" about="$3" clean=1 kept base pushed out rc scan report="${SPAWN_TEXT:0:20000}" owner
 
   # A model that removed its own worktree still has its branch.
-  [ -d "$BW_PATH" ] || _bw_add -f "$BW_PATH" "$BW_BRANCH"
+  [ -d "$BW_PATH" ] || _bw_add -f -f "$BW_PATH" "$BW_BRANCH"
   _bw_attach || {
-    _bw_fail worktree_lost "The model removed or damaged its worktree, so its work could not be checked. What is left is in $BW_PATH and on local branch $BW_BRANCH."
+    _bw_fail worktree_lost "The model removed or damaged its worktree, so its work could not be checked.$(_bw_kept) Build again."
     return; }
   title="${title:-$(_bw_git log --reverse --format=%s "$BW_SAFE..refs/heads/$BW_BRANCH" | head -n 1)}"
   title="${title:-Nightly build $(date -u +%Y-%m-%d)}"
@@ -386,20 +541,21 @@ _bw_publish() {
   fi
 
   base="$(_bw_fetch)" || base="$BW_BASE"
-  _bw_has_work && kept=" The work is kept on local branch $BW_BRANCH."
-  [ -z "$BW_STRAY" ] || kept="$kept Commits made outside the build's branch are on local branch $BW_STRAY."
+  kept="$(_bw_kept)"
   if ! pushed="$(_bw_pushed "$base")"; then
     _bw_fail remote_unreadable "origin could not be read after the build, so nothing was published.$kept Check the network, then build again."
   elif [ -n "$pushed" ]; then
-    _bw_fail self_published "The model pushed by itself, to: $pushed. Nothing checked that work. Look at it now, and close or revert what you do not want.$kept"
+    _bw_fail already_published "The build's commits are already on origin, at: $pushed. The runner did not push them, and nothing has checked them. Look at them now, and close or revert what you do not want.$kept"
   elif ! _bw_stashes; then
-    _bw_fail stash_taken "No pull request: a git stash of this project disappeared while the build ran, so the model may have used it. It is back in the list.$kept Remove what came from the stash, then build again."
-  elif [ "$(load_config_json "$CONFIG_FILE" 2>/dev/null | jq -S . 2>/dev/null)" != "$(jq_from_json "$CFG_JSON" -S .)" ]; then
-    _bw_fail fence_changed "No pull request: .agents/config.toml changed while the build ran, so it is unclear which path rules count.$kept Check that file, then build again."
+    _bw_fail stash_taken "No pull request: a git stash of this project disappeared while the build ran, and the build changed the same files, so the model may have used it.$kept Take out what came from the stash, then build again."
+  elif _bw_rules_changed; then
+    _bw_fail fence_changed "No pull request: forbidden_paths or in_scope_paths in .agents/config.toml changed while the build ran, so it is unclear which path rules count.$kept Check that file, then build again."
   elif [ "$SPAWN_RC" -eq 124 ]; then
     _bw_fail timed_out "The model ran out of time ($WALL_CLOCK seconds).$kept Raise [build] wall_clock_sec or make the task smaller, then build again."
   elif [ "$SPAWN_RC" -ne 0 ]; then
     _bw_fail model_failed "The model stopped with exit code $SPAWN_RC. The reason is at the end of $LOG_FILE.$kept"
+  elif [ -n "$BW_NESTED" ]; then
+    _bw_fail nested_work "No pull request: the build worked in ${BW_NESTED% }, a repository of its own, and no remote of it has that work.$kept"
   elif [ "$clean" -eq 0 ]; then
     _bw_fail not_committed "No pull request: the model left changes that could not be committed cleanly (a merge conflict, a commit hook that refused them, or work outside its branch). See the end of $LOG_FILE.$kept"
   elif grep -qE '^[^[:alnum:]]*NOT READY' <<<"$SPAWN_TEXT"; then
@@ -422,19 +578,38 @@ _bw_publish() {
   out="$(_bw_fence --base "$base" --head "$BW_HEAD")"; rc=$?
   _bw_log "path fence (exit $rc): $out"
   if [ "$rc" -eq 1 ]; then
-    [ "$(wc -l <<<"$out")" -le 5 ] || out="$(head -n 5 <<<"$out")"$'\n'"and more, listed in $LOG_FILE"
-    _bw_fail outside_fence "No pull request: the build changed files it may not touch. $(tr '\n' ';' <<<"$out" | sed 's/;$//; s/;/; /g').$kept If the change is right, change [build] in .agents/config.toml yourself and build again."
+    _bw_fail outside_fence "No pull request: the build changed files it may not touch. $(_bw_list "$out").$kept If the change is right, make it yourself, or change [build] in .agents/config.toml and build again."
     return
   elif [ "$rc" -ne 0 ]; then
     _bw_fail fence_failed "No pull request, because the changed files could not be checked. $out.$kept"
     return
   fi
+  scan="$(_bw_scan "$base")"; rc=$?
+  if [ "$rc" -eq 1 ]; then
+    _bw_fail secret_found "No pull request: there may be a secret in the build's commits. $(_bw_list "$scan").$kept If it is none, list it under allow in [gates] in .agents/config.toml and land that. Then build again."
+    return
+  elif [ "$rc" -ne 0 ]; then
+    _bw_fail scan_failed "No pull request, because the secret scan could not run: $scan.$kept Correct that, then build again."
+    return
+  fi
 
+  BW_NEXT="It was being published: look on GitHub for branch $BW_BRANCH and its pull request before you build again."
+  _bw_mark
   _bw_git push origin "$BW_HEAD:refs/heads/$BW_BRANCH" >>"$LOG_FILE" 2>&1 || {
     _bw_fail push_failed "The work passed the path check, but the push to origin failed. The reason is at the end of $LOG_FILE.$kept"
     return; }
   BW_SAFE="$BW_HEAD"
-  body="${SPAWN_TEXT:0:20000}
+  _bw_mark
+  # The gate script reads this as a commit message: there "fix:" at the start asks for a
+  # test, and some lines count as comments. Neither goes for a pull request.
+  { echo "A pull request"; printf '%s\n' "$title" "$report" | sed 's/^/ /'; } >"$BW_RUN/message"
+  if ! scan="$(_bw_gate message "$BW_RUN/message")"; then
+    _bw_log "scan of the pull request's text: $scan"
+    title="Build ${BW_BRANCH#build/}"
+    report="The build's own report was left out, because it may hold a secret."
+    _bw_also "Its title and text do not show what the build reported, because that may hold a secret. The report is at the end of $LOG_FILE."
+  fi
+  BW_PR_URL="$(cd "$PROJECT_DIR" && gh pr create --base "$TRUNK_BRANCH" --head "$BW_BRANCH" --title "$title" --body "$report
 
 ## Acceptance
 - $about
@@ -442,14 +617,14 @@ _bw_publish() {
 ## Verification
 - The text at the top is the build's own report.
 - Path check by the runner, on commit ${BW_HEAD:0:12}: $out.
-- The checks on this pull request are the gate."
-  BW_PR_URL="$(cd "$PROJECT_DIR" && gh pr create --base "$TRUNK_BRANCH" --head "$BW_BRANCH" \
-    --title "$title" --body "$body" 2>>"$LOG_FILE")" || {
+- The checks on this pull request are the gate." 2>>"$LOG_FILE")" || {
     BW_PR_URL=""
     _bw_fail pr_failed "Branch $BW_BRANCH is on origin, but the pull request did not open. The reason is at the end of $LOG_FILE. Open it with: gh pr create --head $BW_BRANCH"
     return; }
   BW_PR_URL="$(tail -n 1 <<<"$BW_PR_URL")"
   BW_OUTCOME=opened BW_FIELDS=("branch=$BW_BRANCH" "pr_url=$BW_PR_URL")
+  BW_NEXT="Pull request $BW_PR_URL is open."
+  _bw_mark
   _bw_log "opened $BW_PR_URL"
   # GitHub refuses the author as reviewer, which is normal when the crew works
   # from the owner's account.
@@ -483,48 +658,69 @@ _bw_result() {
 
 # ---- cleaning up ------------------------------------------------------------
 
-# Save what is not published on the local branch, then remove the worktree. Also
-# the exit trap, so it may run after a crash at any point.
+# Save what is not published on the local branch, then remove the worktree. Whatever
+# point it was cut off at, the exit trap or the next build can start it again.
 _bw_end() {
-  [ -n "$BW_PATH" ] || return 0
+  local path="$BW_PATH" how="delete that folder."
+  [ -n "$path" ] || return 0
   export "GIT_CONFIG_COUNT=$BW_GIT_CONFIG"
   cd "$PROJECT_DIR" || return 1
   _bw_stashes
-  if [ -n "$BW_RAN" ] && [ -d "$BW_PATH" ]; then
-    rm -f "$BW_ADMIN/index.lock" # from a git command that was killed
-    _bw_attach && _bw_save || {
-      BW_LEFT="The work in $BW_PATH could not be saved on a branch, so that worktree is still there. Look at it, then run: git worktree remove --force $BW_PATH"
-      _bw_log "$BW_LEFT"
-      BW_PATH=""
-      return 1; }
-  fi
-  git -C "$PROJECT_DIR" worktree remove -f -f "$BW_PATH" >>"$LOG_FILE" 2>&1
-  if [ -n "$BW_RAN" ] && _bw_has_work; then
-    _bw_log "unpublished work is on local branch $BW_BRANCH"
+  git -C "$PROJECT_DIR" worktree unlock "$path" >>"$LOG_FILE" 2>&1
+  [ -z "$BW_ADMIN" ] || rm -f "$BW_ADMIN/index.lock" # from a git command that was killed
+  if [ -n "$BW_SAFE" ] && [ -z "$BW_SAVED" ] && [ -d "$path" ] &&
+     ! { _bw_attach && how="run: git worktree remove --force $path" && _bw_save; }; then
+    _bw_also "The work in $path could not be saved on a branch${BW_NESTED:+, because of what is in ${BW_NESTED% }}, so that worktree is still there. Look at it, then $how"
   else
-    git -C "$PROJECT_DIR" branch -q -D "$BW_BRANCH" >>"$LOG_FILE" 2>&1
+    BW_SAVED=1
+    _bw_mark
+    { git -C "$PROJECT_DIR" worktree remove -f -f "$path" || rmdir "$path"; } >>"$LOG_FILE" 2>&1
+    [ ! -e "$path" ] || _bw_also "The worktree $path could not be removed completely. Delete that folder by hand."
   fi
-  if [ -e "$BW_PATH" ]; then
-    BW_LEFT="The worktree $BW_PATH could not be removed completely. Delete that folder by hand."
-    _bw_log "$BW_LEFT"
-    BW_PATH=""
-    return 1
-  fi
+  # Git keeps it while a worktree that is still there has it checked out.
+  _bw_has_work || git -C "$PROJECT_DIR" branch -q -D "$BW_BRANCH" >>"$LOG_FILE" 2>&1
   BW_PATH=""
 }
 
-# A run that was killed outright could not clean up. Its marker names a process
-# that is gone. A worktree without a marker is somebody else's.
-_bw_sweep() {
-  local common marker pid
-  common="$(cd "$PROJECT_DIR" && cd "$(git rev-parse --git-common-dir)" && pwd)" || return 0
-  for marker in "$common"/worktrees/*/shipyard-build; do
-    [ -f "$marker" ] || continue
-    { read -r pid; read -r BW_PATH; read -r BW_BRANCH; } <"$marker"
-    case "$(ps -p "$pid" -o args= 2>/dev/null)" in *runner.sh*) continue ;; esac
-    _bw_log "cleaning up after a build that was killed: $BW_BRANCH"
-    BW_ADMIN="${marker%/*}" BW_RAN=1
+# The exit trap. A run that is not done when it gets here was stopped.
+_bw_exit() {
+  local rc=$?
+  trap '' HUP INT TERM PIPE
+  if [ -z "$BW_DONE" ]; then
     _bw_end
+    _bw_report stopped "exit_code=$rc" "duration_s=$(($(date +%s) - JOB_START))" ${TICKET_LINEAGE[@]+"${TICKET_LINEAGE[@]}"}
+    [ "$MODE" != live ] || rc=0 # the owner knows, and a failed unit would page again
+  fi
+  _bw_forget
+  [ -z "$MODEL_RESULT" ] || rm -f "$MODEL_RESULT"
+  [ "$MODE" != ticket ] || echo "$BW_NEWS" # last, because the work queue that reads it may be gone
+  exit "$rc"
+}
+
+# _bw_report stopped|killed [FIELD...]: the notice and the job.end of a run that was cut off.
+_bw_report() {
+  local how="$1"; shift
+  BW_NEWS="The build${BW_BRANCH:+ ${BW_BRANCH#build/}} was $how before it was done.$(_bw_kept) $BW_NEXT${BW_ALSO:+ $BW_ALSO}"
+  quartet_notify --class actionable \
+    --episode "$(agent_episode "$PROJECT_NAME" "$ROLE" "$MODE" "$how ${BW_RUN:-$JOB_START}" "")" \
+    "$PROJECT_NAME $DISPLAY_TITLE FAILED ($MODE)" "$BW_NEWS" || true
+  [ ! -x "$LOG_EVENT" ] || "$LOG_EVENT" "$SVC" job.end \
+    mode="$MODE" status=fail reason="$how" project="$PROJECT_NAME" "$@"
+}
+
+# A run that was killed outright could neither clean up nor tell anybody. Its marker
+# names a process that is gone. A worktree without a marker is somebody else's.
+_bw_sweep() {
+  local pid
+  for BW_RUN in "$BW_COMMON"/shipyard/build.*; do
+    [ -f "$BW_RUN/run" ] || continue
+    { read -r pid; read -r MODE; read -r QUARTET_RUN_ID; IFS= read -r BW_PATH; read -r BW_BRANCH; IFS= read -r BW_ADMIN
+      read -r BW_SAFE; read -r BW_SAVED; read -r BW_NEXT; } <"$BW_RUN/run"
+    case "$(ps -p "$pid" -o args= 2>/dev/null)" in *runner.sh*) continue ;; esac
+    BW_ALSO="" BW_STRAY="" BW_NESTED=""
+    _bw_mark # this run finishes it, and no other
+    _bw_end
+    _bw_report killed
+    _bw_forget
   done
-  BW_PATH="" BW_BRANCH="" BW_ADMIN="" BW_RAN="" BW_LEFT="" BW_STRAY=""
 }

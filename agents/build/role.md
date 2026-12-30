@@ -84,7 +84,9 @@ tightening, off-by-one, missing-test additions, etc.).
    pushing. If they fail, you must fix before pushing.
 5. `git push -u origin build/<id>` then `gh pr create` with reviewer.
 6. **You do NOT merge.** PRs go to a human reviewer.
-7. The runner cleans up the worktree after you exit. Don't try to.
+7. The runner cleans up the worktree after you exit. Don't try to. Files
+   that git ignores are deleted with it, so add a new one that belongs to
+   the change with `git add -f`.
 
 ## Dry-run semantics
 

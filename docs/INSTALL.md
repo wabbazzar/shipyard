@@ -61,18 +61,33 @@ the ones before it.
   trunk. The shared checkout keeps its branch, commit and files. Only the ticket
   is taken from there, so edits in progress neither stop a build nor end up in
   one, and `[build] reconcile_trunk` is not used. A second try gets a new branch,
-  `build/<ticket>-2`, when the first one left work on its branch.
+  `build/<ticket>-2`, when the first one left work on its branch. If the project
+  does not ignore the worktree folder, the runner lists it in `.git/info/exclude`.
 - **The runner publishes, not the model.** When the model stops, the runner
   compares the changed files with `[build] forbidden_paths` and `in_scope_paths`,
-  pushes the branch, opens the pull request and removes the worktree. If a file
-  is outside, or the check cannot tell, no pull request opens: the work stays on
-  the local branch and the owner gets one notice with the reason. The same
-  happens when the model fails, runs out of time, says the work is not ready or
-  pushes by itself. A nightly run opens at most one pull request.
+  and scans the new commits for secrets with the
+  [level 1](#level-1-commit-push-and-ci-checks) settings, whatever hooks the
+  project has. Then it pushes the branch, opens the pull request and removes the
+  worktree. A nightly run opens at most one pull request.
+- **When a check fails or cannot run, nothing is published.** The work stays on
+  the local branch and the owner gets one notice with the reason. The same happens
+  when the model fails, runs out of time or says the work is not ready, when those
+  two path lists change during the build, when its commits are already on the
+  remote, and when a git stash with the same files disappears meanwhile. If only
+  the model's report may hold a secret, the pull request opens without the report.
+- **A build that is cut off is reported too:** at once when it was stopped, by the
+  next build when it was killed. A failed nightly build still exits 0, because
+  medic would page again for a failed unit; its `job.end` says `fail`.
+- **The worktree stays only when git cannot save the work on the branch,** for
+  example because the model committed in a submodule. The notice says where it is,
+  and no later build touches it.
 - **This holds git, not the machine.** While the model runs, git refuses its
-  pushes, any change to another branch and every command in the shared checkout.
-  That needs git 2.31 or newer; without it the build does not start. A model can
-  still write to other folders and call the GitHub API with the token it finds.
+  pushes to any remote, any change to another branch and every command in the
+  shared checkout. That needs git 2.31 or newer; without it the build does not
+  start. A model can still write to other folders, call the GitHub API with the
+  token it finds, clear its environment, and push from another clone or a
+  submodule. Where git's settings have a `pushurl` or a `pushInsteadOf`,
+  `git push --no-verify --no-signed` can get out as well.
 - **`can_merge` reports the decision; it does not merge.** Merging is done by
   whatever watches your pull requests. It should read `[install] level` from
   `.agents/config.toml` on the remote base branch, where a pull request cannot
@@ -222,7 +237,7 @@ the Traps appendix) that polish-ticket and execute-ticket read.
 | Project key | Purpose | Default and validation |
 |---|---|---|
 | `[build].forbidden_paths`, `[build].in_scope_paths` | Files a build may never change and, when the second list is not empty, the only files it may change. The nightly prompt shows both. At [level](#automation-levels) 4 and 5 every build's prompt does, and `agents/lib/path-fence.py` checks the finished branch before a pull request opens. A pattern without a slash means that name in any folder; one with a slash, `src/` too, starts at the top of the repository. `*` and `?` stay inside one name, `**` crosses folders, everything else is literal. A pattern that names a folder covers everything in it. A rename counts under both names, and a deletion counts | `[]`: no limit. At level 4 and 5 no build may change `.agents/config.toml`, `scripts/shipyard-gates.py` or `.github/workflows/shipyard-gates.yml`, because they judge its work; add your own CI files if they do that too. `in_scope_paths` need not list the ticket being built, and a pattern the check cannot read stops the build before the model starts |
-| `[build].worktree_setup` | One shell command that puts files into the new worktree of a level 4 or 5 build that git does not, such as `ln -s "$SHIPYARD_PROJECT_DIR/node_modules" node_modules`. It runs in the worktree before the model starts; `SHIPYARD_PROJECT_DIR` is the shared checkout. Through a link the build can change the original, so copy what must stay as it is. If the command fails, or leaves something git would commit, the build does not start and the owner is told | unset: nothing runs. Without a level it is ignored; with one, a value that is not text exits 2 |
+| `[build].worktree_setup` | One shell command that puts files into the new worktree of a level 4 or 5 build that git does not, such as `ln -s "$SHIPYARD_PROJECT_DIR/node_modules" node_modules`. It runs in the worktree before the model starts; `SHIPYARD_PROJECT_DIR` is the shared checkout. Through a link the build can change the original, so copy what must stay as it is. Its time comes on top of `wall_clock_sec`: when the two together can pass 3900 seconds, raise `[build] unit_timeout_sec`. If the command fails, or leaves something git would commit, the build does not start and the owner is told | unset: nothing runs. Without a level it is ignored; with one, a value that is not text exits 2 |
 | `[build].reconcile_trunk` | Opt live build preflight into fetching remote trunk, fast-forwarding remote-only commits, or merging clean divergence before an ordinary push. A conflict aborts the merge, preserves the original clean checkout, skips the build with exit 0 and `job.end status=abort reason=push_diverged`, and sends at most one actionable owner notice per UTC day/project. If integration changes project configuration, the run skips before model work so the next invocation reloads its gates. Actual Git state/fetch/push errors remain nonzero; abort/failure events carry bounded `detail` (at most 300 characters). Never rebases or force-pushes; dry-run does no reconciliation | Boolean; unset/`false` keeps the legacy preflight unchanged |
 | `[design].usage_path` | Directory whose `*.jsonl` beacons count as real product usage for mentat and fleet inspection | `data/usage`; when set, it must be a readable project-relative directory. Absolute paths, `..`, non-strings, and project-escaping symlinks are invalid. Missing, empty, unreadable, and malformed sources remain explicit coverage states rather than measured zero. |
 | `[design].fyi_closures_log` | Project-relative JSONL file that closes owner requests handled outside the proposal path (a direct fix, a hand-written ticket). Each row is `{id, ts, reason, ref}`; a request in `data/fyi-requests.jsonl` whose `id` equals a row's `id` exactly is no longer shown to the design crew | unset: no closures, even when such a file exists. A missing or unreadable file, malformed lines, an absolute path, or a `..` segment all mean no closures, never a failed run. `design --check-config` prints the value. |

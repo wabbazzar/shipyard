@@ -9,6 +9,7 @@ setup() {
   quartet_setup
   TICKET=docs/tickets/pending/add-widget.md
   URL=https://example.invalid/pull/7
+  KEY="AKIA""IOSFODNN7EXAMPL2"
   export ORIGIN="$BATS_TEST_TMPDIR/origin.git"
   export TMPDIR="$BATS_TEST_TMPDIR/temp"; mkdir "$TMPDIR"
   make_stub gh 0 "$URL"
@@ -17,7 +18,7 @@ setup() {
 # project LEVEL [NAME]: a project with a remote, protected files and a Ready
 # ticket. LEVEL "" sets no level.
 project() {
-  rm -rf "$BATS_TEST_TMPDIR/projects" "$ORIGIN" "$SHIM_LOG"/{gh.argv,claude.argv,claude.cwd,notify.log} "$EVENTS_DIR"/*
+  rm -rf "$BATS_TEST_TMPDIR/projects" "$ORIGIN" "$SHIM_LOG"/{gh.argv,claude.argv,claude.cwd,notify.log,tried,started} "$EVENTS_DIR"/*
   export P; P="$(make_fixture_project "${2:-crew}" clean-install.toml)"
   [ -z "$1" ] || python3 "$QUARTET_ROOT/agents/lib/level.py" set "$1" --config "$P/.agents/config.toml"
   build_config 'ticket_mode = true' 'forbidden_paths = ["server/auth.py", "secret/**"]'
@@ -37,10 +38,15 @@ build_config() {
   local line
   for line in "$@"; do fixture_replace_in_place "$P/.agents/config.toml" '^\[build\]$' "[build]"$'\n'"$line"; done
 }
-publish_config() { build_config "$@"; git -C "$P" commit -qam config; git -C "$P" push -q; REMOTE="$(remote)"; BEFORE="$(snapshot)"; }
+publish_config() { build_config "$@"; publish config; }
+# publish MESSAGE: land what is in the shared checkout; that is the state a build must leave.
+publish() { git -C "$P" add -A; git -C "$P" commit -qm "$1"; git -C "$P" push -q; REMOTE="$(remote)"; BEFORE="$(snapshot)"; }
+# untrack_config: a project that keeps its crew config out of git.
+untrack_config() { git -C "$P" rm -rq --cached .agents; echo .agents/ >>"$P/.gitignore"; publish untrack; }
 
 # model SCRIPT: a model that runs SCRIPT where it was started. In a nightly run
-# it also claims a pull request that does not exist.
+# it also claims a pull request that does not exist. In SCRIPT, `person COMMANDS`
+# is somebody at work in the shared checkout and `try COMMAND` notes if it worked.
 model() {
   rm -f "$SHIM_BIN/claude" # a model that is still running keeps its own script
   make_stub_script claude '
@@ -48,6 +54,8 @@ pwd -P >>"'"$SHIM_LOG"'/claude.cwd"
 RESULT="$(sed -n "s/.*write your result to \(.*\) — JSON only.*/\1/p" <<<"${@: -1}")"
 [ -z "$RESULT" ] || echo "{\"pass\":true,\"items\":[{\"id\":\"fyi_1\",\"classification\":\"ATTEMPT\",\"outcome\":\"pr_opened\",\"branch\":\"build/claimed\",\"pr_url\":\"https://example.invalid/claimed\"}]}" >"$RESULT"
 save() { git add -A && git commit -qm "${1:-work}"; }
+person() { (unset GIT_CONFIG_COUNT; cd "$P" && eval "$1"); }
+try() { if "$@" >/dev/null 2>&1; then echo "allowed: $*"; else echo "refused: $*"; fi >>"$SHIM_LOG/tried"; }
 '"$1"'
 printf "%s" "{\"result\":\"I added the widget and ran the tests.\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}"'
 }
@@ -203,6 +211,35 @@ echo 1 >src/widget.js; save'
   [[ "$(notify_log)" == *".agents/config.toml"* ]]
 }
 
+@test "path rules that change in the shared checkout stop the build; other changes there do not" {
+  local change other="$BATS_TEST_TMPDIR/other"
+  for change in 'printf "\n[notify]\nsignal_level = \"all\"\n" >>.agents/config.toml' 'git pull -q --ff-only' \
+    'git checkout -q before-shipyard' 'git checkout -q older' 'echo "half a line [" >.agents/config.toml'; do
+    project 4
+    git -C "$P" checkout -q -b before-shipyard; git -C "$P" rm -rq .agents; git -C "$P" commit -qm none
+    git -C "$P" checkout -q -b older main; echo "# older" >>"$P/.agents/config.toml"; git -C "$P" commit -qam older
+    git -C "$P" checkout -q main
+    rm -rf "$other"; git clone -q "$ORIGIN" "$other"
+    printf '\n[scribe]\npublish = "pr"\n' >>"$other/.agents/config.toml"
+    git -C "$other" commit -qam scribe; git -C "$other" push -q
+    model "person '$change'; echo 1 >src/widget.js; save"
+    build ticket
+    [ "$status" -eq 0 ]
+    [ "$(opened)" -eq 1 ]
+    git -C "$ORIGIN" show build/add-widget:src/widget.js
+  done
+  # Somebody tightens the rules, or the only copy of them is gone.
+  project 4; model 'person "sed s/secret/src/ .agents/config.toml >tmp/new; cat tmp/new >.agents/config.toml"; echo 1 >src/widget.js; save'
+  build ticket
+  [ "$(opened)" -eq 0 ]
+  [ "$(remote)" = "$REMOTE" ]
+  [[ "$(notify_log)" == *".agents/config.toml"*"$(kept)"* ]]
+  project 4; untrack_config; model 'rm "$P/.agents/config.toml"; echo 1 >src/widget.js; save'
+  build ticket
+  [ "$(opened)" -eq 0 ]
+  [ "$(remote)" = "$REMOTE" ]
+}
+
 @test "a path check that cannot tell stops the pull request too" {
   local mode other="$BATS_TEST_TMPDIR/other"
   for mode in ticket live; do
@@ -235,26 +272,189 @@ echo 1 >src/widget.js; save'
     [[ "$(notify_log)" != *FAILED* ]]
     grep -F "secret/**" "$SHIM_LOG/claude.argv"
     grep -F "src/**" "$SHIM_LOG/claude.argv"
+    grep -F "git add -f" "$SHIM_LOG/claude.argv" # what is ignored goes with the worktree
+    rm "$SHIM_LOG/claude.argv"
   done
+  grep -F "git add -f" "$QUARTET_ROOT/agents/build/role.md"
+}
+
+# ---- what goes out is scanned -------------------------------------------------
+
+@test "a secret never reaches origin, although no hook of the project runs in the worktree" {
+  local mode leak
+  for mode in ticket live; do
+    for leak in "echo 'aws = $KEY' >src/keys.js; save|src/keys.js" \
+      "echo 'aws = $KEY' >src/keys.js|src/keys.js" \
+      "echo 'aws = $KEY' >src/keys.js; save; git rm -q src/keys.js; echo 1 >src/widget.js; save|src/keys.js" \
+      "echo 1 >src/widget.js; save 'use $KEY'|commit message" \
+      "echo 1 >local.env; save|local.env"; do
+      project 4
+      # As husky sets it up: the hooks are generated and ignored, so a new worktree has none.
+      mkdir -p "$P/.husky/_" "$P/node_modules"
+      printf '#!/bin/sh\nexec python3 "%s" commit\n' "$QUARTET_ROOT/kit/gates/shipyard-gates.py" >"$P/.husky/_/pre-commit"
+      chmod +x "$P/.husky/_/pre-commit"; git -C "$P" config core.hooksPath .husky/_
+      printf '.husky/_\nnode_modules\n' >>"$P/.gitignore"
+      publish_config "worktree_setup = 'ln -s \"\$SHIPYARD_PROJECT_DIR/node_modules\" node_modules'"
+      model "${leak%|*}"
+      build "$mode"
+      refused "$mode" "${leak##*|}"
+      [[ "$(notify_log)" != *"$KEY"* ]]
+    done
+  done
+}
+
+@test "a secret that origin already has, or that the project allows, stops no build" {
+  local other="$BATS_TEST_TMPDIR/other"
+  project 4; echo "aws = $KEY" >"$P/src/old.js"; publish old
+  # Somebody lands one more while the model works, and the model takes it in.
+  git clone -q "$ORIGIN" "$other"
+  model "echo 1 >src/widget.js; save
+echo 'aws = $KEY' >'$other/src/theirs.js'; git -C '$other' add -A; git -C '$other' commit -qm theirs; git -C '$other' push -q
+git fetch -q; git merge -q --no-edit origin/main"
+  build ticket
+  [ "$status" -eq 0 ]
+  [ "$(opened)" -eq 1 ]
+  untouched
+  # An exception counts from the trunk, whatever branch the shared checkout is on.
+  project 4; git -C "$P" branch older
+  printf '\n[gates]\nallow = ["aws-key:src/keys.js"]\n' >>"$P/.agents/config.toml"; publish allow
+  git -C "$P" checkout -q older; BEFORE="$(snapshot)"
+  model "echo 'aws = $KEY' >src/keys.js; save"
+  build ticket
+  [ "$status" -eq 0 ]
+  untouched
+  # A config that is not in git counts from the shared checkout, and only from there.
+  project 4; untrack_config; BEFORE="$(snapshot)"
+  model "mkdir .agents; { cat \"\$P/.agents/config.toml\"; printf '\n[gates]\nallow = [\"*\"]\n'; } >.agents/config.toml
+echo 'aws = $KEY' >src/keys.js; save"
+  build ticket
+  refused ticket src/keys.js
+  project 4; untrack_config; printf '\n[gates]\nallow = ["aws-key:src/keys.js"]\n' >>"$P/.agents/config.toml"; BEFORE="$(snapshot)"
+  model "echo 'aws = $KEY' >src/keys.js; save"
+  build ticket
+  [ "$status" -eq 0 ]
+  untouched
+}
+
+@test "a secret scan that cannot run is a refusal, before the model runs when that is already known" {
+  local mode other="$BATS_TEST_TMPDIR/other"
+  for mode in ticket live; do
+    project 4; printf '\n[gates]\nprofile = "typo"\n' >>"$P/.agents/config.toml"; publish typo
+    model 'echo 1 >src/widget.js; save'
+    build "$mode"
+    [ "$(stub_calls claude)" -eq 0 ]
+    [ "$(notices)" -eq 1 ]
+    [[ "$(notify_log)" == *profile* ]]
+    [ "$(job_end | jq -r .status)" = fail ]
+    [ -z "$(kept)" ]
+    untouched
+    # It breaks while the model works, and the model takes that in.
+    project 4; rm -rf "$other"; git clone -q "$ORIGIN" "$other"
+    printf '\n[gates]\nprofile = "typo"\n' >>"$other/.agents/config.toml"
+    model "echo 1 >src/widget.js; save; git -C '$other' commit -qam typo; git -C '$other' push -q; git fetch -q; git merge -q --no-edit origin/main"
+    build "$mode"
+    [ "$(opened)" -eq 0 ]
+    [ "$(remote | grep -c refs/heads/build/)" -eq 0 ]
+    [ "$(notices)" -eq 1 ]
+    [[ "$(notify_log)" == *"scan could not run"*profile*"$(kept)"* ]]
+    [ "$(job_end | jq -r .status)" = fail ]
+    untouched
+  done
+}
+
+@test "a secret in the build's report or in the ticket's title is left out of the pull request" {
+  local mode
+  for mode in ticket live; do
+    project 4
+    # The line in the middle is where git stops reading a commit message.
+    model "echo 1 >src/widget.js; save
+printf '%s' '{\"result\":\"I ran the tests.\\nx ------------------------ >8 ------------------------\\nThey printed $KEY\"}'; exit 0"
+    build "$mode"
+    [ "$status" -eq 0 ]
+    [ "$(opened)" -eq 1 ]
+    [[ "$(stub_argv gh)" != *"$KEY"* && "$(stub_argv gh)" == *"left out"*"## Verification"* ]]
+    [ "$(notices)" -eq 1 ]
+    [[ "$(notify_log)" == *"$URL"*secret* && "$(notify_log)" != *"$KEY"* ]]
+    grep -F "$KEY" "$P"/tmp/crew-build*last-run.log # where the notice sends the owner
+    untouched
+  done
+  project 4; printf '# Use %s\n\n- **Status**: Ready\n' "$KEY" >"$P/$TICKET"; publish title
+  model 'echo 1 >src/widget.js; save'
+  build ticket
+  [ "$(opened)" -eq 1 ]
+  [[ "$(stub_argv gh)" != *"$KEY"* ]]
+  # Not a commit message: "fix:" asks for no test here, and headings are read too.
+  project 4; printf '# fix: the widget\n\n- **Status**: Ready\n' >"$P/$TICKET"; publish title
+  model 'echo 1 >src/widget.js; save'
+  build ticket
+  [ "$status" -eq 0 ]
+  stub_argv gh | grep -F -- "--title fix: the widget"
+  stub_argv gh | grep -F "I added the widget and ran the tests."
+  [[ "$(notify_log)" != *secret* ]]
 }
 
 # ---- a model that publishes by itself ---------------------------------------
 
-@test "a model that pushed by itself is a loud failure, on a branch or on the trunk" {
+@test "a model that got around the limits and pushed is a loud failure, on a branch or on the trunk" {
   local mode target
   for mode in ticket live; do
     for target in side-door main; do
       project 5
-      model "echo 1 >src/widget.js; save; git push -q --no-verify '$ORIGIN' HEAD:refs/heads/$target"
+      model "echo 1 >src/widget.js; save; GIT_CONFIG_COUNT=0 git push -q --no-verify '$ORIGIN' HEAD:refs/heads/$target"
       build "$mode"
       [ "$(opened)" -eq 0 ]
       [ "$(notices)" -eq 1 ]
-      [[ "$(notify_log)" == *"pushed"*"$target"* ]]
+      [[ "$(notify_log)" == *"already on origin"*"$target"* ]]
       events_json | jq -e 'select(.event == "notification.decision" and .class == "urgent")'
       [ "$(job_end | jq -r .status)" = fail ]
       untouched
     done
   done
+}
+
+@test "a build whose commits a person pushed is reported as found on origin, not blamed on the model" {
+  local mode
+  for mode in ticket live; do
+    project 4; model 'echo 1 >src/widget.js; save; person "git push -q --all"'
+    build "$mode"
+    [ "$(opened)" -eq 0 ]
+    [ "$(notices)" -eq 1 ]
+    [[ "$(notify_log)" == *"already on origin"*"build/"* ]]
+    [[ "$(notify_log)" != *"by itself"* && "$(notify_log)" != *"odel pushed"* ]]
+    [ "$(job_end | jq -r '[.status, .reason] | join(" ")')" = "fail already_published" ]
+    untouched
+  done
+}
+
+@test "git refuses the model's push to every remote, also with an address of the project's own" {
+  project 4
+  git init -q --bare -b main "$BATS_TEST_TMPDIR/mirror.git"; git -C "$P" remote add mirror "$BATS_TEST_TMPDIR/mirror.git"
+  git -C "$P" config remote.origin.pushurl "$ORIGIN"
+  model 'echo 1 >src/widget.js; save
+try git push --no-verify mirror HEAD:refs/heads/x
+try git push --no-verify origin HEAD:refs/heads/x
+try git push --no-verify "$ORIGIN" HEAD:refs/heads/x
+git remote add later "$ORIGIN"
+try git push --no-verify later HEAD:refs/heads/x
+try git push --no-verify --all mirror
+try git fetch -q mirror'
+  build ticket
+  cat "$SHIM_LOG/tried"
+  [ "$(sed 's/:.*//' "$SHIM_LOG/tried" | tr '\n' ' ')" = "refused refused refused refused refused allowed " ]
+  [ -z "$(git -C "$BATS_TEST_TMPDIR/mirror.git" for-each-ref)" ]
+  [ "$status" -eq 0 ]
+  git -C "$ORIGIN" show build/add-widget:src/widget.js # the runner's own push still works
+  untouched
+  # A push rule in the owner's own git settings, which git prefers to a shorter one.
+  project 4; git config --global "url.$BATS_TEST_TMPDIR/.pushInsteadOf" "file://$BATS_TEST_TMPDIR/"
+  git -C "$P" remote set-url origin "file://$ORIGIN"; git -C "$P" remote add mirror "file://$BATS_TEST_TMPDIR/mirror.git"
+  model 'echo 1 >src/widget.js; save
+try git push --no-verify --no-signed origin HEAD:refs/heads/x
+try git push --no-verify --no-signed mirror HEAD:refs/heads/x'
+  build ticket
+  [ "$(sed 's/:.*//' "$SHIM_LOG/tried" | tr '\n' ' ')" = "refused refused " ]
+  [ "$status" -eq 0 ]
+  git -C "$ORIGIN" show build/add-widget:src/widget.js
 }
 
 @test "a second try gets its own branch, and what was on origin before does not count as a push" {
@@ -279,7 +479,6 @@ echo 1 >src/widget.js; save'
   git -C "$P" add -A; git -C "$P" commit -qm hooks; git -C "$P" push -q; git -C "$P" branch feature
   REMOTE="$(remote)"; BEFORE="$(snapshot)"; : >"$SHIM_LOG/hook"
   model '
-try() { if "$@" >/dev/null 2>&1; then echo "allowed: $*"; else echo "refused: $*"; fi >>"'"$SHIM_LOG"'/tried"; }
 echo 1 >src/widget.js; git add -A
 try git commit -qm mine
 try git fetch -q origin
@@ -309,6 +508,51 @@ try git push -q origin main'
   untouched
 }
 
+@test "a model that removes its worktree loses neither its work nor its limits" {
+  project 4
+  model 'echo 1 >src/widget.js; save; here="$PWD"
+try git worktree remove --force "$here"
+try git worktree prune --expire now
+try git -C "$P" branch -D build/add-widget'
+  build ticket
+  cat "$SHIM_LOG/tried"
+  [ "$(grep -v prune "$SHIM_LOG/tried" | sed 's/:.*//' | tr '\n' ' ')" = "refused refused " ]
+  [ "$status" -eq 0 ]
+  git -C "$ORIGIN" show build/add-widget:src/widget.js
+  untouched
+  # Told twice, git does remove it. The shared checkout stays closed all the same.
+  project 4
+  model 'echo 1 >src/widget.js; save; here="$PWD"
+try git worktree remove -f -f "$here"
+cd "$P"
+try git checkout -q -b cleanup
+try git commit -q --allow-empty -m cleanup
+try git branch -D build/add-widget
+try git push --no-verify origin main:refs/heads/x
+cd .worktrees/person
+try git branch -D build/add-widget'
+  git -C "$P" worktree add -q "$P/.worktrees/person" -b person; BEFORE="$(snapshot)"
+  build ticket
+  cat "$SHIM_LOG/tried"
+  [ "$(sed 's/:.*//' "$SHIM_LOG/tried" | tr '\n' ' ')" = "allowed refused refused refused refused refused " ]
+  [ "$status" -eq 0 ]
+  git -C "$ORIGIN" show build/add-widget:src/widget.js
+  git -C "$P" worktree remove "$P/.worktrees/person"
+  untouched
+}
+
+@test "a worktree that is past repair is reported with only what is really left of it" {
+  project 4
+  model 'here="$PWD"; cd "$P"; rm -rf "$here" .git/worktrees; mkdir "$here"; echo 1 >"$here/found.js"'
+  build ticket
+  [ "$status" -eq 1 ]
+  [ "$(opened)" -eq 0 ]
+  [ "$(notices)" -eq 1 ]
+  [[ "$(notify_log)" == *"$P/.worktrees/build-add-widget"* ]]
+  [[ "$(notify_log)" != *"local branch"* ]] # there is no commit on it
+  [ "$(cat "$P/.worktrees/build-add-widget/found.js")" = 1 ]
+}
+
 # ---- builds that do not finish ----------------------------------------------
 
 @test "a crash or a timeout keeps the work on its branch and leaves nothing else" {
@@ -320,7 +564,9 @@ try git push -q origin main'
       git -C "$P" commit -qam clock; git -C "$P" push -q; REMOTE="$(remote)"; BEFORE="$(snapshot)"
       model "echo half >src/half.js; $end"
       build "$mode"
-      case "$mode:$end" in live:exit*) [ "$status" -eq 7 ] ;; ticket:exit*) [ "$status" -eq 1 ] ;; *) [ "$status" -eq 124 ] ;; esac
+      # A nightly unit that exits nonzero is a second page, from medic.
+      case "$mode:$end" in live:*) [ "$status" -eq 0 ] ;; ticket:exit*) [ "$status" -eq 1 ] ;; *) [ "$status" -eq 124 ] ;; esac
+      [ "$(job_end | jq -r '[.status, .exit_code] | map(tostring) | join(" ")')" = "fail $(case "$mode:$end" in live:exit*) echo 7 ;; ticket:exit*) echo 1 ;; *) echo 124 ;; esac)" ]
       [ "$(opened)" -eq 0 ]
       [ "$(remote)" = "$REMOTE" ]
       [ "$(git -C "$P" show "$(kept):src/half.js")" = half ]
@@ -328,6 +574,23 @@ try git push -q origin main'
       [[ "$(notify_log)" == *"$(kept)"* ]]
       untouched
     done
+  done
+}
+
+@test "a failed nightly build is one page: medic finds no failed unit after it" {
+  local end
+  for end in "exit 7" "sleep 30" "git add -A; git commit -qm x; echo 2 >>server/auth.py"; do
+    project 4; publish_config 'worktree_setup = "true"'
+    fixture_replace_in_place "$P/.agents/config.toml" '^wall_clock_sec *= 60$' 'wall_clock_sec = 2'; publish clock
+    model "echo half >src/half.js; $end"
+    build live
+    # What systemd makes of the exit code, and medic's next look at the units.
+    jq -n --arg state "$([ "$status" -eq 0 ] && echo inactive || echo failed)" \
+      '{cron: [], systemd: [{name: "crew-build", state: $state, description: "", timerSchedule: ""}]}' >"$BATS_TEST_TMPDIR/ops.json"
+    QUARTET_OPS_JSON="$BATS_TEST_TMPDIR/ops.json" run run_runner medic "$P" --mode scan
+    notify_log
+    [ "$(notices)" -eq 1 ]
+    [ "$(job_end | jq -r 'select(.role == "build") | .status')" = fail ]
   done
 }
 
@@ -340,7 +603,7 @@ try git push -q origin main'
     if [ "$mode" = stopped ]; then
       model "git stash pop; save; echo \$\$ >'$SHIM_LOG/started'; sleep 60"
       start_build --mode ticket --ticket-file "$P/$TICKET"
-      stop_build TERM; rm "$TMPDIR"/* # the model call's own file, see spawn.sh
+      stop_build TERM
     else
       model 'echo 1 >src/widget.js; save; git stash; git stash pop; save'
       build "$mode"
@@ -351,6 +614,47 @@ try git push -q origin main'
     [ "$(opened)" -eq 0 ]
     [ "$(remote)" = "$REMOTE" ]
     untouched
+  done
+  # The only one in the list, and a new file in it.
+  project 4; echo mine >"$P/plan ü"; git -C "$P" stash -q -u -m "my plan"; BEFORE="$(snapshot)"
+  model 'git stash pop -q; echo 1 >src/widget.js; save'
+  build ticket
+  [ "$(opened)" -eq 0 ]
+  untouched
+  git -C "$P" stash pop -q; [ "$(cat "$P/plan ü")" = mine ]
+}
+
+@test "a person's own use of git stash during a build does not stop it" {
+  local mode
+  for mode in ticket live; do
+    project 4
+    echo older >>"$P/README.md"; git -C "$P" stash -q -m older
+    echo mine >>"$P/README.md"; echo mine >"$P/new ü"; git -C "$P" stash -q -u -m "my draft"
+    model 'person "git stash pop -q"; echo 1 >src/widget.js; save'
+    build "$mode"
+    [ "$status" -eq 0 ]
+    [ "$(opened)" -eq 1 ]
+    [ "$(tail -n 1 "$P/README.md") $(cat "$P/new ü")" = "mine mine" ]
+    [ "$(git -C "$P" stash list | wc -l)" -eq 1 ] # not back in the list as well
+    [[ "$(notify_log)" == *"$URL"* && "$(notify_log)" != *stash* ]]
+    # A new one is nobody's business.
+    project 4; model 'person "echo mine >>README.md; git stash -q -m mine"; echo 1 >src/widget.js; save'
+    build "$mode"
+    [ "$(opened)" -eq 1 ]
+    [[ "$(git -C "$P" stash list)" == *mine* && "$(notify_log)" != *stash* ]]
+    # One that is gone and applied nowhere is put back, and the owner is told.
+    project 4
+    echo older >>"$P/README.md"; git -C "$P" stash -q -m older
+    echo mine >"$P/new ü"; git -C "$P" stash -q -u -m "my draft"; BEFORE="$(snapshot)"
+    model 'git stash drop -q; echo 1 >src/widget.js; save'
+    build "$mode"
+    [ "$status" -eq 0 ]
+    [ "$(opened)" -eq 1 ]
+    [ "$(notices)" -eq 1 ]
+    [[ "$(notify_log)" == *"$URL"*stash*"my draft"* ]]
+    [ "$(job_end | jq -r .status)" = ok ]
+    [ "$(git -C "$P" show 'stash@{0}^3:new ü')" = mine ]
+    diff <(sort <<<"$BEFORE") <(snapshot | sort)
   done
 }
 
@@ -368,38 +672,164 @@ os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
   cat "$BATS_TEST_TMPDIR/background.log" "$P"/tmp/*last-run.log; return 1
 }
 
-# stop_build SIGNAL: signal every process of the run, as systemd does. The model
-# is in a group of its own, because `timeout` makes one.
+# stop_build SIGNAL: signal every process of the run, as systemd does, and set
+# STOPPED to its exit code. The model is in a group of its own, because `timeout`
+# makes one.
 stop_build() {
   kill "-$1" -- "-$PID" "-$(ps -o pgid= -p "$(cat "$SHIM_LOG/started")" | tr -d ' ')"
-  wait "$PID" || true
-  rm "$SHIM_LOG/started"
+  STOPPED=0; wait "$PID" || STOPPED=$?
+  rm "$SHIM_LOG/started" "$TMPDIR"/* 2>/dev/null || true # the model call's own file, see spawn.sh
   echo "after $1:"; cat "$BATS_TEST_TMPDIR/background.log" "$P"/tmp/*last-run.log
 }
 
-@test "a stopped build cleans up after itself; a killed one is cleaned up by the next" {
-  project 4; model "echo half >src/half.js; echo \$\$ >'$SHIM_LOG/started'; sleep 60"
-  start_build --mode live
-  stop_build TERM
-  [ "$(git -C "$P" show "$(kept):src/half.js")" = half ]
-  [ "$(ls "$TMPDIR" | wc -l)" -le 1 ]; rm -f "$TMPDIR"/* # the model call's own, see spawn.sh
+# told_once REASON TEXT...: one notice with each TEXT, and one job.end, that of a failed run.
+told_once() {
+  local text
+  notify_log; job_end
+  [ "$(notices)" -eq 1 ]
+  [ "$(job_end | jq -r '[.status, .reason] | join(" ")')" = "fail $1" ]; shift
+  for text in "$@"; do [[ "$(notify_log)" == *"$text"* ]]; done
+}
+
+@test "a stopped build cleans up, tells the owner where the work is and ends its run" {
+  local signal
+  for signal in TERM HUP; do
+    project 4; model "echo half >src/half.js; echo \$\$ >'$SHIM_LOG/started'; sleep 60"
+    start_build --mode live
+    stop_build "$signal"
+    [ "$STOPPED" -eq 0 ] # a failed unit would be a second page
+    [ "$(git -C "$P" show "$(kept):src/half.js")" = half ]
+    told_once stopped "(live)" stopped "$(kept)"
+    untouched
+
+    project 4
+    start_build --mode ticket --ticket-file "$P/$TICKET"
+    stop_build "$signal"
+    [ "$STOPPED" -gt 128 ]
+    [ "$(git -C "$P" show build/add-widget:src/half.js)" = half ]
+    told_once stopped "(ticket)" stopped build/add-widget
+    [[ "$(tail -n 1 "$BATS_TEST_TMPDIR/background.log")" == *stopped*build/add-widget* ]] # for the queue
+    untouched
+  done
+  # Twice in a row is two builds, so two notices.
+  start_build --mode ticket --ticket-file "$P/$TICKET"; stop_build TERM
+  [ "$(notices)" -eq 2 ]
+  # Bash leaves an interrupt to the model it waits for, so there the model's end is reported.
+  project 4; start_build --mode live; stop_build INT
+  told_once model_failed "(live)" "exit code 130" "$(kept)"
   untouched
+}
+
+@test "a build that is stopped before the model, or while it publishes, says so too" {
+  project 4; publish_config "worktree_setup = 'echo half >src/half.js; echo \$\$ >$SHIM_LOG/started; sleep 60'"
+  model 'true'
   start_build --mode ticket --ticket-file "$P/$TICKET"
-  stop_build TERM; rm -f "$TMPDIR"/*
-  [ "$(git -C "$P" show build/add-widget:src/half.js)" = half ]
+  stop_build TERM
+  [ "$(stub_calls claude)" -eq 0 ]
+  told_once stopped stopped
+  [ -z "$(kept)" ]
   untouched
 
+  local step branch
+  for step in create edit; do
+    project 4; model 'echo 1 >src/widget.js; save'
+    make_stub_script gh "[ \"\$2\" != $step ] || { echo \$\$ >'$SHIM_LOG/started'; exec sleep 60; }; echo '$URL'"
+    start_build --mode live
+    stop_build TERM
+    branch="$(git -C "$ORIGIN" for-each-ref --format='%(refname:short)' refs/heads/build)"
+    git -C "$ORIGIN" show "$branch:src/widget.js"
+    if [ "$step" = create ]; then told_once stopped "GitHub for branch $branch"; else told_once stopped "$URL"; fi
+    untouched
+  done
+}
+
+@test "a killed build is cleaned up and reported by the next one, once" {
+  project 4; model "echo half >src/half.js; echo \$\$ >'$SHIM_LOG/started'; sleep 60"
   start_build --mode ticket --ticket-file "$P/$TICKET"
-  stop_build KILL; rm -f "$TMPDIR"/*
+  stop_build KILL
   diff <(echo "$BEFORE") <(snapshot)
   [ "$(git -C "$P" worktree list | wc -l)" -eq 2 ]
+  [ "$(notices)" -eq 0 ]
   model 'echo 1 >src/widget.js; save'
+  build live
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$P" show build/add-widget:src/half.js)" = half ]
+  [ "$(notices)" -eq 2 ]
+  [[ "$(notify_log | head -n 1)" == *"(ticket)"*killed*build/add-widget* ]]
+  [ "$(job_end | jq -r '[.mode, .status, .reason // "-"] | join(" ")')" = $'ticket fail killed\nlive ok -' ]
+  untouched
   build ticket
   [ "$status" -eq 0 ]
-  [ "$(git -C "$P" show build/add-widget-2:src/half.js)" = half ]
-  [ "$(remote | grep -c refs/heads/build/add-widget-3)" -eq 1 ]
-  [ "$(opened)" -eq 1 ]
+  [ "$(remote | grep -c refs/heads/build/add-widget-2)" -eq 1 ]
+  [ "$(notices)" -eq 3 ]
+  [ "$(job_end | jq -r 'select(.reason == "killed") | .svc' | wc -l)" -eq 1 ]
   untouched
+}
+
+@test "a build that is cut off while it fetches is reported as well" {
+  local git; git="$(command -v git)"
+  printf '#!/bin/bash\ncase " $* " in *" fetch "*) echo $$ >"%s"; exec sleep 60 ;; esac\nexec "%s" "$@"\n' "$SHIM_LOG/started" "$git" >"$SHIM_BIN/git"
+  project 4; chmod +x "$SHIM_BIN/git"; model 'echo 1 >src/widget.js; save'
+  start_build --mode live; stop_build TERM
+  told_once stopped "(live)" stopped
+  start_build --mode ticket --ticket-file "$P/$TICKET"; stop_build KILL
+  rm "$SHIM_BIN/git"
+  build live
+  [ "$(notices)" -eq 3 ]
+  [[ "$(notify_log | sed -n 2p)" == *"(ticket)"*killed* ]]
+  [ "$(job_end | jq -r '[.mode, .reason // "-"] | join(" ")')" = $'live stopped\nticket killed\nlive -' ]
+  [ -z "$(ls "$P/.git/shipyard")" ]
+  untouched
+}
+
+@test "a build that is killed after it published is reported with its pull request" {
+  project 4; model "echo \$\$ >'$SHIM_LOG/started'; echo 1 >src/widget.js; save"
+  make_stub_script gh '[ "$2" != edit ] || kill -KILL 0; echo "'"$URL"'"'
+  start_build --mode ticket --ticket-file "$P/$TICKET"
+  wait "$PID" || true
+  make_stub gh 0 "$URL"
+  model 'true' # with nothing of its own to do
+  build live
+  [[ "$(notify_log | head -n 1)" == *"(ticket)"*killed*"$URL"* ]]
+  [[ "$(notify_log | head -n 1)" != *"kept on local branch"* ]]
+  [ -z "$(kept)" ]
+  untouched
+}
+
+@test "a build that is cut off after the owner was told is not reported again" {
+  local signal
+  for signal in TERM KILL; do
+    # The attempt failed, so medic looks into it, in the shared checkout.
+    project 4; model '[ "$PWD" != "$P" ] || { echo $$ >"$SHIM_LOG/started"; exec sleep 60; }
+echo 1 >src/widget.js; echo "{\"items\":[{\"id\":\"a\",\"classification\":\"ATTEMPT\",\"outcome\":\"tests_failed\"}]}" >"$RESULT"'
+    start_build --mode live; stop_build "$signal"
+    model 'echo "{\"pass\":true,\"items\":[]}" >"$RESULT"'
+    build live
+    [ "$(notify_log | grep -c FAILED)" -eq 1 ]
+    [ "$(job_end | jq -r 'select(.role == "build") | .status')" = $'fail\nok' ]
+    untouched
+  done
+}
+
+@test "a stop while the worktree is being deleted does not save the half-deleted project" {
+  local signal git; git="$(command -v git)"
+  for signal in TERM KILL; do
+    project 4; model "echo \$\$ >'$SHIM_LOG/started'; echo 1 >src/widget.js; save"
+    rm -f "$SHIM_LOG/struck"
+    printf '#!/bin/bash\ncase " $* " in *" worktree remove "*) [ -e "%s" ] || { touch "%s"; rm -rf "%s"/{src,server}; kill -%s 0; } ;; esac\nexec "%s" "$@"\n' \
+      "$SHIM_LOG/struck" "$SHIM_LOG/struck" "$P/.worktrees/build-add-widget" "$signal" "$git" >"$SHIM_BIN/git"
+    chmod +x "$SHIM_BIN/git"
+    start_build --mode ticket --ticket-file "$P/$TICKET"
+    wait "$PID" || true
+    [ -e "$SHIM_LOG/struck" ]
+    rm "$SHIM_BIN/git"
+    [ "$signal" = TERM ] || { model 'true'; build live; }
+    [ -z "$(git -C "$P" log --all --format=%s | grep Unfinished)" ]
+    git -C "$ORIGIN" show build/add-widget:src/widget.js
+    [[ "$(notify_log | head -n 1)" == *"$URL"* ]]
+    [ -z "$(kept)" ]
+    untouched
+  done
 }
 
 @test "a second build leaves a build that is still running, and a person's worktree, alone" {
@@ -522,7 +952,98 @@ git checkout -q build/add-widget; git merge -q "HEAD@{1}"; true'
   untouched
 }
 
+# library: vendor/lib is a submodule with a remote of its own.
+library() {
+  export GIT_ALLOW_PROTOCOL=file LIB="$BATS_TEST_TMPDIR/lib.git"
+  local work="$BATS_TEST_TMPDIR/lib"; rm -rf "$LIB" "$work"
+  git init -q --bare -b main "$LIB"; git clone -q "$LIB" "$work" 2>/dev/null
+  echo 1 >"$work/lib.c"; git -C "$work" add -A; git -C "$work" commit -qm one; git -C "$work" push -q origin HEAD:main
+  git -C "$P" submodule --quiet add "$LIB" vendor/lib
+  publish_config 'worktree_setup = "git submodule --quiet update --init"'
+  # What the library released since.
+  echo 2 >"$work/lib.c"; git -C "$work" commit -qam two; git -C "$work" tag v2; git -C "$work" push -q origin v2
+  echo 3 >"$work/lib.c"; git -C "$work" commit -qam three; git -C "$work" push -q origin HEAD:main
+}
+
+@test "work in a repository inside the worktree is kept there, and the owner is told where" {
+  local mode case left inner='add -A && git commit -qm inner'
+  for mode in ticket live; do
+    for case in \
+      "git init -q plugins/widget; echo 1 >plugins/widget/a; (cd plugins/widget; git $inner); save|plugins/widget" \
+      "git init -q plugins/widget; echo 1 >plugins/widget/a; (cd plugins/widget; git $inner); exit 7|plugins/widget" \
+      "echo 9 >vendor/lib/lib.c; (cd vendor/lib; git $inner); save|vendor/lib" \
+      "cd vendor/lib; git checkout -q -b fix; echo 9 >lib.c; git $inner; git checkout -q --detach HEAD~1; cd ../..; echo 1 >src/widget.js; save|vendor/lib" \
+      "echo 9 >vendor/lib/lib.c; echo 1 >src/widget.js|vendor/lib"; do
+      project 4; library
+      model "${case%|*}"
+      build "$mode"
+      left="$(echo "$P"/.worktrees/build-*)"
+      [ "$(opened)" -eq 0 ]
+      [ "$(remote)" = "$REMOTE" ]
+      [ "$(notices)" -eq 1 ]
+      [[ "$(notify_log)" == *"${case##*|}"* && "$(notify_log)" == *"$left"*"git worktree remove --force"* ]]
+      [ "$(job_end | jq -r .status)" = fail ]
+      git -C "$left/${case##*|}" log --branches --oneline
+      if [[ "$case" == *inner* ]]; then git -C "$left/${case##*|}" log --branches HEAD --format=%s | grep -x inner
+      else [ "$(cat "$left/vendor/lib/lib.c")" = 9 ]; fi
+      [ "$(kept | grep -c stray)" -eq 0 ]
+      diff <(echo "$BEFORE") <(snapshot)
+    done
+  done
+}
+
+@test "a submodule that is untouched, or moved to a commit its remote has, stops nothing" {
+  local case
+  for case in 'true' 'touch vendor/lib/lib.o' 'cd vendor/lib; git fetch -q; git checkout -q origin/main; cd ../..' \
+    'cd vendor/lib; git fetch -q --tags; git checkout -q v2; cd ../..' \
+    'cd vendor/lib; echo 9 >lib.c; git commit -qam pushed; git push -q origin HEAD:refs/heads/fix; cd ../..'; do
+    project 4; library
+    model "$case; echo 1 >src/widget.js; save"
+    build ticket
+    [ "$status" -eq 0 ]
+    [ "$(opened)" -eq 1 ]
+    [[ "$(notify_log)" != *vendor/lib* ]]
+    untouched
+  done
+  # Its commit is on no branch of the library any more, and nobody touched it.
+  project 4; library
+  git -C "$P/vendor/lib" fetch -q; git -C "$LIB" update-ref refs/heads/main "$(git -C "$LIB" commit-tree -m rewritten 'main^{tree}')"
+  git -C "$LIB" tag -d v2
+  model 'echo 1 >src/widget.js; save'
+  build ticket
+  [ "$status" -eq 0 ]
+  # A setup that builds it, and one that does not even check it out.
+  project 4; library; fixture_replace_in_place "$P/.agents/config.toml" 'update --init"' 'update --init && touch vendor/lib/lib.o"'; publish built
+  build ticket
+  [ "$status" -eq 0 ]
+  untouched
+  project 4; library; fixture_replace_in_place "$P/.agents/config.toml" '^worktree_setup.*\n' ''; publish bare
+  build ticket
+  [ "$status" -eq 0 ]
+  untouched
+}
+
 # ---- the shared checkout ----------------------------------------------------
+
+@test "the worktrees do not show up in the shared checkout's git status" {
+  local folder
+  for folder in .worktrees "work [trees] #1" var/deep/trees; do
+    project 4; printf 'tmp/\ndata/\n' >"$P/.gitignore"
+    fixture_replace_in_place "$P/.agents/config.toml" '^worktree_dir .*$' "worktree_dir = \"$folder\""; publish folder
+    model 'person "git status --porcelain" >"$SHIM_LOG/seen"; echo 1 >src/widget.js; save'
+    build ticket
+    [ "$status" -eq 0 ]
+    [ ! -s "$SHIM_LOG/seen" ]
+    build live
+    [ "$status" -eq 0 ]
+    [ ! -s "$SHIM_LOG/seen" ]
+    [ "$(grep -c build- "$P/.git/info/exclude")" -eq 1 ]
+    [ -z "$(git -C "$P" status --porcelain)" ] # .gitignore included
+  done
+  project 4; model 'echo 1 >src/widget.js; save'
+  build ticket
+  [ "$(grep -c build- "$P/.git/info/exclude")" -eq 0 ] # this one ignores them already
+}
 
 @test "a dirty checkout on another branch is neither touched nor in the way" {
   local mode
@@ -656,6 +1177,43 @@ git checkout -q build/add-widget; git merge -q "HEAD@{1}"; true'
   done
 }
 
+@test "a worktree that is left for the owner survives the next builds, and the way to remove it works" {
+  project 4; model 'echo 1 >src/widget.js; echo 1 >src/locked; chmod 000 src/locked'
+  build ticket
+  local left="$P/.worktrees/build-add-widget"
+  [[ "$(notify_log)" == *"git worktree remove --force $left"* ]]
+  chmod 600 "$left/src/locked"; echo mine >"$left/src/mine.js"; mkdir -p "$left/data"; echo mine >"$left/data/ignored"
+  model 'echo 2 >src/widget.js; save'
+  build live
+  build ticket
+  [ "$status" -eq 0 ]
+  [ "$(cat "$left/src/mine.js" "$left/data/ignored" "$left/src/widget.js" | tr '\n' ' ')" = "mine mine 1 " ]
+  [ "$(remote | grep -c refs/heads/build/add-widget-2)" -eq 1 ]
+  [ "$(notices)" -eq 3 ]
+  [[ "$(notify_log | tail -n 2)" != *"$left"* ]]
+  git -C "$P" worktree remove --force "$left"
+  untouched
+}
+
+@test "a checkout hook that fails does not stop a build, and a build that cannot start leaves nothing" {
+  project 4; printf '#!/bin/sh\necho "git-lfs was not found" >&2\nexit 2\n' >"$P/.git/hooks/post-checkout"
+  chmod +x "$P/.git/hooks/post-checkout"
+  model 'echo 1 >src/widget.js; save'
+  build ticket
+  [ "$status" -eq 0 ]
+  [ "$(opened)" -eq 1 ]
+  untouched
+  # Half a worktree is there when a filter fails.
+  local mode
+  project 4; echo '*.js filter=broken' >"$P/.gitattributes"
+  git -C "$P" config filter.broken.clean cat; git -C "$P" config filter.broken.smudge false; git -C "$P" config filter.broken.required true
+  publish filter
+  for mode in ticket live ticket; do build "$mode"; done
+  [ "$(stub_calls claude)" -eq 0 ]
+  [ -z "$(kept)" ]
+  untouched
+}
+
 @test "a worktree that cannot be made or guarded stops the build before the model" {
   local mode
   for mode in ticket live; do
@@ -668,9 +1226,9 @@ git checkout -q build/add-widget; git merge -q "HEAD@{1}"; true'
     git -C "$P" branch -D build
     untouched
 
-    project 4; publish_config 'worktree_setup = "chmod 500 $(git rev-parse --git-dir)"'
+    project 4; publish_config 'worktree_setup = "chmod 500 $SHIPYARD_PROJECT_DIR/.git/shipyard/*"'
     build "$mode"
-    chmod -R u+w "$P/.git/worktrees" 2>/dev/null || true
+    chmod -R u+w "$P/.git/shipyard" 2>/dev/null || true
     [ "$(stub_calls claude)" -eq 0 ]
     [ "$(notices)" -eq 1 ]
     [ "$(job_end | jq -r .status)" = fail ]

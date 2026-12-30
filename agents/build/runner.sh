@@ -483,12 +483,15 @@ $RUN_CONTEXT"
   if ! outcome_lineage_emit_build_items "$LOG_EVENT" "$SVC" "$RESULT_FILE"; then
     echo "[$SVC] outcome lineage: validated build items unavailable" >>"$LOG_FILE"
   fi
+  [ "$ISOLATED" = false ] || build_worktree_told
   agent_finish "$SVC" "$PROJECT_DIR" "$JOB_STATUS" "$JOB_DUR" \
     --episode "$RUN_EPISODE" mode="$MODE" exit_code="$EXIT" tokens="$TOKENS" \
     ${FINISH[@]+"${FINISH[@]}"} \
     >> "$LOG_FILE" 2>&1
 
   echo "[$SVC] done pass=$PASS exit=$EXIT" >> "$LOG_FILE"
+  # The owner has the reason. For a failed unit medic would page again.
+  [ -z "${BW_REASON:-}" ] || exit 0
   exit "$EXIT"
 fi
 
@@ -561,12 +564,10 @@ if [ "$MODE" = "ticket" ]; then
 
   if [ "$ISOLATED" = true ]; then
     case "$BW_OUTCOME" in opened) EXIT=0 ;; timed_out) EXIT=124 ;; *) EXIT=1 ;; esac
-    TICKET_NEWS="${BW_REASON:-Pull request: $BW_PR_URL}"
     quartet_notify --class "$BW_CLASS" \
-      --episode "$(agent_episode "$PROJECT_NAME" "$ROLE" ticket "$TICKET_REL $TICKET_NEWS" "")" \
+      --episode "$(agent_episode "$PROJECT_NAME" "$ROLE" ticket "$TICKET_REL $BW_NEWS" "")" \
       "$PROJECT_NAME $DISPLAY_TITLE$([ "$EXIT" = 0 ] || echo " FAILED") (ticket)" \
-      "$TICKET_TITLE: $TICKET_NEWS" || true
-    echo "$TICKET_NEWS" # the work queue keeps this as the reason
+      "$TICKET_TITLE: $BW_NEWS" || true
   fi
 
   JOB_DUR=$(( $(date +%s) - JOB_START ))
