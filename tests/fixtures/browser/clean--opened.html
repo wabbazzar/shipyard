@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Open boxes over the lists behind them, as a script leaves them: a sheet, a date picker, a menu, a list and, from a sticky bar, a popover</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  header { position: sticky; top: 0; height: 56px; background: #eee; }
+  main { display: flex; flex-wrap: wrap; padding-bottom: 60px; }
+  .app { position: relative; width: 240px; height: 60vh; }
+  .pane { height: 100%; overflow-y: auto; }
+  button { display: block; width: 100%; }
+  header button { width: 60px; }
+  .open { position: absolute; left: 0; right: 0; background: #ddd; }
+  .sheet { bottom: 0; height: 45vh; }
+  .date { bottom: 0; left: -10px; height: 45vh; }
+  [role] { top: 0; height: 88px; }
+  .short { width: 300px; margin-left: auto; }
+  [popover] { inset: 56px 0 auto auto; width: 300px; height: 176px; margin: 0; }
+</style>
+<header><button popovertarget="more">More</button><nav popover id="more"><a href="#help">Help</a></nav></header>
+<main>
+  <div class="app"><div class="pane"></div><div class="open sheet" style="opacity:1;transform:none">Filter</div></div>
+  <div class="app"><div class="pane"></div><div class="open date" style="transform:translate(10px, 0px)">May</div></div>
+  <div class="app"><div class="pane"></div><div class="open" role="menu">Rename</div></div>
+  <div class="app"><div class="pane"></div><div class="open" role="listbox">Oslo</div></div>
+  <div class="short"><button>Ann</button><button>Ben</button><button>Cleo</button><button>Dan</button></div>
+</main>
+<script>
+  for (const pane of document.querySelectorAll('.pane')) pane.innerHTML = Array.from({ length: 30 }, (_, i) => `<button>Order ${i + 1}</button>`).join('');
+  document.getElementById('more').showPopover();
+</script>

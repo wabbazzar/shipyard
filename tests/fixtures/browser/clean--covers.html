@@ -13,6 +13,7 @@
   .prices table { width: 900px; }
   .prices td:last-child { position: sticky; right: 0; width: 120px; background: #ddd; }
   .cart { height: 200px; overflow-y: auto; }
+  .reader { position: absolute; width: 1px; height: 1px; overflow: hidden; }
   .total { position: sticky; bottom: 0; height: 44px; background: #eee; }
   .wide, .chart, .log { overflow: auto; margin-inline: -16px; }
   .wide { height: 70vh; }
@@ -43,10 +44,10 @@
 <script>
   const fill = (id, n, row, more = '') => { document.getElementById(id).innerHTML = Array.from({ length: n }, (_, i) => row(i + 1)).join('') + more; };
   fill('prices', 2, i => `<tr>${'<td><button>Buy</button></td>'.repeat(12)}<td>Total ${i}</td></tr>`);
-  fill('cart', 12, i => `<a href="#item${i}">Item ${i}</a>`, '<div class="total">Total 12</div>');
+  fill('cart', 12, i => `<a href="#item${i}"><span class="reader">Take out</span> Item ${i}</a>`, '<div class="total">Total 12</div>');
   fill('wide', 40, i => `<tr><td><a href="#order${i}">Order ${i}</a></td><td>Ann</td></tr>`);
   fill('list', 20, i => `<a href="#row${i}">Row ${i}</a>`);
-  fill('log', 30, i => `<div>${i} ${'one long line of a log, '.repeat(9)}</div>`);
+  fill('log', 30, i => `<div>${i} ${'one long line of a log, '.repeat(i % 3 ? 1 : 9)}</div>`);
   fill('chat', 30, i => `<a href="#message${i}">Message ${i}</a>`, '<header>Ann</header>');
   fill('orders', 30, i => `<tr><td><button>Edit ${i}</button></td></tr>`);
 </script>

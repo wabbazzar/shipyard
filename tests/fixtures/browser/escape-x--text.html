@@ -1,7 +1,9 @@
 <!doctype html>
+<html data-findings="2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Text is cut off by the edge of a page that locks sideways scrolling</title>
+<title>Text, and a box of code wider than the phone, cut off by the edge of a page that locks sideways scrolling</title>
 <link rel="stylesheet" href="base.css">
 <style>body { overflow-x: hidden; }</style>
 <div style="display:flex;overflow-x:hidden;transition:transform .3s"><nav style="flex:none;width:20px"></nav><main style="flex:none;width:420px"><p>This line is laid out wider than the phone, so its end is never seen.</p><p>Nor is the end of this line, which is in the same box and just as long.</p></main></div>
+<pre style="width:420px;overflow:auto">GET /orders/12?with=customer,lines,payments HTTP/1.1 200 1289 "Mozilla/5.0"</pre>

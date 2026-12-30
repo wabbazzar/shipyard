@@ -1,11 +1,31 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>A web component that scrolls what it is given, and one in a box that scrolls</title>
+<title>Web components that scroll, cut and slide what they are given or let it slide, and one in a box that scrolls</title>
 <link rel="stylesheet" href="base.css">
-<my-page style="display:block;height:200px"><div style="height:900px">Orders</div><button>Save</button></my-page>
+<style>
+  a, button { min-width: 60px; min-height: 44px; }
+  my-page { display: block; height: 200px; }
+  p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  my-view { display: block; overflow: hidden; }
+  my-view div { display: flex; transform: translateX(0); }
+  my-view section { flex: 0 0 100%; }
+  .side { position: relative; height: 80px; overflow: hidden; }
+  nav { position: absolute; top: 0; left: -200px; width: 200px; }
+</style>
+<my-page>
+  <p>Your order of 12 October is on its way and will arrive on Friday <a href="#order">see order</a></p>
+  <div class="side"><nav><a href="#home">Home</a></nav></div>
+  <div style="height:900px">Orders</div><button>Save</button>
+</my-page>
+<my-slides><section><button>One</button></section><section><button>Two</button></section></my-slides>
+<my-view><div><section><button>Red</button></section><section><button>Blue</button></section></div></my-view>
 <div style="height:200px;overflow-y:auto"><my-list><div style="height:900px">Notes</div><button>Copy</button></my-list></div>
 <script>
-  document.querySelector('my-page').attachShadow({ mode: 'open' }).innerHTML = '<div style="height:100%;overflow-y:auto"><slot></slot></div>';
-  document.querySelector('my-list').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+  for (const [tag, html] of Object.entries({
+    'my-page': '<div style="height:100%;overflow-y:auto"><slot></slot></div>',
+    'my-slides': '<style>::slotted(section) { flex: 0 0 100%; }</style><div style="overflow:hidden"><div style="display:flex;transform:translateX(0)"><slot></slot></div></div>',
+    'my-view': '<slot></slot>',
+    'my-list': '<slot></slot>',
+  })) document.querySelector(tag).attachShadow({ mode: 'open' }).innerHTML = html;
 </script>

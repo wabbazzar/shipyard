@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A button under a bar, both given to a web component</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  html, body { height: 100%; }
+  my-app { display: block; position: relative; height: 100%; }
+  main { height: 100%; overflow-y: auto; }
+  nav { position: absolute; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; }
+</style>
+<my-app><main><h1>Order 12</h1><div style="height:900px">Soup</div><button>Pay</button></main><nav>Home</nav></my-app>
+<script>document.querySelector('my-app').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';</script>

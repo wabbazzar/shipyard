@@ -1,0 +1,15 @@
+<!doctype html>
+<html data-findings="2">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Two buttons under bars that were shifted to where they belong, one by a script and one by the stylesheet</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  html, body, .app { height: 100%; }
+  .app { position: relative; }
+  main { height: 100%; overflow-y: auto; }
+  nav { position: absolute; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; }
+  header { position: fixed; top: 60px; left: 0; right: 0; height: 60px; background: #eee; transform: translateY(-60px); }
+</style>
+<div class="app"><main><button>Back</button><h1>Order 12</h1><div style="height:900px">Soup</div><button>Pay</button></main><nav style="opacity:1;transform:none"><b style="display:block;height:60px;transform:translateY(1px)">Home</b></nav></div>
+<header>Shop</header>

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Views and panels that wait past an edge, each at a distance of its own</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  section { position: absolute; top: 0; width: 100%; transition: left .3s; }
+  .views, .months, .card { position: relative; height: 100px; margin-bottom: 16px; overflow: hidden; }
+  aside { position: absolute; top: 0; bottom: 0; right: 100vw; width: 200px; background: #ddd; }
+  .note { right: auto; bottom: auto; width: 100px; }
+  footer { position: fixed; top: 110vh; left: 0; right: 0; }
+  button { width: 60px; }
+</style>
+<h1>Sign up</h1>
+<div class="views"><section style="left:0"><button>Next</button></section><section style="left:200%"><button>Next</button></section><section style="left:300%"><button>Done</button></section></div>
+<div class="months"><section><button>May</button></section><section style="top:200px"><button>June</button></section></div>
+<div class="card">Soup<aside><button>Info</button></aside></div>
+<div class="card">Tea<aside class="note" style="left:calc(100% + 12px)"><button>Info</button></aside></div>
+<div class="card">Rice<aside class="note" style="left:110%"><button>Info</button></aside></div>
+<div class="card">Bread<aside class="note" id="bread"><button>Info</button></aside></div>
+<footer><button>Share</button></footer>
+<script>bread.style.left = `${bread.parentElement.clientWidth}px`;</script>

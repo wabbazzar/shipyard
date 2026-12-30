@@ -7,7 +7,7 @@
 <style>
   html, body { height: 100%; overflow: hidden; }
   .app { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; }
-  header { flex: none; display: flex; height: 56px; background: #eee; }
+  header { flex: none; display: flex; height: 140px; background: #eee; }
   header div { position: relative; }
   .menu { position: absolute; z-index: 1; top: 100%; left: 0; width: 200px; background: #ddd; }
   a { display: block; height: 44px; }
@@ -29,6 +29,7 @@
   h1 { position: sticky; z-index: 1; top: 0; height: 60px; margin: 0; background: #fff; }
   main button { position: relative; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .tags { height: 88px; margin-left: 100px; overflow-y: auto; }
   .more { position: absolute; margin-top: -76px; left: 0; width: 140px; background: #ddd; }
   nav { position: absolute; z-index: 1; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; }
   .search { width: 0; overflow: hidden; }
@@ -51,6 +52,6 @@
   <aside class="under"><a href="#15">Share it</a></aside>
 </div>
 <script>
-  document.getElementById('main').innerHTML = '<h1>Orders</h1>' + Array.from({ length: 30 }, (_, i) => `<p><button><span class="reader">Star order ${i}</span><svg viewBox="0 0 24 24"><path d="M2 9h20L6 22l6-20 6 20z"/></svg></button></p>`).join('') + '<div class="more"><a href="#11">Print</a><a href="#12">Archive</a></div>';
+  document.getElementById('main').innerHTML = '<h1>Orders</h1>' + Array.from({ length: 30 }, (_, i) => `<p><button><span class="reader">Star order ${i}</span><svg viewBox="0 0 24 24"><path d="M2 9h20L6 22l6-20 6 20z"/></svg></button></p>`).join('') + '<div class="tags" data-audit-allow="nested-scroll"><a href="#16"><span class="reader">Only</span>Paid</a><a href="#17"><span class="reader">Only</span>Open</a><a href="#18"><span class="reader">Only</span>Late</a></div><div class="more"><a href="#11">Print</a><a href="#12">Archive</a></div>';
   document.getElementById('files').innerHTML = Array.from({ length: 60 }, (_, i) => `<p>a-long-file-name-${i}.txt</p>`).join('');
 </script>

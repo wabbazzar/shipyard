@@ -1,8 +1,9 @@
 <!doctype html>
+<html data-findings="2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>A long dialog in the middle of a layer that scrolls both ways: its start hangs out above, where no scrolling goes</title>
 <link rel="stylesheet" href="base.css">
 <div style="position:fixed;inset:0 30px;display:flex;align-items:center;overflow:auto">
-  <div role="dialog" aria-modal="true" style="flex:none;width:500px"><button>Close</button><p style="height:900px">Long text</p><button>Accept</button></div>
+  <div role="dialog" aria-modal="true" style="flex:none;width:500px"><button>Close</button><a href="#/home">Home</a><p style="height:900px">Long text</p><button>Accept</button></div>
 </div>

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>A round button inside its bar, a drawing over a checkbox, lists that a script opened over a pane, and rows moved by a margin or by left</title>
+<title>A round button inside its bar, a drawing over a checkbox, lists that a script or the browser opened over a pane, and rows moved by a margin or by left</title>
 <link rel="stylesheet" href="base.css">
 <style>
   html, body { height: 100%; overflow: hidden; }
@@ -16,16 +16,24 @@
   label svg { position: absolute; top: 0; left: 0; width: 24px; height: 24px; }
   .open { position: absolute; width: 90px; height: 176px; background: #ddd; }
   .steps, .news { overflow: hidden; }
-  .steps div { display: flex; width: 300%; transition: margin-left .3s; }
-  .steps div.old { position: relative; left: 0; transition: left .3s; }
+  .steps > * { display: flex; width: 300%; transition: margin-left .3s; }
+  .steps .old { position: relative; left: 0; transition: left .3s; }
+  .steps .any { transition: .3s; }
+  .steps .now { transition: transform 0s; }
+  .steps input { height: 44px; }
   .steps p { flex: 1; margin: 0; }
   .news div { position: relative; display: flex; animation: news 20s linear infinite; }
   .news a { flex: 0 0 900px; }
+  [popover] { inset: 0 auto auto 0; width: 100%; height: 92px; margin: 0; }
   @keyframes news { from { left: 0; } to { left: -900px; } }
 </style>
 <main>
+  <a href="#order" style="position:relative;top:-60px">Skip</a>
   <div class="steps"><div><p><button>Start</button></p><p><button>Back</button></p><p><button>Done</button></p></div></div>
   <div class="steps"><div class="old"><p><button>One</button></p><p><button>Two</button></p><p><button>Three</button></p></div></div>
+  <div class="steps"><div class="any"><p><button>Red</button></p><p><button>Blue</button></p><p><button>Green</button></p></div></div>
+  <div class="steps"><div class="now"><p><button>May</button></p><p><button>June</button></p><p><button>July</button></p></div></div>
+  <div class="steps"><form><p><input name="children"></p><p><button>Rooms</button></p><p><button>Book</button></p></form></div>
   <div class="news"><div><a href="#1">First</a><a href="#2">Second</a></div></div>
   <label><input type="checkbox"><svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg> Gift</label>
   <div style="height:1200px">Order</div>
@@ -35,7 +43,9 @@
 <div class="open" id="card" style="top:0;left:0"><a href="#5">Visa</a></div>
 <div class="open" id="cash" style="left:calc(50% - 45px)"><a href="#6">Euro</a></div>
 <div class="open" style="bottom:70px;right:0"><a href="#7">Friday</a></div>
+<div popover id="note">Pay by Friday</div>
 <script>
+  document.getElementById('note').showPopover();
   // As popups are placed: by a transform, by top and by bottom.
   document.getElementById('card').style.transform = `translate(0, ${innerHeight - 246}px)`;
   document.getElementById('cash').style.top = `${innerHeight - 246}px`;

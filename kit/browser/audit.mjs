@@ -141,8 +141,11 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   const asked = (el, property) => String(el.computedStyleMap().get(property));
   const moved = el => ['transform', 'translate', 'rotate', 'scale'].some(property => style(el)[property] !== 'none');
   const pulled = (el, sides = ['Left', 'Right', 'Top', 'Bottom']) => sides.some(side => parseFloat(style(el)[`margin${side}`]) < 0);
-  // What a web component is given lies in a slot, inside boxes of its own.
-  const parent = el => el.assignedSlot ?? el.parentElement ?? el.getRootNode().host;
+  // What a web component is given lies in a slot, inside boxes of its own. Most slots, and some wrappers, are no box.
+  const parent = el => {
+    const up = el.assignedSlot ?? el.parentElement ?? el.getRootNode().host;
+    return up && style(up).display === 'contents' ? parent(up) : up;
+  };
 
   const name = el => {
     if (el === body || el === root) return 'the page';
@@ -232,14 +235,19 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   };
 
   // The items of a row, or of the only row in a box, lie beside each other.
-  const sideBySide = el => (el.childElementCount === 1 ? sideBySide(el.firstElementChild) : el.childElementCount > 1 && box(el.children[1]).left >= box(el.children[0]).right - 1);
+  const sideBySide = el => {
+    const [a, b] = el.localName === 'slot' ? el.assignedElements() : el.querySelectorAll(':scope > *'); // not .children, which may be a field of a form
+    return b ? box(b).left >= box(a).right - 1 : Boolean(a) && sideBySide(a);
+  };
   // Some boxes hold more than they show and move it by script. A map or a half-open sheet turns the browser's own
-  // panning off; a carousel shifts a row sideways inside a box that clips it.
+  // panning off; a carousel shifts a row sideways inside a box that clips it. Many pages put `transition: all` on
+  // everything, so by that alone only a row of two views or more is one.
   const slides = (n, pan) => {
-    const { touchAction, transitionProperty } = style(n);
+    const { touchAction, transitionProperty, transitionDuration } = style(n);
     const takesTouch = !/auto|manipulation/.test(touchAction) && !touchAction.includes(pan);
-    return (takesTouch && (n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1 || (moved(n) && box(n).bottom > vh + 1)))
-      || (pan === 'pan-x' && n.parentElement !== body && clips(style(n.parentElement).overflowX) && (moved(n) || endless(n) || /^(trans|margin|left)/.test(transitionProperty)) && sideBySide(n));
+    return (takesTouch && (n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1 || (moved(n) && (box(n).bottom > vh + 1 || box(n).top < -1))))
+      || (pan === 'pan-x' && parent(n) !== body && clips(style(parent(n)).overflowX) && (moved(n) || endless(n) || /^(trans|margin|left)/.test(transitionProperty)
+        || (/^all/.test(transitionProperty) && parseFloat(transitionDuration) && n.scrollWidth >= box(parent(n)).width * 1.9)) && sideBySide(n));
   };
   const dragged = (rule, el, pan, around = holders(el)) => {
     const surface = [el, ...around].find(n => slides(n, pan));
@@ -260,11 +268,10 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // ---- page-h-scroll, escape-x ----
 
   // An app may scroll in one large pane instead of the window: the one with <main> or the title in it, or else one that
-  // also scrolls down. A pane made to scroll sideways is not that: a board of columns, or one that holds only a table or code.
-  const landmark = 'main, [role=main], h1';
-  const only = el => el.childElementCount === 1 ? only(el.firstElementChild) : el;
+  // also scrolls down. A pane made to scroll sideways is not that: a board of columns, or one for a table or code.
+  const [title, table] = ['main, [role=main], h1', 'table, pre, [role=row], [contenteditable=true]'];
   const holdsPage = el => el === body || (box(el).width >= vw * 0.9 && box(el).height >= vh * 0.5
-    && (el.matches(landmark) || el.querySelector(landmark) ? scrollsY(el) || !sideBySide(el) : scrollsY(el) && !only(el).closest('table, pre')));
+    && (el.matches(title) || el.querySelector(title) ? scrollsY(el) || !sideBySide(el) : scrollsY(el) && !el.closest(table) && !el.querySelector(table)));
   if (view.scrollWidth > vw + 1 && !clips(windowOverflow('overflowX'))) report('page-h-scroll', body, `is ${view.scrollWidth}px wide in a ${vw}px window`);
   else {
     const pane = [body, ...all].find(el => scrollsX(el) && holdsPage(el));
@@ -279,7 +286,7 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   const trimmed = el => [el, ...holders(el)].some(n => style(n).textOverflow === 'ellipsis' && clips(style(n).overflowX));
   const cutOff = new Set();
   for (const el of shown) {
-    if (!content(el).some(crosses) || holders(el).some(scrollsX) || endless(el) || trimmed(el)) continue;
+    if (!content(el).some(crosses) || holders(el).some(scrollsX) || (scrollsX(el) && !crosses(box(el))) || endless(el) || trimmed(el)) continue;
     const part = visiblePart(el);
     if (part.left > 1 && part.right < vw - 1) continue; // cropped by its own box, not by the window
     if (dragged('escape-x', el.parentElement, 'pan-x')) continue;
@@ -305,10 +312,12 @@ function measure({ off, insets, touchTarget, lightPalette }) {
         if (node.nodeType !== Node.ELEMENT_NODE) return false;
         return !/absolute|fixed/.test(style(node).position) && !moved(node) && !pulled(node, ['Left', 'Right']) && box(node).right > right;
       });
-      // A row of tabs fills a box made to scroll sideways by itself, a line of code with only its like above and below it.
+      // A row of tabs fills a box made to scroll sideways by itself. A line of code or the row of a table has another like
+      // it above or below.
       const scroller = holders(el).find(scrollsX);
-      const lane = scroller && b.width >= scroller.clientWidth * 0.8 && [el.previousElementSibling, el.nextElementSibling]
-        .every(n => !n || style(n).position === 'absolute' || (/^(pre|nowrap)$/.test(s.whiteSpace) && n.localName === el.localName && box(n).left < b.right - 1));
+      const near = [el.previousElementSibling, el.nextElementSibling].filter(n => n && style(n).position !== 'absolute');
+      const lane = scroller && b.width >= scroller.clientWidth * 0.8 && (!near.length || near.some(n => n.localName === el.localName
+        && box(n).left < b.right - 1 && (/^(pre|nowrap)$/.test(s.whiteSpace) || n.scrollWidth > n.clientWidth + 2)));
       if (tooWide && !lane && !dragged('box-overflow', el, 'pan-x', [])) report('box-overflow', el, `holds ${el.scrollWidth}px of content in ${el.clientWidth}px`);
     }
 
@@ -317,8 +326,8 @@ function measure({ off, insets, touchTarget, lightPalette }) {
         // A bar may reach past the edge to fill it; what counts is whether anything in it is lost there.
         const inside = shown.filter(n => el.contains(n)).flatMap(n => content(n).map(part => visiblePart(n, part)));
         const [above, below] = [Math.max(...inside.map(part => -part.top)), Math.max(...inside.map(part => part.bottom - vh))];
-        // A half-open sheet is shifted towards the edge it hangs over, and a finger pulls it back.
-        const halfOpen = new DOMMatrix(s.transform).f * (below - above) > 0;
+        // A half-open sheet hangs over one edge only, and a finger pulls it back.
+        const halfOpen = above > below ? b.bottom < vh : b.top > 0;
         if (Math.max(above, below) > 1 && !(halfOpen && dragged('escape-fixed-y', el, 'pan-y'))) report('escape-fixed-y', el, `holds something that hangs ${above > below ? `${px(above)} past the top` : `${px(below)} past the bottom`} edge of the window`);
       }
 
@@ -352,7 +361,12 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // Hidden boxes too: a visually hidden checkbox is the usual offender.
   for (const el of all) {
     if (style(el).position !== 'absolute' || !el.offsetParent) continue;
-    if (readerOnly.has(el) && !isControl(el) && !pageScrolls && !holders(el).some(scrollsY)) continue; // 1px of text that can neither be seen nor make anything longer
+    if (readerOnly.has(el) && !isControl(el)) {
+      // 1px of text cannot be seen. It does harm only where it is the last thing in what scrolls, and makes that longer.
+      const pane = holders(el).find(scrollsY);
+      const start = pane ? box(pane).top - pane.scrollTop : box(root).top;
+      if (!(pane || pageScrolls) || box(el).bottom < start + (pane ?? root).scrollHeight - 2) continue;
+    }
     const inside = [];
     for (let n = el.parentElement; n && n !== el.offsetParent && n !== body; n = n.parentElement) inside.push(n);
     const scroller = inside.find(scrollsY);
@@ -394,14 +408,17 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // ---- what a finger would touch, with everything scrolled to its start and then to its end ----
 
   // The bar that a finger meets at a point in place of the control: a box that is fixed or sticky, or that is placed over
-  // the pane the control scrolls in. One that a script has put at some height there is an open list or a date picker.
+  // the pane the control scrolls in. One that a script has put at some height, or that is taller than a bar, is open for
+  // now: a list, a date picker or a sheet.
+  const opened = n => n.popover || (/absolute|fixed/.test(style(n).position) && (n.matches('[role=menu], [role=listbox]')
+    || (n.style.transform && (new DOMMatrix(style(n).transform).f || box(n).height > vh / 4))));
   const barAt = (x, y, el) => {
     const pane = holders(el).find(scrollsY);
-    const isBar = n => /fixed|sticky/.test(style(n).position) || (style(n).position === 'absolute' && pane && n.offsetParent?.contains(pane.parentElement)
-      && ![n.style.top, n.style.bottom].some(parseFloat) && !n.style.transform);
+    const isBar = n => !opened(n) && (/fixed|sticky/.test(style(n).position)
+      || (style(n).position === 'absolute' && pane && n.offsetParent?.contains(parent(pane)) && ![n.style.top, n.style.bottom].some(parseFloat)));
     let n = document.elementFromPoint(x, y);
     if (el.contains(n)) return null; // nothing is covered by its own content
-    while (n && !n.contains(el) && !isBar(n)) n = n.parentElement;
+    while (n && !n.contains(el) && !isBar(n)) n = opened(n) ? null : n.parentElement;
     return n && !n.contains(el) ? n : null;
   };
   const coverOf = el => {
@@ -466,10 +483,11 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   const underStatusBar = document.querySelector('meta[name=apple-mobile-web-app-status-bar-style]')?.content === 'black-translucent';
   insets = { top: 0, bottom: 0, left: 0, right: 0, ...insets };
   scrollAll(-1e9); // below 0, because a chat laid out from the bottom up starts there
-  // What is taller than its scroller and centered in it hangs out above the start.
+  // What is taller than its scroller and centered in it hangs out above the start. So does a skip link, on purpose, but
+  // one to #/orders opens a page.
   const aboveStart = controls.filter(el => {
     const pane = holders(el).find(scrollsY);
-    return pane && (box(el).top + box(el).bottom) / 2 < box(pane).top;
+    return pane && (box(el).top + box(el).bottom) / 2 < box(pane).top && !el.matches('[href^="#"]:not([href^="#/"], [href^="#!"])');
   });
   tryCovers(true);
   if (notch) trySafeArea(underStatusBar ? ['top', 'left', 'right'] : ['left', 'right']);
@@ -491,18 +509,23 @@ function measure({ off, insets, touchTarget, lightPalette }) {
       const cut = tooHigh ? chain[scroller] : chain.slice(0, scroller < 0 ? undefined : scroller).find(n => clips(style(n)[overflow]) && lost(box(n)));
       // The left and right edges of the window are for escape-x.
       if (!cut && !(pan === 'pan-y' && scroller < 0 && (fixedTo(el) || !pageScrolls) && lost(screenBox))) continue;
-      // A panel is closed when it was put wholly out of sight on purpose: shifted there, placed past an edge or right at
-      // it, or pulled out by a margin as large as itself.
       const edge = cut ? box(cut) : screenBox;
+      // What was put wholly out of sight on purpose is closed: a box shifted there or pulled out by a margin as large as
+      // itself, one placed right at an edge or past it by its distance, or a view about as large as the box that cuts it.
+      // A control is no view.
       const parked = n => {
         const own = box(n);
-        const placed = /absolute|fixed/.test(style(n).position);
-        return beyond(own, edge) && (moved(n) || (placed && (Math.abs(own.top - edge.bottom) <= 1 || Math.abs(own.left - edge.right) <= 1))
-          || ['top', 'bottom', 'left', 'right'].some(side => (placed && /^(calc\()?(-|1\d\d(\.\d+)?%)/.test(asked(n, side)))
-            || -parseFloat(style(n)[`margin-${side}`]) >= Math.max(1, (/top|bottom/.test(side) ? own.height : own.width) - 1)));
+        if (!beyond(own, edge)) return false;
+        const by = test => ['top', 'bottom', 'left', 'right'].some(test);
+        const placed = () => Math.abs(own.top - edge.bottom) <= 1 || Math.abs(own.left - edge.right) <= 1
+          || (n !== el && (own.width >= (edge.right - edge.left) * 0.9 || own.height >= (edge.bottom - edge.top) * 0.9))
+          || by(side => /^(calc\()?(-|1\d\d(\.\d+)?%)/.test(asked(n, side)));
+        return moved(n) || (/absolute|fixed/.test(style(n).position) && placed())
+          || by(side => -parseFloat(style(n)[`margin-${side}`]) >= Math.max(1, (/top|bottom/.test(side) ? own.height : own.width) - 1));
       };
-      // A link in a text is cut together with it, as long as some of the text is left to be read.
-      const inText = cut && style(el).display === 'inline' && content(el.parentElement).length && !beyond(box(el.parentElement), edge);
+      // A link in a text is cut together with it, as long as some of the text is left to be read, or it is cut short on purpose.
+      const inText = cut && style(el).display === 'inline' && content(el.parentElement).length
+        && (!beyond(box(el.parentElement), edge) || (style(cut).maxHeight !== 'none' && box(cut).height < vh * 0.9) || style(cut).webkitLineClamp !== 'none');
       if (dragged('unreachable', el.parentElement, pan) || [el, ...chain].some(parked) || inText) continue;
       report('unreachable', el, tooHigh ? `is above the start of ${name(cut)}, where no scrolling goes`
         : cut ? `is cut off by ${name(cut)}, which does not scroll` : `is ${b.top < 0 ? 'above' : 'below'} the window, and nothing scrolls to it`);

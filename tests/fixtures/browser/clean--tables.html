@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tables made of other elements, panes with a table or code and something beside it, and code that scrolls by itself</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .table { height: 60vh; overflow: auto; }
+  .row { display: flex; }
+  .row > * { flex: 0 0 120px; }
+  .pane { height: 60vh; overflow: auto; }
+  .pane table, .cells { width: 700px; height: 900px; }
+  pre { margin: 0; }
+  pre code { display: block; }
+</style>
+<h1>Plans</h1>
+<div class="table" role="table">
+  <div class="row" role="row"><b>What</b><b>Small</b><b>Large</b><b>Team</b></div>
+  <div class="row" role="row"><i>Photos</i><i>100</i><i>1000</i><i>All</i></div>
+  <div class="row" role="row"><i>Notes</i><i>10</i><i>100</i><i>All</i></div>
+  <div style="height:900px"></div>
+</div>
+<div class="pane"><button>Print all</button><table><tr><td>Ann</td><td>12</td></tr></table><p>Loading more</p></div>
+<div class="pane"><pre class="cells">let sum = 12;</pre></div>
+<div class="pane"><div contenteditable="true" class="cells">let total = 12;</div></div>
+<pre><code class="pane"><div class="cells">let price = 12;</div></code></pre>
+<pre style="overflow:auto">GET /orders/12?with=customer,lines,payments HTTP/1.1 200 1289 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36" 12 ms from the cache</pre>

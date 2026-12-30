@@ -263,6 +263,8 @@ export default {
   as `unreachable`. Give it the mark.
 - `box-overflow` looks at the right edge only, so it finds little on pages that
   run from right to left.
+- No service worker starts: `register()` never answers. An app that waits for one
+  before it draws shows nothing here, so give it a stand-in in `setup`.
 - The browser is the project's own Playwright, or else the one in
   `PLAYWRIGHT_MODULE_DIR`, `NODE_PATH` or a `node_modules` folder above
   Shipyard. Shipyard never installs it. Only Chromium is supported.
