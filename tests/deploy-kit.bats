@@ -679,6 +679,12 @@ rolls_back() { # <what the server does while B is live>
   notify_log | grep -q "expected  *to pass"
   quick --timer
   [ "$(notified)" -eq 1 ]
+  # What only the person in such a shell has read, the timer tells when it happens again.
+  commit B2 fail-build
+  QUARTET_NOTIFY_CMD="" quick
+  says "the build of B2 broke"
+  quick --timer
+  [ "$(notified)" -eq 2 ]
   # The oldest goes out first, or the last word about a healthy site is an alarm.
   make_notify_stub_rc 1
   commit C
@@ -690,6 +696,19 @@ rolls_back() { # <what the server does while B is live>
   make_notify_stub_rc 0
   quick --timer
   [[ "$(notify_log)" == *"may be broken"*"is repaired"*"It did work in the end"*"serves $(short C)"* ]]
+}
+
+@test "a timer without a notify command does not repeat itself every minute either" {
+  export QUARTET_NOTIFY_CMD=""
+  commit B
+  quick
+  git -C "$AUTHOR" reset -q --hard HEAD~1
+  commit C # which needs --ref
+  quick --timer
+  [ "$status" -eq 1 ]
+  quick --timer
+  [ "$status" -eq 0 ]
+  quiet
 }
 
 @test "a message that a service refuses keeps no other back, and one that takes long is sent once" {
@@ -1297,7 +1316,7 @@ slow_run() { # start a run in the background; returns when its tests are running
   quick
   site_is A2
   fixture_replace_in_place "$AUTHOR/.agents/config.toml" '^smoke = false$' \
-    'smoke = false\nallow_missing = ["stats/script.js"]'
+    'smoke = false\nallow_missing = ["stats/*"]'
   commit B odd-stats
   quick
   [ "$status" -eq 1 ]

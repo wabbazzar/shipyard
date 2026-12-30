@@ -388,8 +388,7 @@ class Site:
         # Nobody is there to answer git or ssh, and on a desktop they would open a window every minute.
         self.env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS="",
                         SSH_ASKPASS_REQUIRE="never")
-        # A shell without a notify command only prints. What waits for the timer to send it, waits on.
-        self.tells = bool(self.env.get("QUARTET_NOTIFY_CMD")) and not args.dry_run
+        self.tells = bool(self.env.get("QUARTET_NOTIFY_CMD"))  # else what waits to be sent waits on
 
     def identify(self):
         """Read the settings as far as they say whose site this is and whether it is to be deployed."""
@@ -534,7 +533,7 @@ class Site:
 
     def send_all(self):
         """One try for each message that waits, the oldest first. A service may refuse only one of them."""
-        for message in list(self.state["unsent"]):
+        for message in list(self.state["unsent"]) if self.tells else ():
             self.save()  # before it goes out: on a full disk it would go out again at every run
             if self.send(*message):
                 self.state["unsent"].remove(message)
@@ -542,8 +541,9 @@ class Site:
 
     def notify(self, level, words):
         say(words)
-        if self.tells:
-            self.state["unsent"] = [*self.state["unsent"], [level, words]][-20:]
+        if not self.args.dry_run:
+            if self.tells:
+                self.state["unsent"] = [*self.state["unsent"], [level, words]][-20:]
             self.save()
             self.send_all()
 
@@ -566,7 +566,8 @@ class Site:
         if about in self.state["told"]:
             say(words)
             return False
-        self.state["told"] = dict([*self.state["told"].items(), (about, facts or words)][-50:])
+        if self.tells or self.args.timer:  # else only a person at a terminal has read it
+            self.state["told"] = dict([*self.state["told"].items(), (about, facts or words)][-50:])
         self.notify(level, words)
         return True
 
@@ -1248,7 +1249,7 @@ class Site:
             return 1
         finally:
             self.sweep()
-            if self.tells:
+            if not self.args.dry_run:
                 self.send_all()
 
     def sweep(self):
