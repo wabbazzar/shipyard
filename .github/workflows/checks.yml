@@ -84,3 +84,9 @@ jobs:
         run: |
           bats tests/browser-kit.bats tests/deploy-smoke.bats
           node scripts/check-deck-render.mjs
+      - name: the dashboard, on a phone and on a desktop
+        run: |
+          for size in 390x844 1440x900; do
+            node dashboard/tests/browser-work.mjs --viewport "$size" --screenshot-dir "$RUNNER_TEMP/dashboard"
+            node dashboard/tests/renderer-parity.mjs --viewport "$size" --screenshot-dir "$RUNNER_TEMP/dashboard"
+          done

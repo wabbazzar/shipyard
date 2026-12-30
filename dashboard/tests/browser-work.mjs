@@ -558,12 +558,13 @@ async function main() {
     // ---- Reopen a closed item from the opened Closed group. ----
     await clickSelector(browser, "#work-closed-group > summary");
     await waitFor(browser, "document.getElementById('work-closed-group').open", "Closed group opened");
+    // Opening it draws the rows once more. A click that began on an old row would be lost.
+    await evaluate(browser, "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done))))");
     await clickSelector(browser, actionSelector(IDS.shipped, "reopen"));
     await waitFor(browser, rowIn(IDS.shipped, "needs"), "reopened row moved");
     await waitFor(browser, idle, "controls re-enabled after reopen");
     verify.deepEqual((await ledger(alpha)).filter(row => row.id === IDS.shipped && row.actor === "owner").at(-1).event, "reopened", "reopen ledger event");
     verify.match(byId((await board()).needs)[IDS.shipped].reason, /^Its ticket is in complete\/, but the trunk has no commit that moved it there since the item was reopened\./, "a reopened item does not say what it waits for");
-
     verify.deepEqual(byId((await board()).needs)[IDS.shipped].actions, ["Drop"], "Build now is offered though it can only be refused");
 
     // ---- A refusal: the item was decided elsewhere while this board was open. ----
