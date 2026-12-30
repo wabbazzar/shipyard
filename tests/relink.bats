@@ -38,7 +38,7 @@ run_install() {
   # the skill-symlink drift is resolved: doctor no longer flags it (other
   # unrelated findings in the stubbed test env are not this test's concern).
   run run_install --doctor
-  ! echo "$output" | grep -q "codex skill: polish-ticket symlink missing"
+  ! echo "$output" | grep -q "codex skill: polish-ticket symlink missing" || false
 }
 
 @test "--relink repairs ui-design in both discovery roots" {

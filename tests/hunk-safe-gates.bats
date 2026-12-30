@@ -63,7 +63,7 @@ seed_phantom_and_real() {
   # critic-role.md's input-contract note also mentions "(no hunks)")
   echo "$argv" | grep -qF "src/tracked.ts (no hunks)"
   # the real file is NOT annotated
-  ! echo "$argv" | grep -qF "src/real.ts (no hunks)"
+  ! echo "$argv" | grep -qF "src/real.ts (no hunks)" || false
 }
 
 @test "flag OFF (default): no marker — CHANGED FILES byte-identical to today" {
@@ -83,7 +83,7 @@ seed_phantom_and_real() {
   # but the phantom is NOT annotated with the flag unset (byte-identical list).
   # Assert the filename+marker, not the bare marker — critic-role.md's own
   # input-contract note mentions "(no hunks)" and is part of every prompt.
-  ! echo "$argv" | grep -qF "src/tracked.ts (no hunks)"
+  ! echo "$argv" | grep -qF "src/tracked.ts (no hunks)" || false
 }
 
 @test "flag ON annotates against the full scoped diff before prompt truncation" {
@@ -106,6 +106,6 @@ seed_phantom_and_real() {
 
   argv="$(stub_argv claude)"
   echo "$argv" | grep -qF "src/z-gated.ts"
-  ! echo "$argv" | grep -qF "src/z-gated.ts (no hunks)"
+  ! echo "$argv" | grep -qF "src/z-gated.ts (no hunks)" || false
   echo "$argv" | grep -qF "SHIPYARD: DIFF omitted"
 }

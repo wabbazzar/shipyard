@@ -466,7 +466,7 @@ finds() { local rule="$1"; shift; for line in "$@"; do put a.txt "$line"; git ad
   # Git itself names the branch it could not push; the scan does not.
   [ "$status" -ne 0 ]
   grep '^LEAK \[aws-key\]' <<<"$output"
-  ! grep '^LEAK' <<<"$output" | grep -q "$KEY"
+  ! grep '^LEAK' <<<"$output" | grep -q "$KEY" || false
   [ -z "$(on_remote)" ]
 }
 

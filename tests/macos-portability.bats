@@ -112,6 +112,21 @@ PY
   done
 }
 
+@test "the syntax gate names a line in a test that could never fail it" {
+  local repo="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$repo/scripts" "$repo/tests"
+  cp "$QUARTET_ROOT/scripts/check-syntax.sh" "$repo/scripts/"
+  git -C "$repo" init -q
+  printf '@test "x" {\n  ! grep -q secret log || false\n}\n' >"$repo/tests/good.bats"
+  run bash "$repo/scripts/check-syntax.sh"
+  [ "$status" -eq 0 ]
+  printf '@test "x" {\n  ! grep -q secret log\n  true\n}\n' >"$repo/tests/bad.bats"
+  run bash "$repo/scripts/check-syntax.sh"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"tests/bad.bats:2:"*"|| false"* && "$output" != *good.bats* ]]
+}
+
 @test "launchd interpreter parses every shipped shell entrypoint" {
   local entrypoint
   local entrypoints=(

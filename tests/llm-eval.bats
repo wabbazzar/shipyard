@@ -172,7 +172,7 @@ EOF
   grep -Fxq 'roles: [release, human]' "$SKILL"
   grep -Fxq 'kind: shared' "$SKILL"
   [ "$(wc -l <"$SKILL")" -lt 150 ]
-  ! grep -Eqi 'TODO|TBD|bopthere|bopbop|shredly|/home/' "$SKILL"
+  ! grep -Eqi 'TODO|TBD|bopthere|bopbop|shredly|/home/' "$SKILL" || false
 }
 
 @test "skill: says how cases are written, graded, repeated, compared and paid for" {
@@ -314,8 +314,8 @@ EOF
   release evalhook hook "$READ"
   [ "$status" -eq 0 ]
   [ "$(cat "$REPORT")" = '{"pass":true}' ]
-  ! grep -Fq 'LLM eval' "$NOTIFY_LOG"
-  ! grep -Fq '## LLM eval' "$SHIM_LOG/claude.argv"
+  ! grep -Fq 'LLM eval' "$NOTIFY_LOG" || false
+  ! grep -Fq '## LLM eval' "$SHIM_LOG/claude.argv" || false
   release evaldaily daily "$READ"
   [ "$(grep -Fc '## LLM eval' "$SHIM_LOG/claude.argv")" -eq 1 ]
 }
@@ -323,7 +323,7 @@ EOF
 @test "release: --check-config names the eval file only when one is set" {
   PROJ="$(make_fixture_project evalconfig can-merge-true.toml)"
   before="$(run_runner release "$PROJ" --check-config)"
-  ! grep -q llm_eval <<<"$before"
+  ! grep -q llm_eval <<<"$before" || false
   fixture_replace_in_place "$PROJ/.agents/config.toml" '^\[release\]$' "[release]
 $READ"
   after="$(run_runner release "$PROJ" --check-config)"

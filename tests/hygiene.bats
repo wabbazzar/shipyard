@@ -65,7 +65,7 @@ PY
   printf '# P\n\n## Before\nkeep-before\n\n## Worktree hygiene\nold wording, be tidy\n\n## After\nkeep-after\n' >"$P/CLAUDE.md"
   install >/dev/null 2>&1
   has_section "$P/CLAUDE.md"
-  ! grep -q 'old wording' "$P/CLAUDE.md"
+  ! grep -q 'old wording' "$P/CLAUDE.md" || false
   grep -Fxq 'keep-before' "$P/CLAUDE.md"
   grep -Fxq 'keep-after' "$P/CLAUDE.md"
   [ "$(grep -n '^## After' "$P/CLAUDE.md" | cut -d: -f1)" -gt "$(grep -n '^## Worktree hygiene' "$P/CLAUDE.md" | cut -d: -f1)" ]

@@ -281,7 +281,7 @@ esac'
       .work_id==$ticket and .outcome=="ok" and .commit_sha==$sha) and
     any(.[]; .event=="job.end" and .commit_sha==$sha)
   ' >/dev/null
-  ! events_json | grep -qE 'docs/tickets|secret-ticket-name|\.md|prompt|message|diff|filename|result|/tmp/'
+  ! events_json | grep -qE 'docs/tickets|secret-ticket-name|\.md|prompt|message|diff|filename|result|/tmp/' || false
 }
 
 @test "outcome lineage: ticket producer false and unset preserve exact legacy bytes" {

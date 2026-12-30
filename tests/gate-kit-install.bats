@@ -54,7 +54,7 @@ everything() { find "$P" -path "$P/.git/objects" -prune -o -type f -print -o -ty
   grep -q 'scripts/shipyard-gates.py ci' "$P/.github/workflows/shipyard-gates.yml"
   grep -q 'fetch-depth: 0' "$P/.github/workflows/shipyard-gates.yml"
   grep -qF 'branches: ["main"]' "$P/.github/workflows/shipyard-gates.yml"
-  ! grep -q '__' "$P/.github/workflows/shipyard-gates.yml"
+  ! grep -q '__' "$P/.github/workflows/shipyard-gates.yml" || false
   python3 "$SOURCE" -h >/dev/null
   inst --doctor; ok
   # What it installed passes its own strictest scan.

@@ -164,7 +164,7 @@ EOF
   P="$(make_fixture_project rc10)"
   run run_reconcile --project "$P" --dry-run
   [ "$status" -eq 0 ]
-  ! grep -q "skills" "$P/.git/info/exclude" 2>/dev/null
+  ! grep -q "skills" "$P/.git/info/exclude" 2>/dev/null || false
   [ ! -e "$P/.claude/skills" ]
 
   local one; one="$(generic_skills | awk '{print $1}')"
@@ -172,7 +172,7 @@ EOF
   ln -s "$QUARTET_ROOT/skills/$one" "$P/.claude/skills/$one"
   git -C "$P" add ".claude/skills/$one" && git -C "$P" commit -qm "track link"
   run_reconcile --project "$P" >/dev/null
-  ! grep -qx "/.claude/skills/$one" "$P/.git/info/exclude"
+  ! grep -qx "/.claude/skills/$one" "$P/.git/info/exclude" || false
   git -C "$P" ls-files --error-unmatch ".claude/skills/$one" >/dev/null
 }
 

@@ -151,7 +151,7 @@ PY
 
   run_doctor
   [ "$status" -eq 0 ]
-  ! grep -Fq 'agents/lib/rules-memory.py status' "$SHIM_LOG/python3.argv"
+  ! grep -Fq 'agents/lib/rules-memory.py status' "$SHIM_LOG/python3.argv" || false
 
   enable_doctor_memory
   run_doctor

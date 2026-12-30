@@ -124,7 +124,7 @@ PY
   first="$(manifest_digest "$unit")"
   [ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$unit")" = "644" ]
   grep -Fxq "WorkingDirectory=$QUARTET_ROOT" "$unit"
-  ! grep -Fq 'WorkingDirectory="' "$unit"
+  ! grep -Fq 'WorkingDirectory="' "$unit" || false
   grep -Fq 'ExecStart=' "$unit"
   grep -Fq -- '--host 127.0.0.1 --port 8766' "$unit"
   grep -Fq "Environment=\"QUARTET_EVENTS_DIR=$EVENTS_DIR\"" "$unit"
@@ -133,7 +133,7 @@ PY
   grep -Fq 'root / "dashboard" / "operator.py",' "$INSTALLER"
   grep -Fxq "StandardOutput=append:$LOG_DIR/dashboard.log" "$unit"
   grep -Fxq "StandardError=append:$LOG_DIR/dashboard.err.log" "$unit"
-  ! grep -Fq 'StandardOutput="' "$unit"
+  ! grep -Fq 'StandardOutput="' "$unit" || false
 
   run dashboard --install
   [ "$status" -eq 0 ]
@@ -326,7 +326,7 @@ EOF
   [ "$(crew_digest)" = "$crew_before" ]
   [ "$(cksum "$EVENTS_DIR/keep.jsonl")" = "$event_before" ]
   [ "$(cksum "$LOG_DIR/dashboard.log" "$LOG_DIR/dashboard.err.log")" = "$logs_before" ]
-  ! grep -q 'fixture-' "$SHIM_LOG/systemctl.argv"
+  ! grep -q 'fixture-' "$SHIM_LOG/systemctl.argv" || false
   [[ "$output" == *"leave in place: events="* ]]
   echo "crew_before=$crew_before"
   echo "crew_after=$(crew_digest)"
@@ -370,9 +370,9 @@ EOF
   run dashboard --install
   [ "$status" -eq 0 ]
   unit="$SYSTEMD_DIR/shipyard-dashboard.service"
-  ! grep -Fq -- '--work-root' "$unit"
-  ! grep -Fq -- '--actions' "$unit"
-  ! grep -Fq 'SHIPYARD_DASHBOARD_ACTIONS' "$unit"
+  ! grep -Fq -- '--work-root' "$unit" || false
+  ! grep -Fq -- '--actions' "$unit" || false
+  ! grep -Fq 'SHIPYARD_DASHBOARD_ACTIONS' "$unit" || false
   [ ! -e "$SYSTEMD_DIR/shipyard-work-queue.service" ]
   [ ! -e "$SYSTEMD_DIR/shipyard-work-queue.timer" ]
 }
@@ -394,7 +394,7 @@ EOF
   run dashboard --install --no-actions
   [ "$status" -eq 0 ]
   grep -Fq -- "--work-root \"$fleet\"" "$unit"
-  ! grep -Fq 'SHIPYARD_DASHBOARD_ACTIONS' "$unit"
+  ! grep -Fq 'SHIPYARD_DASHBOARD_ACTIONS' "$unit" || false
 }
 
 @test "--work-queue installs a five-minute timer with the knobs it was given" {
@@ -442,7 +442,7 @@ EOF
     grep -Fq SHIPYARD_DASHBOARD_ON_DEMAND "$unit"
     "$install" --doctor
     "$install" --install --keep-warm
-    ! grep -Fq SHIPYARD_DASHBOARD_ON_DEMAND "$unit"
+    ! grep -Fq SHIPYARD_DASHBOARD_ON_DEMAND "$unit" || false
   done
 }
 

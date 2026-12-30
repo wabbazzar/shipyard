@@ -81,7 +81,7 @@ sync() { env DECK_MIRROR_DIR="$MIRROR" QUARTET_DIR="$SRC" bash "$SCRIPT" "${1:-$
   run bash -c "git -C '$MIRROR' show --name-only --format= HEAD | grep -v -e '^writing/the-shipyard/' -e '^\$' | wc -l"
   [ "$output" -eq 0 ]
   run git -C "$MIRROR" log -1 --format=%B
-  ! printf '%s' "$output" | grep -qiE 'co-authored-by|claude|generated with'
+  ! printf '%s' "$output" | grep -qiE 'co-authored-by|claude|generated with' || false
 }
 
 @test "idempotent: a second cascade makes no new commit (exit 3)" {
@@ -101,7 +101,7 @@ sync() { env DECK_MIRROR_DIR="$MIRROR" QUARTET_DIR="$SRC" bash "$SCRIPT" "${1:-$
   printf '\nDIRTY-WORKTREE\n' >>"$SRC/docs/index.html"
   run sync
   [ "$status" -eq 0 ]
-  ! grep -q DIRTY-WORKTREE "$MIRROR/writing/the-shipyard/index.html"
+  ! grep -q DIRTY-WORKTREE "$MIRROR/writing/the-shipyard/index.html" || false
 }
 
 @test "determinism guard: a missing transform target aborts (exit 2)" {

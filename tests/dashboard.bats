@@ -279,7 +279,7 @@ install_dashboard_fixture() {
   jq -e '.error.code == "invalid_host"' "$body" >/dev/null
   grep -Fqi 'Cache-Control: no-store' "$headers"
   grep -Fqi 'X-Content-Type-Options: nosniff' "$headers"
-  ! grep -Fqi 'Access-Control-Allow-Origin:' "$headers"
+  ! grep -Fqi 'Access-Control-Allow-Origin:' "$headers" || false
 
   code="$(curl --silent --show-error -o "$body" -w '%{http_code}' \
     -X POST "http://127.0.0.1:$DASH_PORT/api/events")"

@@ -58,7 +58,7 @@ explained() { events_json | jq -c 'select(.event=="design.proposal.explained")';
   run run_design "$P"
   [ "$status" -eq 0 ]
   [ "$(claude_calls)" = "1" ]
-  ! grep -q 'plain-language explanation' "$REPLIES/prompt.1"
+  ! grep -q 'plain-language explanation' "$REPLIES/prompt.1" || false
   RF="$P/tmp/expoff-mentat-result.json"
   [ "$(jq -r '.proposals[0] | has("explain")' "$RF")" = "false" ]
   [ -z "$(explained)" ]

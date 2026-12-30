@@ -135,7 +135,7 @@ EOF
   grep -qF 'root_ebs = {"Encrypted": True}' "$SPECIALIST_PROMPT"
   grep -qF 'src/judgify/iam.py' "$SPECIALIST_PROMPT"
   grep -qF '"kms:Decrypt", "kms:DescribeKey"' "$SPECIALIST_PROMPT"
-  ! grep -qF 'UNRELATED_PLATFORM_POLICY_CHANGE' "$SPECIALIST_PROMPT"
+  ! grep -qF 'UNRELATED_PLATFORM_POLICY_CHANGE' "$SPECIALIST_PROMPT" || false
 
   findings="$P/tmp/critic-findings-s1"
   grep -qF 'block|docs/tickets/pending/t48.md|External infrastructure escalation lacks the required local source/destination KMS launch matrix.' "$findings"

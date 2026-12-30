@@ -69,7 +69,7 @@ docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 bash scripts/run-tests.sh        # full suite, ~4 min, no network/LLM (PATH shims); one file: bats tests/x.bats
 bash scripts/leak-check.sh       # no owner/machine-specific data (also a pre-commit hook)
 bash scripts/check-deck-fresh.sh # docs/shipyard-data.json regenerates byte-identical
-bash scripts/check-syntax.sh     # every tracked shell and Python file parses
+bash scripts/check-syntax.sh     # every shell and Python file parses, no test line that bats ignores
 node scripts/check-deck-render.mjs   # optional; exit 3 = playwright absent, not a failure
 ```
 

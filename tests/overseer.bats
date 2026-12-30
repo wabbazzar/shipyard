@@ -77,11 +77,11 @@ has_systemd_exit_status() {
   has_systemd_exit_status 'Main processes terminated with: code=exited/status=1' 1
   has_systemd_exit_status 'Main processes terminated with: code=exited, status=0/SUCCESS' 0
   has_systemd_exit_status 'Main processes terminated with: code=exited, status=1/FAILURE' 1
-  ! has_systemd_exit_status 'Main processes terminated with: code=exited/status=1' 0
-  ! has_systemd_exit_status 'Main processes terminated with: code=exited, status=1/FAILURE' 0
-  ! has_systemd_exit_status 'Main processes terminated with: code=exited, status=0/SUCCESS' 1
-  ! has_systemd_exit_status 'Main processes terminated with: code=killed, status=1/HUP' 1
-  ! has_systemd_exit_status 'Main processes terminated with: code=exited/status=10' 1
+  ! has_systemd_exit_status 'Main processes terminated with: code=exited/status=1' 0 || false
+  ! has_systemd_exit_status 'Main processes terminated with: code=exited, status=1/FAILURE' 0 || false
+  ! has_systemd_exit_status 'Main processes terminated with: code=exited, status=0/SUCCESS' 1 || false
+  ! has_systemd_exit_status 'Main processes terminated with: code=killed, status=1/HUP' 1 || false
+  ! has_systemd_exit_status 'Main processes terminated with: code=exited/status=10' 1 || false
 }
 
 @test "--check-config lists only autonomous repos" {
@@ -90,7 +90,7 @@ has_systemd_exit_status() {
   [ "$status" -eq 0 ]
   echo "$output" | grep -q "/alpha$"
   echo "$output" | grep -q "/gamma$"
-  ! echo "$output" | grep -q "/beta$"
+  ! echo "$output" | grep -q "/beta$" || false
 }
 
 @test "healthy crew: overseer.assessed status=ok and NO notification" {
@@ -188,7 +188,7 @@ Co-authored-by: alpha-chronicler <noreply@anthropic.com>"
   # git <=2.43 renders a zero offset as "+00:00" and git >=2.54 renders it as
   # "Z", so this assertion passed locally and failed in CI for days. The runner
   # pins an explicit strftime format instead; keep it that way.
-  ! grep -q 'iso-strict-local' "$QUARTET_ROOT/agents/overseer/runner.sh"
+  ! grep -q 'iso-strict-local' "$QUARTET_ROOT/agents/overseer/runner.sh" || false
   # ...and the Co-authored-by trailer so a scribe/build commit ties to its role.
   stub_argv claude | grep -q "alpha-chronicler"
 }

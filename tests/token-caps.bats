@@ -244,8 +244,8 @@ printf '%s' '{\"result\":\"PRIVATE_MESSAGE\",\"usage\":{\"input_tokens\":3,\"out
 
   run run_runner build "$p" --mode live
   [ "$status" -eq 0 ]
-  ! events_json | jq -e 'select(.event=="build.work.outcome")' >/dev/null
-  ! events_json | grep -qE 'PRIVATE_UPSTREAM|PRIVATE_RESULT_BODY|PRIVATE_MESSAGE|\.\./'
+  ! events_json | jq -e 'select(.event=="build.work.outcome")' >/dev/null || false
+  ! events_json | grep -qE 'PRIVATE_UPSTREAM|PRIVATE_RESULT_BODY|PRIVATE_MESSAGE|\.\./' || false
 }
 
 @test "outcome lineage: malformed token classes are omitted rather than stringified" {
@@ -264,7 +264,7 @@ printf '%s' '{\"result\":\"done\",\"usage\":{\"input_tokens\":7,\"cache_read_inp
     .tokens==12 and .input_tokens==7 and .output_tokens==5
     and has("cache_read_tokens") == false
   ' >/dev/null
-  ! events_json | grep -q 'PRIVATE_TOKEN'
+  ! events_json | grep -q 'PRIVATE_TOKEN' || false
 }
 
 @test "tokens: release job.end carries real usage" {

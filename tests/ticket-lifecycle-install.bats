@@ -49,7 +49,7 @@ run_doctor_on() {
   echo "$output" | grep -q "would create: $PROJ/docs/tickets/freezer"
   echo "$output" | grep -q "lifecycle_dirs = true"
   [ ! -d "$PROJ/docs/tickets" ]
-  ! grep -q "write_ticket" "$CFG"
+  ! grep -q "write_ticket" "$CFG" || false
 }
 
 @test "real run creates the three folders and writes lifecycle_dirs = true" {
@@ -99,7 +99,7 @@ TOML
   [ "$status" -eq 0 ]
   echo "$output" | grep -q "NOTICE"
   echo "$output" | grep -qi "migration"
-  ! grep -q "lifecycle_dirs" "$CFG"
+  ! grep -q "lifecycle_dirs" "$CFG" || false
   grep -qE '^ticket_dir[[:space:]]*=[[:space:]]*"backlog"' "$CFG"
   grep -qE '^archive_dir[[:space:]]*=[[:space:]]*"archive"' "$CFG"
   [ ! -d "$PROJ/docs/tickets/pending" ]
@@ -144,5 +144,5 @@ TOML
   mkdir -p "$PROJ/docs/tickets"
   printf '# t\n\n- **Status:** built + verified\n' > "$PROJ/docs/tickets/flat.md"
   run_doctor_on "$PROJ"
-  ! echo "$output" | grep -q "DOCTOR lifecycle:"
+  ! echo "$output" | grep -q "DOCTOR lifecycle:" || false
 }

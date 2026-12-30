@@ -41,5 +41,5 @@ TMPL="agents/specialist/decision-log.template.md"
   echo "$output" | grep -qF "<placeholder>"
   # and must NOT leak an absolute home path (leak-check enforces repo-wide;
   # this pins the intent locally)
-  ! echo "$output" | grep -qE "/home/[a-z]"
+  ! echo "$output" | grep -qE "/home/[a-z]" || false
 }

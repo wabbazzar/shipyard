@@ -65,11 +65,11 @@ pause_project() {
   echo "$output"
   [ "$status" -eq 1 ]
   grep -q '^DOCTOR paused: .*still enabled while \[install\] paused = true' <<<"$output"
-  ! grep -q "^DOCTOR unit:" <<<"$output"      # missing/disabled is NOT drift when paused
+  ! grep -q "^DOCTOR unit:" <<<"$output" || false      # missing/disabled is NOT drift when paused
 
   for t in "$UNITS"/pausedp-*.timer; do : >"$t.disabled"; done
   run_doctor
   echo "$output"
   [ "$status" -eq 0 ]
-  ! grep -q '^DOCTOR ' <<<"$output"
+  ! grep -q '^DOCTOR ' <<<"$output" || false
 }

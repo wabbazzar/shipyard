@@ -94,7 +94,7 @@ no_crew_tools_path() {
   grep -Fxq 'level = 1' "$P/.agents/config.toml"
   [ -f "$P/.agents/gates.md" ]
   [ -L "$P/.claude/skills/bugfix" ]
-  ! grep -q '^\[names\]' "$P/.agents/config.toml"
+  ! grep -q '^\[names\]' "$P/.agents/config.toml" || false
   [ -z "$(crew_timers)" ]
   [[ "$output" != *"not shipped yet"* ]]
   run env PATH="$tools" QUARTET_DIR="$QUARTET_ROOT" "$tools/bash" "$QUARTET_ROOT/install.sh" --project "$P" --doctor
@@ -327,9 +327,9 @@ no_crew_tools_path() {
     inst --level 3 --wire-shoulder; ok
     ls "$RUNNING" | grep -q 'lvl-release-watch'
     inst --level 1; ok
-    ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
+    ! ls "$RUNNING" "$UNITS" | grep 'lvl-' || false
     [ ! -e "$P/.agents/shoulder.env" ]
-    ! grep -rq critic-queue "$P/.claude" --include='settings*.json'
+    ! grep -rq critic-queue "$P/.claude" --include='settings*.json' || false
     inst --doctor; ok
   done
 }
@@ -350,7 +350,7 @@ no_crew_tools_path() {
     [ "$(ls "$RUNNING" | grep -c -- '-watch')" -eq 1 ]
     inst --theme plain; ok
     inst --level 1; ok
-    ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
+    ! ls "$RUNNING" "$UNITS" | grep 'lvl-' || false
     inst --doctor; ok
   done
 }
@@ -373,8 +373,8 @@ no_crew_tools_path() {
   crew_project
   inst --level 3 --wire-shoulder; ok
   inst --uninstall; ok
-  ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
-  ! grep -rq critic-queue "$P/.claude" --include='settings*.json'
+  ! ls "$RUNNING" "$UNITS" | grep 'lvl-' || false
+  ! grep -rq critic-queue "$P/.claude" --include='settings*.json' || false
   [[ "$output" == *"install.sh --project $P --wire-shoulder)"* ]]
   inst --wire-shoulder; ok
   ls "$RUNNING" | grep -q 'lvl-release-watch'
@@ -451,7 +451,7 @@ no_crew_tools_path() {
   printf '\n[shoulder]\nharnesses = ["codex", "claude"]\n' >>"$P/.agents/config.toml"
   inst --level 3 --wire-shoulder; ok
   inst --level 1; ok
-  ! grep -rq critic-queue "$P/.claude" --include='settings*.json'
+  ! grep -rq critic-queue "$P/.claude" --include='settings*.json' || false
 
   # Beside an entry of the project's own, and in the file that is no longer
   # the one a new hook would go to.
@@ -519,7 +519,7 @@ no_crew_tools_path() {
 @test "exit 3 does not count as a failed job where a level is set" {
   crew_project
   inst; ok
-  ! grep -q SuccessExitStatus "$UNITS/lvl-build.service"
+  ! grep -q SuccessExitStatus "$UNITS/lvl-build.service" || false
   inst --level 4; ok
   grep -Fxq 'SuccessExitStatus=3' "$UNITS/lvl-build.service"
 }
@@ -589,7 +589,7 @@ no_crew_tools_path() {
     inst --level 5; ok
     ls "$RUNNING" | grep -q 'lvl-build'
     inst --level 1; ok
-    ! ls "$RUNNING" "$UNITS" | grep 'lvl-'
+    ! ls "$RUNNING" "$UNITS" | grep 'lvl-' || false
   done
 }
 
@@ -748,7 +748,8 @@ exec $(command -v cat) \"\$@\""
         reconcile) run bash "$QUARTET_ROOT/scripts/reconcile-skills.sh" --project "$P" ;;
       esac
       ok
-      [ ! -e "$P/$other/skills/feature" ] && [ ! -L "$P/$other/skills/feature" ]
+      [ ! -e "$P/$other/skills/feature" ]
+      [ ! -L "$P/$other/skills/feature" ]
       grep -Fxq mine "$P/$own/skills/feature/SKILL.md"
       inst --doctor; ok
     done

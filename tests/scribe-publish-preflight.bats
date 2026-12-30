@@ -78,7 +78,7 @@ job_end() { events_json | jq -c 'select(.event=="job.end")' | tail -1; }
   # No branch pushed, no PR, the human commit is not published.
   [ "$(git -C "$P" ls-remote origin 'refs/heads/scribe/*' | wc -l | tr -d ' ')" = "0" ]
   [ "$(git -C "$P" ls-remote origin refs/heads/main | cut -f1)" = "$origin_before" ]
-  ! grep -q 'pr create' "$SHIM_LOG/gh.argv" 2>/dev/null
+  ! grep -q 'pr create' "$SHIM_LOG/gh.argv" 2>/dev/null || false
 }
 
 # --- the tree is left as clean as it was found -------------------------------

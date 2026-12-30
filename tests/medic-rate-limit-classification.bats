@@ -102,7 +102,7 @@ assert_rate_limit_skip() {
   [ ! -e "$MENTAT_RESULT" ]
   [ "$(stub_calls build-runner)" -eq 0 ]
   [ "$(stub_calls sleep)" -eq 0 ]
-  ! stub_argv systemctl | grep -q 'restart'
+  ! stub_argv systemctl | grep -q 'restart' || false
 }
 
 assert_infra_escalation() {
@@ -127,7 +127,7 @@ assert_infra_escalation() {
   [ ! -e "$MENTAT_RESULT" ]
   [ "$(stub_calls build-runner)" -eq 0 ]
   [ "$(stub_calls sleep)" -eq 0 ]
-  ! stub_argv systemctl | grep -q 'restart'
+  ! stub_argv systemctl | grep -q 'restart' || false
 }
 
 assert_regression_escalation() {
@@ -154,7 +154,7 @@ assert_regression_escalation() {
     "$project/tmp/medic-state.json")" -eq 1 ]
   [ "$(stub_calls build-runner)" -eq 0 ]
   [ "$(stub_calls sleep)" -eq 0 ]
-  ! stub_argv systemctl | grep -q 'restart'
+  ! stub_argv systemctl | grep -q 'restart' || false
 }
 
 @test "weekly Claude limit true rewrites Claude weekly-limit outage to rate_limit skip" {

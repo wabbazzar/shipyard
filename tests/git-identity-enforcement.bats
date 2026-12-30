@@ -939,8 +939,8 @@ refs/heads/new-ref $new_sha refs/heads/new-ref $zero"
 
   [ "$status" -eq 2 ]
   [[ "$output" == *"effective user.name does not match project_owner"* ]]
-  ! git -C "$project" config --local shipyard.identityEmail >/dev/null
-  ! git -C "$project" config --local core.hooksPath >/dev/null
+  ! git -C "$project" config --local shipyard.identityEmail >/dev/null || false
+  ! git -C "$project" config --local core.hooksPath >/dev/null || false
   assert_addresses_redacted
 }
 
@@ -998,8 +998,8 @@ refs/heads/new-ref $new_sha refs/heads/new-ref $zero"
   [ "$status" -eq 0 ]
   after="$(sha256sum "$project/.git/config")"
   [ "$before" = "$after" ]
-  ! git -C "$project" config --local shipyard.identityEmail >/dev/null
-  ! git -C "$project" config --local core.hooksPath >/dev/null
+  ! git -C "$project" config --local shipyard.identityEmail >/dev/null || false
+  ! git -C "$project" config --local core.hooksPath >/dev/null || false
   [[ "$output" != *"git identity"* ]]
 }
 
@@ -1008,7 +1008,7 @@ refs/heads/new-ref $new_sha refs/heads/new-ref $zero"
   grep -Fq 'BASE_SHA: ${{ github.event.pull_request.base.sha }}' "$WORKFLOW"
   grep -Fq 'PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}' "$WORKFLOW"
   grep -Fq 'TARGET_REF: ${{ github.ref }}' "$WORKFLOW"
-  ! grep -Fq 'GITHUB_REF_NAME:' "$WORKFLOW"
+  ! grep -Fq 'GITHUB_REF_NAME:' "$WORKFLOW" || false
   grep -Fq 'run: bash scripts/check-git-identity-ci.sh --project .' "$WORKFLOW"
   grep -Fq -- '--range "$BASE_SHA..$PR_HEAD_SHA"' "$CI_CHECKER"
   grep -Fq -- '--all "$HEAD_SHA"' "$CI_CHECKER"
@@ -1016,7 +1016,7 @@ refs/heads/new-ref $new_sha refs/heads/new-ref $zero"
 
 @test "git identity: workflow fails closed on missing variable event SHA history or policy" {
   grep -Fq 'SHIPYARD_IDENTITY_EMAIL: ${{ secrets.SHIPYARD_IDENTITY_EMAIL }}' "$WORKFLOW"
-  ! grep -Fq 'vars.SHIPYARD_IDENTITY_EMAIL' "$WORKFLOW"
+  ! grep -Fq 'vars.SHIPYARD_IDENTITY_EMAIL' "$WORKFLOW" || false
   grep -Fq 'identity email variable is missing' "$CI_CHECKER"
   grep -Fq 'pull request identity range is missing' "$CI_CHECKER"
   grep -Fq 'main identity revision is missing' "$CI_CHECKER"

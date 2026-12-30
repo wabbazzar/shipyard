@@ -49,7 +49,7 @@ setup() {
 
   [ "$status" -eq 0 ]
   events_json | jq -e 'select(.event=="build.skipped" and .reason=="budget")' >/dev/null
-  ! events_json | jq -e 'select(.event=="job.end" and .reason=="dirty")' >/dev/null
+  ! events_json | jq -e 'select(.event=="job.end" and .reason=="dirty")' >/dev/null || false
 }
 
 @test "build: a skill link resolving outside Shipyard remains dirty" {
@@ -87,5 +87,5 @@ setup() {
 
   [ "$status" -eq 0 ]
   events_json | jq -e 'select(.event=="build.skipped" and .reason=="budget")' >/dev/null
-  ! events_json | jq -e 'select(.event=="job.end" and .reason=="dirty")' >/dev/null
+  ! events_json | jq -e 'select(.event=="job.end" and .reason=="dirty")' >/dev/null || false
 }

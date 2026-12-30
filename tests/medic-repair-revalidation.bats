@@ -194,7 +194,8 @@ seed_backlog() { # undated rows as written before created_at / the unit key exis
 @test "audit/timeouts: ruling on one row covers its same-unit siblings; they never surface" {
   a="$(mentat_merge_proposal "$RES" proj 2026-11-07T10:23:07Z "$(prop 'e2eIsolated gate timed out (exit 124)' release)" "$DEC")"
   b="$(mentat_merge_proposal "$RES" proj 2026-11-08T00:00:19Z "$(prop 'proj-proctor failed: e2eIsolated timed out; 7 specs failed')" "$DEC")"
-  [ -n "$a" ] && [ -n "$b" ]
+  [ -n "$a" ]
+  [ -n "$b" ]
   decide "$a" deny 2026-12-06T17:18:07.000Z
 
   run retire

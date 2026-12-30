@@ -169,5 +169,5 @@ JSON
   printf '%s\n' "$output"
   [ "$status" -ne 0 ]
   [[ "$output" == *"deck-complete: GAP rogue: missing from GENERIC_SKILLS"* ]]
-  ! git -C "$ROOT" rev-parse --verify HEAD >/dev/null 2>&1
+  ! git -C "$ROOT" rev-parse --verify HEAD >/dev/null 2>&1 || false
 }

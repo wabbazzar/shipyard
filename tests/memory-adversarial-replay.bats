@@ -81,7 +81,7 @@ jq -nc --arg result "$result" "{type:\"result\",result:\$result,usage:{input_tok
   printf '\n[memory]\nmode = "required"\nledger = ".agents/rules-ledger.jsonl"\n' \
     >>"$P/.agents/config.toml"
   seed_earlier_incidents "$P"
-  ! grep -q 'FINAL-RACE' "$P/.agents/rules-ledger.jsonl"
+  ! grep -q 'FINAL-RACE' "$P/.agents/rules-ledger.jsonl" || false
   stub_replay_reviewers
 
   mkdir -p "$P/src"

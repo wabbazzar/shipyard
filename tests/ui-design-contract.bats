@@ -47,14 +47,12 @@ setup() {
 
 @test "skill stays independent of providers, plugins, models, and named tools" {
   [ -f "$SKILL" ]
-  ! grep -Eqi \
-    'anthropic|claude|openai|codex|gemini|frontend-design|plugin|provider|model|figma|playwright|puppeteer|screenshot tool' \
-    "$SKILL"
+  ! grep -Eqi 'anthropic|claude|openai|codex|gemini|frontend-design|plugin|provider|model|figma|playwright|puppeteer|screenshot tool' "$SKILL" || false
 }
 
 @test "deferred naming-consistency policy is not smuggled into v1" {
   [ -f "$SKILL" ]
-  ! grep -Eqi 'label[- ]family|naming[- ]consistency' "$SKILL"
+  ! grep -Eqi 'label[- ]family|naming[- ]consistency' "$SKILL" || false
 }
 
 @test "feature routes UI-shaped design intent through ui-design before write-ticket" {
@@ -62,7 +60,7 @@ setup() {
   grep -Fq '`ui-design` skill before handing the scope to `write-ticket`.' "$FEATURE"
   grep -Fq 'Carry its design thesis into the design-intent acceptance criteria.' "$FEATURE"
   grep -Fq '**Skipping `ui-design` for a UI-shaped feature.**' "$FEATURE"
-  ! grep -q 'new-spec' "$FEATURE"
+  ! grep -q 'new-spec' "$FEATURE" || false
 }
 
 @test "write-ticket consults ui-design for UI acceptance and design thesis" {

@@ -406,7 +406,8 @@ jq -nc --arg result "$result" "{type:\"result\",result:\$result,usage:{input_tok
   [ "$elapsed" -lt 18 ]
   [ "$(wc -l <"$DEADLINE_CALLS" | tr -d ' ')" = "2" ]
   first="$(sed -n '1p' "$DEADLINE_CALLS")"; second="$(sed -n '2p' "$DEADLINE_CALLS")"
-  [ "$first" -le 8 ] && [ "$second" -lt "$first" ]
+  [ "$first" -le 8 ]
+  [ "$second" -lt "$first" ]
   [ -s "$P/tmp/critic-queue-s1" ]
   [ "$(stub_calls claude-note)" = "0" ]
 }

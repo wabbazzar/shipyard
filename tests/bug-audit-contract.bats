@@ -20,7 +20,7 @@ says() { tr -s '[:space:]' ' ' <"$1" | grep -Fiq -- "$2"; }
 
 @test "the skill stays under 150 lines and names no project" {
   [ "$(wc -l <"$SKILL")" -lt 150 ]
-  ! grep -Eqi 'TODO|TBD|bopthere|shredly|/home/' "$SKILL"
+  ! grep -Eqi 'TODO|TBD|bopthere|shredly|/home/' "$SKILL" || false
 }
 
 @test "an audit changes no code and never writes to live data" {

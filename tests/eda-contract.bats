@@ -25,8 +25,8 @@ setup() {
 @test "entrypoint is finished, neutral, and routes one focused method reference" {
   [ -f "$METHODS" ]
   grep -Fq '[references/methods.md](references/methods.md)' "$SKILL"
-  ! grep -Eqi 'TODO|TBD|placeholder|Maydown|Aurora|FPY|Streamlit' "$SKILL" "$METHODS"
-  ! grep -Eqi 'always use (linear regression|a decision tree)|must use (linear regression|a decision tree)' "$SKILL" "$METHODS"
+  ! grep -Eqi 'TODO|TBD|placeholder|Maydown|Aurora|FPY|Streamlit' "$SKILL" "$METHODS" || false
+  ! grep -Eqi 'always use (linear regression|a decision tree)|must use (linear regression|a decision tree)' "$SKILL" "$METHODS" || false
 }
 
 @test "workflow starts with a declared question and reproducibility record" {

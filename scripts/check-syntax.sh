@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# check-syntax.sh — every tracked shell and Python file parses. CI and people run
-# this one command, so a new folder is covered without editing a list.
-# Exit 0 all parse, 1 at least one does not.
+# check-syntax.sh — every tracked shell and Python file parses, and no test has a
+# line that could never fail it. CI and people run this one command, so a new
+# folder is covered without editing a list.
+# Exit 0 all is well, 1 something is not.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
@@ -23,6 +24,12 @@ for path in sys.stdin.read().split("\n"):
     try: ast.parse(open(path, encoding="utf-8").read(), path)
     except (SyntaxError, OSError) as error: print(error, file=sys.stderr); bad = 1
 sys.exit(bad)' || bad=1
+
+# bats ignores a `! command` that fails, unless it is the last one of its test.
+if git grep -nE --untracked '^[[:space:]]*! ' -- 'tests/*.bats' 'tests/*.bash' | grep -vF '||' >&2; then
+  echo "syntax: bats ignores these lines. Write: ! command || false" >&2
+  bad=1
+fi
 
 [ "$bad" = "0" ] && echo "syntax: $shell shell files and every Python file parse"
 exit "$bad"

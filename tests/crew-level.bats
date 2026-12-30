@@ -277,7 +277,7 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
   grep -qF "$REPORT_ONLY_LINE" "$SHIM_LOG/claude.argv"
   # The reply format has to come last, or models answer with prose.
   tail -n 1 "$SHIM_LOG/claude.argv" | grep -qvF "describe the fix"
-  ! grep -A 200 "RESPONSE CONTRACT" "$SHIM_LOG/claude.argv" | grep -qF "$REPORT_ONLY_LINE"
+  ! grep -A 200 "RESPONSE CONTRACT" "$SHIM_LOG/claude.argv" | grep -qF "$REPORT_ONLY_LINE" || false
 
   # A config that does not load must not take the level away.
   cp "$P/.agents/config.toml" "$BATS_TEST_TMPDIR/good.toml"

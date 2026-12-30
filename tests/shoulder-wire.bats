@@ -294,8 +294,7 @@ EOF
 
   run _install_project "$P"
   [ "$status" -eq 0 ]
-  ! grep -q '/legacy/watch' \
-    "$HOME/.config/systemd/user/shplegacy-release-watch.service"
+  ! grep -q '/legacy/watch' "$HOME/.config/systemd/user/shplegacy-release-watch.service" || false
   grep -q '^--user daemon-reload$' "$SHIM_LOG/systemctl.argv"
   grep -q '^--user try-restart shplegacy-release-watch.service$' \
     "$SHIM_LOG/systemctl.argv"

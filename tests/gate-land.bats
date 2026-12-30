@@ -764,7 +764,8 @@ rename() { git branch -q -m main "$1"; git -C "$O" branch -q -m main "$1"; git -
 
 @test "a trunk called master is protected, and land reaches it, before git knows origin/HEAD" {
   rename master
-  ! git rev-parse -q --verify refs/remotes/origin/HEAD
+  git remote set-head origin --delete || true # git 2.48 and later learn it with a fetch
+  ! git rev-parse -q --verify refs/remotes/origin/HEAD || false
   commit "straight to the trunk"
   run git push origin master
   echo "$output"

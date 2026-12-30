@@ -23,7 +23,7 @@ STUB
   [ "$(sed -n '2p' "$OSASCRIPT_ARGS")" = 'Shipyard "alert"' ]
   [ "$(sed -n '3p' "$OSASCRIPT_ARGS")" = 'body with $shell and \slashes' ]
   grep -q 'display notification (item 2 of argv)' "$OSASCRIPT_STDIN"
-  ! grep -q 'Shipyard' "$OSASCRIPT_STDIN"
+  ! grep -q 'Shipyard' "$OSASCRIPT_STDIN" || false
 }
 
 @test "macOS notifier check mode validates osascript without displaying" {
@@ -31,5 +31,5 @@ STUB
   [ "$status" -eq 0 ]
   [ "$(sed -n '1p' "$OSASCRIPT_ARGS")" = "-" ]
   grep -q 'notify-macos: ready' "$OSASCRIPT_STDIN"
-  ! grep -q 'display notification' "$OSASCRIPT_STDIN"
+  ! grep -q 'display notification' "$OSASCRIPT_STDIN" || false
 }

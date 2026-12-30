@@ -134,7 +134,8 @@ TOML
 
   export CURL_CODE=000; run_medic_scan "$p"
   iid="$(jq -r '.incident_units | keys[0]' "$p/tmp/medic-state.json")"
-  [ -n "$iid" ] && [ "$iid" != "null" ]
+  [ -n "$iid" ]
+  [ "$iid" != "null" ]
   [ -z "$(resolved)" ]
   # scans are minutes apart; the fixture's two run within one second
   tmp="$(mktemp)"; jq --arg i "$iid" --arg t "$(python3 -c 'from datetime import datetime,timedelta,timezone as z;print((datetime.now(z.utc)-timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" '.incident_units[$i].at = $t' \

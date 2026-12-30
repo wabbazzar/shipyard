@@ -61,7 +61,7 @@ install_project() {
   run install_project
   [ "$status" -eq 0 ]
   grep -q -- '--codex-runtime-hook ' "$CODEX_HOME/config.toml"
-  ! grep -q -- '--codex-runtime-hook-scoped' "$CODEX_HOME/config.toml"
+  ! grep -q -- '--codex-runtime-hook-scoped' "$CODEX_HOME/config.toml" || false
   jq -e --arg q \
     "CRITIC_QUEUE_NAMESPACE=claude CRITIC_AUTHOR_HARNESS=claude /bin/bash $QUARTET_ROOT/agents/release/critic-queue.sh" \
     'any(.hooks.PostToolUse[]?.hooks[]?; .command == $q)' \

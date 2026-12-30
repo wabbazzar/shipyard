@@ -312,7 +312,7 @@ EOF
   [ "$(jq -r '.e2eIsolated.status' "$public")" = "completed" ]
   [ "$(jq -r '.e2eIsolated.pass' "$public")" = "true" ]
   [ "$(jq -r '.incomplete // false' "$public")" = "false" ]
-  ! jq -e '.errors[]? | startswith("run-in-progress")' "$public"
+  ! jq -e '.errors[]? | startswith("run-in-progress")' "$public" || false
   [ "$(jq -r '.pass' "$public")" = "true" ]
   [ "$(job_end | jq -r '.status')" = "ok" ]
   [ "$(job_end | jq -r '.exit_code')" -eq 0 ]
@@ -330,7 +330,7 @@ EOF
   [ "$(jq -r '.e2eIsolated.pass' "$public")" = "true" ]
   [ "$(jq -r '.incomplete // false' "$public")" = "false" ]
   [ "$(jq -r '.pass' "$public")" = "false" ]
-  ! jq -e '.errors[]? | startswith("run-in-progress")' "$public"
+  ! jq -e '.errors[]? | startswith("run-in-progress")' "$public" || false
   jq -e '.errors == ["vitest failed: 2 specs"]' "$public"
   [ "$(job_end | jq -r '.status')" = "fail" ]
 }
@@ -422,7 +422,7 @@ EOF
   [ "$(jq -r '.pass' "$public")" = "true" ]
   [ "$(jq -r '.e2eIsolated // "absent"' "$public")" = "absent" ]
   job_end | jq -e '(has("elapsed_sec") or has("budget_sec")) | not'
-  ! grep -q '"runner_owned_gate"' "$MODEL_PROMPT"
+  ! grep -q '"runner_owned_gate"' "$MODEL_PROMPT" || false
   grep -q '"initial_worktree"' "$MODEL_PROMPT"
   grep -q '"dirty": false' "$MODEL_PROMPT"
 }

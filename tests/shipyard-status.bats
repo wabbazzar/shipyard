@@ -105,7 +105,7 @@ enable_memory() {
 
   run run_shipyard status --project "$P"
   [ "$status" -eq 3 ]
-  ! grep -Fq 'agents/lib/rules-memory.py status' "$SHIM_LOG/python3.argv"
+  ! grep -Fq 'agents/lib/rules-memory.py status' "$SHIM_LOG/python3.argv" || false
 
   enable_memory "$P"
   run run_shipyard status --project "$P"

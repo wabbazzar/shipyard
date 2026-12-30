@@ -44,7 +44,7 @@ run_review() {
   [ "$status" -eq 0 ]
   grep -Fq -- '-base' "$PROMPT_LOG"
   grep -Fq -- '+feature' "$PROMPT_LOG"
-  ! grep -Fq -- '-local-main' "$PROMPT_LOG"
+  ! grep -Fq -- '-local-main' "$PROMPT_LOG" || false
 }
 
 @test "shoulder diff falls back to configured local branch when origin ref is absent" {
@@ -79,5 +79,5 @@ run_review() {
   run run_review "$P"
   [ "$status" -eq 0 ]
   grep -Fq -- '-base' "$PROMPT_LOG"
-  ! grep -Fq -- '-local-main' "$PROMPT_LOG"
+  ! grep -Fq -- '-local-main' "$PROMPT_LOG" || false
 }

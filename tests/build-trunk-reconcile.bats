@@ -63,7 +63,8 @@ event_reason() {
   git -C "$P" merge-base --is-ancestor "$LOCAL_SHA" HEAD
   git -C "$P" merge-base --is-ancestor "$REMOTE_SHA" HEAD
   [ "$(git -C "$P" rev-parse HEAD)" = "$(git --git-dir="$ORIGIN" rev-parse main)" ]
-  [ -f "$P/LOCAL" ] && [ -f "$P/REMOTE" ]
+  [ -f "$P/LOCAL" ]
+  [ -f "$P/REMOTE" ]
   [ -z "$(git -C "$P" status --porcelain)" ]
   no_model
 }
@@ -200,7 +201,7 @@ exec "$REAL_GIT" "$@"'
   run run_runner build "$P" --mode live
   [ "$status" -eq 0 ]
   [ -f "$P/REMOTE" ]
-  ! event_reason preflight_changed >/dev/null
+  ! event_reason preflight_changed >/dev/null || false
   no_model
 }
 
@@ -238,7 +239,7 @@ exec "$REAL_GIT" "$@"'
   run run_runner build "$P" --mode live
   [ "$status" -eq 0 ]
   [ "$("$REAL_GIT" -C "$P" log -1 --format=%s)" = caller-work ]
-  ! "$REAL_GIT" -C "$P" merge-base --is-ancestor "$REMOTE_SHA" HEAD
+  ! "$REAL_GIT" -C "$P" merge-base --is-ancestor "$REMOTE_SHA" HEAD || false
   event_reason preflight_changed >/dev/null
   no_model
 }
@@ -257,7 +258,7 @@ exec "$REAL_GIT" "$@"'
   [ "$status" -eq 1 ]
   [ -f "$P/.git/MERGE_HEAD" ]
   event_reason merge_abort_failed >/dev/null
-  ! event_reason push_diverged >/dev/null
+  ! event_reason push_diverged >/dev/null || false
   [ "$(stub_calls claude)" -eq 0 ]
   # Fixture cleanup only: remove the intentional abort-failure override.
   "$REAL_GIT" -C "$P" merge --abort
@@ -276,7 +277,7 @@ exec "$REAL_GIT" "$@"'
   run run_runner build "$P" --mode live
   [ "$status" -eq 1 ]
   event_reason git_state_failed | jq -e '(.detail|length)>0 and (.detail|length)<=300' >/dev/null
-  ! events_json | jq -e 'select(.event=="build.skipped")' >/dev/null
+  ! events_json | jq -e 'select(.event=="build.skipped")' >/dev/null || false
   no_model
 }
 
@@ -363,7 +364,7 @@ exec "$REAL_GIT" "$@"'
   [ "$status" -eq 1 ]
   event_reason config_read_failed >/dev/null
   [[ "$output" != *SYNTHETIC_POLICY_SECRET* ]]
-  ! grep -q SYNTHETIC_POLICY_SECRET "$P/tmp/trunk-build-last-run.log"
-  ! events_json | grep -q SYNTHETIC_POLICY_SECRET
+  ! grep -q SYNTHETIC_POLICY_SECRET "$P/tmp/trunk-build-last-run.log" || false
+  ! events_json | grep -q SYNTHETIC_POLICY_SECRET || false
   no_model
 }

@@ -91,5 +91,5 @@ _install() {
   printf 'MY OWN AGENTS FILE\n' > "$p/AGENTS.md"
   _install "$p" --agents build >/dev/null
   grep -Fxq 'MY OWN AGENTS FILE' "$p/AGENTS.md"
-  ! grep -q 'ui-design' "$p/AGENTS.md"
+  ! grep -q 'ui-design' "$p/AGENTS.md" || false
 }

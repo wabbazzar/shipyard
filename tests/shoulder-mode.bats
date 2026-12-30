@@ -843,8 +843,7 @@ fi'
     and (.generation | test("^[0-9a-f]{64}$"))' "$DIAG" >/dev/null
   EV="$(events_json | jq -c \
     'select(.event == "release.critique.malformed_response")' | tail -1)"
-  ! printf '%s\n%s\n' "$EV" "$(cat "$DIAG")" |
-    grep -Eq 'private-(prompt|response)-prose|secret-(filename|finding)|src/f01\.ts|stub 01'
+  ! printf '%s\n%s\n' "$EV" "$(cat "$DIAG")" | grep -Eq 'private-(prompt|response)-prose|secret-(filename|finding)|src/f01\.ts|stub 01' || false
 
   # Unsafe existing artifacts are never reused or replaced.
   chmod 644 "$DIAG"
@@ -948,7 +947,7 @@ fi'
   [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
   jq -e --arg id "$cid" \
     '.critique_id==$id and .disposition=="deposited"' <<<"$delivery" >/dev/null
-  ! events_json | grep -qE 'PRIVATE_|prompt|message|diff|filename|summary|finding|result'
+  ! events_json | grep -qE 'PRIVATE_|prompt|message|diff|filename|summary|finding|result' || false
 }
 
 @test "outcome lineage: shoulder delivery records deferred expired and failed dispositions" {
@@ -1200,7 +1199,7 @@ EOF
   teardown
 
   [ ! -e "$PAUSE" ]
-  ! kill -0 "$PAUSED_PID" 2>/dev/null
+  ! kill -0 "$PAUSED_PID" 2>/dev/null || false
 }
 
 @test "queue lock timing values normalize leading zeros as decimal" {
@@ -1419,7 +1418,7 @@ EOF
   HELD_DIR="$CQ_LOCK_DIR"
   HELD_TOKEN="$CQ_LOCK_TOKEN"
 
-  ! PATH="$FAIL_BIN:$PATH" cq_queue_lock_release
+  ! PATH="$FAIL_BIN:$PATH" cq_queue_lock_release || false
 
   [ "$CQ_LOCK_DIR" = "$HELD_DIR" ]
   [ "$CQ_LOCK_TOKEN" = "$HELD_TOKEN" ]
@@ -2081,8 +2080,9 @@ EOF
     sleep 0.01
   done
   [ -e "$REAP_ATTEMPTED" ]
-  ! grep -qFx 'critic-queue-test:claim-ready' "$REAP_LOG" 2>/dev/null
-  [ ! -e "$Q.lock/.reap" ] && [ ! -L "$Q.lock/.reap" ]
+  ! grep -qFx 'critic-queue-test:claim-ready' "$REAP_LOG" 2>/dev/null || false
+  [ ! -e "$Q.lock/.reap" ]
+  [ ! -L "$Q.lock/.reap" ]
 
   rm "$OWNER_HOLD" "$CLAIM_PAUSE"
   wait "$OWNER"
@@ -2306,7 +2306,7 @@ EOF
   [ -e "$READY" ]
   [ -d "$Q.lock/.reap" ]
   REAPER_PID="$(awk '{print $1}' "$Q.lock/.reap/owner")"
-  ! kill -0 "$REAPER_PID" 2>/dev/null
+  ! kill -0 "$REAPER_PID" 2>/dev/null || false
 
   run bash -c "printf '%s' \
     '{\"session_id\":\"s1\",\"tool_input\":{\"file_path\":\"src/recovered.ts\"}}' \

@@ -244,7 +244,7 @@ Hope that helps."
   run write_explain --timeout 45
   [ "$status" -eq 0 ]
   grep -q '^45 claude -p' "$SHIM_LOG/timeout.argv"
-  ! grep -q -- '--dangerously-skip-permissions' "$SHIM_LOG/claude.argv"
+  ! grep -q -- '--dangerously-skip-permissions' "$SHIM_LOG/claude.argv" || false
 }
 
 @test "writer: bad invocation exits 2" {

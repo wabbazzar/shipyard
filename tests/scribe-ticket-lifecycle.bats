@@ -116,7 +116,7 @@ printf "%s\n" "{\"result\":\"fixture\",\"usage\":{\"input_tokens\":1,\"output_to
   [ "$(jq -r '.commit_outcome' <<<"$job_end")" = "skipped" ]
   [ "$($REAL_GIT -C "$P" rev-parse HEAD)" = "$BEFORE_LOCAL" ]
   [ "$($REAL_GIT --git-dir="$ORIGIN" rev-parse refs/heads/main)" = "$BEFORE_ORIGIN" ]
-  ! stub_argv git | grep -qE '(^|[[:space:]])push([[:space:]]|$)'
+  ! stub_argv git | grep -qE '(^|[[:space:]])push([[:space:]]|$)' || false
   [ -f "$P/docs/tickets/pending/001_fixture.md" ]
   grep -q 'FAILED: git mv' "$P/tmp/$NAME-scribe-last-run.log"
   grep -q 'lifecycle: check rc=1' "$P/tmp/$NAME-scribe-last-run.log"
