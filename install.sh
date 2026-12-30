@@ -673,7 +673,7 @@ preflight_deploy() {
         "Remove or rename that unit first, or take the [deploy] table out of $CFG" >&2
       return 2; }
   done
-  reason="$(deploy_unit_text service)" || {
+  reason="$(deploy_unit_text service 2>&1)" || {
     printf 'install: fix [deploy] in %s first\n%s\n' "$CFG" "$reason" >&2
     return 2; }
 }
@@ -743,7 +743,7 @@ doctor_deploy() {
   other_deployers >&2
   for kind in service timer; do
     file="$SYSTEMD_DIR/$DEPLOY_UNIT.$kind"
-    text="$(deploy_unit_text "$kind")" || { emit "deploy: $text"; return 0; }
+    text="$(deploy_unit_text "$kind")" || { emit "deploy: $(deploy_unit_text "$kind" 2>&1 | tail -1)"; return 0; }
     if ! deploy_unit_is_ours "$file"; then
       emit "deploy: $DEPLOY_UNIT.$kind is missing, or not written by this installer (re-run install.sh)"
     elif [ "$(sed "$comparable" <<<"$text")" != "$(sed "$comparable" "$file")" ]; then

@@ -68,7 +68,7 @@ navigator.serviceWorker?.register('/service-worker.js').then((r) => r.addEventLi
     [ ! -e odd-git ] || { mkdir -p build/copy/.git; echo "url" >build/copy/.git/config; }
     [ ! -e odd-guide ] || echo "<pre>&lt;script src=&quot;/js/widget.js&quot;&gt; import './sample.js'</pre>
 <!-- <script src=\"/js/old.js\"></script> -->" >>build/about.html
-    [ ! -e odd-stats ] || echo '<script defer src="/stats/script.js?site=1"></script>' >>build/about.html
+    [ ! -e odd-stats ] || echo '<script defer src="/stats/script.js?site=1"></script><script src="/stats/[id].js"></script>' >>build/about.html
     # Helpers of the build that go on after its command has returned, in its process group.
     [ ! -e odd-helper ] || (sleep 0.5; echo "song" >build/song.txt) >/dev/null 2>&1 &
     [ ! -e odd-endless-helper ] || sleep 30 >/dev/null 2>&1 & ;;

@@ -7,6 +7,9 @@ In each life releases come that work, are refused, run out of disk, are killed h
 Some are taken back by hand. In between, people and programs put files of their own into the web root, change them and
 delete them. The model says in a few lines what must be there then: content, mode and nothing else. Git, the build and
 the web server are dice; everything that touches the disk is the shipped code.
+
+About one life in 4000 goes wrong, and that is accepted: the same commit is published for the third time with other
+files in it, and the run is killed in the moment in which finish() joins what the three had set aside.
 """
 import errno
 import json
@@ -21,8 +24,8 @@ from types import SimpleNamespace
 
 import drive
 
-NAMES = ["about.html", "about.html.gz", "app.js.br", "docs", "docs/a.html", "docs/b.txt", "robots.txt", ".htaccess",
-         "data/c.json", "deep/er/file.txt", "h/x1.js", "h/x2.js", "h/x3.js", "h/logo.png"]
+NAMES = ["about.html", "about.html.gz", "app.js.br", "docs", "docs/a.html", "docs/a.html.gz", "docs/b.txt",
+         "robots.txt", ".htaccess", "data/c.json", "deep/er/file.txt", "h/x1.js", "h/x2.js", "h/x3.js", "h/logo.png"]
 SONGS = [f"songs/{n}.txt" for n in range(15)]  # enough of them to count as lost
 module = drive.load(sys.argv[1])
 box, lives, first = Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]) if len(sys.argv) > 4 else 1
@@ -53,7 +56,7 @@ def touched(name, file, brought):
 def put(root, files, dead):
     """The files go in. What the dead release had besides goes, and so does what a web server might send instead."""
     stay = {name: file for name, file in root.items() if name not in files and not clash(name, files)
-            and (hashed(name) or touched(name, file, dead)) and twin(name) not in files}
+            and (hashed(name) or touched(name, file, dead) and twin(name) not in dead) and twin(name) not in files}
     return {**stay, **files}
 
 
@@ -66,7 +69,7 @@ class Model:
 
     def stuck(self, files, dead):
         """Is something of other people's in the way of these files?"""
-        return any(name not in files and clash(name, files) and touched(name, file, dead)
+        return any(name not in files and clash(name, files) and touched(name, file, dead) and twin(name) not in dead
                    for name, file in self.root.items())
 
     def blocked(self, new):
@@ -96,13 +99,14 @@ class Model:
         self.past[one] = ({name: file for name, file in files.items() if hashed(name) and name not in back}, False)
 
     def finish(self, new):
-        kept = [*self.kept, new][-3:]
+        kept, back = [*self.kept, new][-3:], ()
         if self.kept and self.kept[-1].commit == new.commit:
             kept, older = [*self.kept[:-1], new], self.kept[-1].aside
             new.aside = {**new.aside, **{name: file for name, file in older.items() if not clash(name, new.aside)}}
+            back = {**new.files, **new.aside}
         for one in self.kept:
             if one not in kept:
-                self.retire(one.id, one.files)
+                self.retire(one.id, one.files, back)
         self.kept = kept
 
     def expired(self):

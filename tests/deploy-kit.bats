@@ -102,7 +102,7 @@ teardown() { deploy_teardown; }
   quick
   site_is B
   git -C "$AUTHOR" reset -q --hard HEAD~1
-  commit C
+  commit C fail-test
   quick --timer
   [ "$status" -eq 1 ]
   says "--ref $(sha C)"
@@ -110,8 +110,12 @@ teardown() { deploy_teardown; }
   quick --timer
   [ "$(notified)" -eq 1 ]
   quick --ref "$(sha C)"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"once more"* ]] # the timer does not try it
+  commit D
+  quick --ref "$(sha D)"
   [ "$status" -eq 0 ]
-  site_is C
+  site_is D
 }
 
 @test "files go out in order: hashed, other, pages, service worker, stamp; the check sees the site after deleting" {
@@ -226,6 +230,26 @@ PY
   [ "$status" -eq 0 ]
 }
 
+@test "the site from before the first deploy comes back as it was, days later and after the same commit went out twice" {
+  cp -a "$BUILDS/A/." "$WEB" # by an older deployer
+  echo "// of the last build" >"$WEB/_app/immutable/chunks/shared.js"
+  chmod 604 "$WEB/index.html"
+  echo "compressed" >"$WEB/index.html.gz"
+  cp -a "$WEB" "$BATS_TEST_TMPDIR/first"
+  quick
+  echo "compressed since then" >"$WEB/index.html.gz"
+  quick --ref "$(sha A)"
+  fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
+  commit B
+  quick
+  quick --rollback
+  quick --rollback
+  says "serves what was there before the first deploy"
+  # Besides it there are only the scripts of B, for pages that are still open.
+  [ -z "$(diff -r "$BATS_TEST_TMPDIR/first" "$WEB" | grep -v "^Only in $WEB/_app/immutable")" ]
+  [ "$(find "$WEB" -perm 604)" = "$WEB/index.html" ]
+}
+
 @test "a link where a release needs a folder stops the deploy, and a dry run says so before" {
   mkdir "$BOX/disk"
   quick
@@ -255,11 +279,15 @@ PY
   notify_log | grep -q "files that the live release does not: only in A.txt"
   rm "$WEB/only in A.txt"
   site_is B
+  # A link to a file with the same content is not the release's file.
+  mv "$WEB/favicon.ico" "$BOX/icon"
+  ln -s "$BOX/icon" "$WEB/favicon.ico"
   # An older deploy timer that is still on does this every time.
   echo "<!doctype html>from another deploy script" >"$WEB/about.html"
   commit C
   quick --timer
   site_is C
+  [ ! -L "$WEB/favicon.ico" ]
   [ "$(notify_log | grep -c "Something other than this script")" -eq 1 ]
 }
 
@@ -296,7 +324,7 @@ PY
   commit H odd-guide # which only shows and comments out what a page could load
   quick
   says "serves $(short H)"
-  setting deploy.verify allow_missing '["/stats/*.js"]' # another program answers there
+  setting deploy.verify allow_missing '["/stats/s*.js", "/stats/[id].js"]' # another program answers there
   commit M odd-stats
   quick
   says "serves $(short M)"
@@ -370,7 +398,6 @@ PY
 
 @test "smoke_cmd gets the staged release on its own port, and can stop the deploy" {
   quick
-  setting deploy.verify smoke true
   cat >"$BATS_TEST_TMPDIR/smoke.sh" <<'SH'
 python3 -c 'import sys, urllib.request as u; print(u.urlopen(sys.argv[1]).read().decode())' \
   "http://127.0.0.1:$DEPLOY_PORT/some/page" >"$1/seen"
@@ -584,6 +611,7 @@ rolls_back() { # <what the server does while B is live>
   echo "password: x" >"$WEB/attacker/docker-compose.yml"
   mkdir "$WEB/backup" # empty, but a web server knows it
   mkdir -p "$WEB/old/deeper"
+  echo "password: x" | gzip >"$WEB/.env.gz" # which a web server may send to those who ask for /.env
   setting deploy.verify live_404 '["/attacker", "/.env", "/backup", "/old"]'
   misbehave '{"path": "/.env", "mode": "stale"}'
   quick
@@ -596,6 +624,7 @@ rolls_back() { # <what the server does while B is live>
   site_is A
   [ ! -e "$WEB/backup" ]
   [ ! -e "$WEB/old" ]
+  [ ! -e "$WEB/.env.gz" ]
   # What is behind a link is not in the web root, not even an empty folder.
   mkdir -p "$BOX/disk/old/empty"
   ln -s "$BOX/disk" "$WEB/files"
@@ -642,6 +671,7 @@ rolls_back() { # <what the server does while B is live>
   make_notify_stub_rc 1
   quick --timer
   quick --timer
+  QUARTET_NOTIFY_CMD="" quick # by hand, in a shell that does not know it
   : >"$NOTIFY_LOG"
   make_notify_stub_rc 0
   quick --timer # B is on hold: there is nothing else to do
@@ -659,7 +689,7 @@ rolls_back() { # <what the server does while B is live>
   : >"$NOTIFY_LOG"
   make_notify_stub_rc 0
   quick --timer
-  [[ "$(notify_log)" == *"may be broken"*"is repaired"* ]]
+  [[ "$(notify_log)" == *"may be broken"*"is repaired"*"It did work in the end"*"serves $(short C)"* ]]
 }
 
 @test "a message that a service refuses keeps no other back, and one that takes long is sent once" {
@@ -792,9 +822,13 @@ slow_run() { # start a run in the background; returns when its tests are running
   [ -z "$(find "$P/.git/objects" -name 'tmp_*')" ]
   misbehave '{"path": "/repo.git*", "mode": "401"}'
   git -C "$P" remote set-url origin "http://my-token@127.0.0.1:$PORT/repo.git"
-  quick
+  printf '#!/bin/sh\ntouch "%s"\n' "$BATS_TEST_TMPDIR/asked" >"$BATS_TEST_TMPDIR/ask" # opens a window
+  chmod +x "$BATS_TEST_TMPDIR/ask"
+  git -C "$P" config core.askPass "$BATS_TEST_TMPDIR/ask"
+  GIT_ASKPASS="$BATS_TEST_TMPDIR/ask" quick
   says "git fetch"
   [[ "$output" != *my-token* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/asked" ]
   # A newer ssh warns first, and what git says ends in advice that fits every trouble.
   printf '#!/bin/sh\nprintf "%%s\\n" "** WARNING: not post-quantum." "** Store now." "** See openssh.com" "%s" >&2; exit 255\n' \
     "ssh: connect to host example.com port 22: Connection refused" >"$BATS_TEST_TMPDIR/ssh"
@@ -819,15 +853,15 @@ slow_run() { # start a run in the background; returns when its tests are running
   quick --timer
   [ "$status" -eq 1 ]
   says "lib.git" # which is not there
-  # The way git-lfs names the login when its server has trouble. A token may stand in place of the user name, but a
-  # short user name is a word like any other.
+  # The way git-lfs names the login when its server has trouble. A token may stand in place of the user name. And
+  # git looks for the end of a password at the wrong place when that has an @ in it.
   git -C "$P" config filter.lfs.required true
   echo "*.mp3 filter=lfs" >"$AUTHOR/.gitattributes"
   echo song >"$AUTHOR/song.mp3"
   local login
-  for login in deploy:my-token my-token-in-place-of-a-name Userinfo; do
+  for login in deploy:my-token my-token my-token:x-oauth-basic; do
     git -C "$P" remote set-url origin "http://$login@127.0.0.1:$PORT/repo.git"
-    git -C "$P" config filter.lfs.smudge "echo 'lfs: (*url.Userinfo=&{${login/:/ } true})' >&2; exit 1"
+    git -C "$P" config filter.lfs.smudge "echo 'lfs: (*url.Userinfo=&{${login/:/ } true}) //a:b@my-token@host' >&2; exit 1"
     commit "C $login"
     quick --timer
     [ "$status" -eq 1 ]
@@ -960,8 +994,15 @@ slow_run() { # start a run in the background; returns when its tests are running
   gzip -k "$WEB/index.html" # as another program does. A web server may send this one instead
   quick --ref "$(sha B)"
   site_is B
+  gzip -k "$WEB/only in B.txt"
   quick --rollback
   site_is A
+  [ ! -e "$WEB/only in B.txt.gz" ]
+  gzip -k "$WEB/only in A.txt"
+  commit C
+  quick
+  site_is C
+  [ ! -e "$WEB/only in A.txt.gz" ]
 }
 
 @test "a rollback that cannot work stops before it touches the site" {
@@ -1167,6 +1208,16 @@ slow_run() { # start a run in the background; returns when its tests are running
 
 @test "--check notices a site that was changed behind the deploy's back" {
   quick
+  cp -a "$WEB" "$BATS_TEST_TMPDIR/older"
+  commit B
+  quick
+  cp -a "$BATS_TEST_TMPDIR/older/." "$WEB" # by an older deployer
+  quick --check
+  [ "$status" -eq 1 ]
+  says "serves $(short A), although $(short B) was published"
+  quick --ref "$(sha B)"
+  quick --check
+  [ "$status" -eq 0 ]
   echo "someone else's page" >"$WEB/index.html"
   quick --check
   [ "$status" -eq 1 ]
@@ -1283,6 +1334,10 @@ slow_run() { # start a run in the background; returns when its tests are running
   bad "url"
   setting deploy url '"https://staging:do/not-tell@example.com"' # leak-allow
   bad "without a login"
+  setting deploy url '"staging:do-not-tell@example.com"'
+  bad "without a login"
+  setting deploy url '["https://staging:do-not-tell@example.com"]' # leak-allow
+  bad "must be text in quotes"
   run grep -r not-tell "$NOTIFY_LOG" "$HOME/.local"
   [ "$status" -eq 1 ]
   setting deploy url '"https://müller.example"'

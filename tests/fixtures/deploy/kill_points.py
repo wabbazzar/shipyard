@@ -2,7 +2,7 @@
 """Stop a deploy at every point where it changes something, run it again, and look at the site.
 
 kill_points.py SCRIPT BOX PROJECT WEBROOT URL BUILDS --first "ARGS" --then "ARGS" --allow NAMES
-               [--from STEP] [--until STEP] [--repair]
+               [--from STEP] [--until STEP] [--repair] [--told TEXT]
 
 BOX holds everything a run can change (remote, project, web root, home); it is put
 back before each point. The run with --first is killed before its 1st, 2nd, 3rd...
@@ -10,7 +10,7 @@ change until it finishes by itself. After each kill the run with --then must lea
 one complete release out of --allow and nothing half done. --from and --until name the
 steps between which the first run is killed.
 --repair kills one extra run first, where it leaves a mixed site: the sweep then goes
-over the run that repairs it.
+over the run that repairs it. --told: one of the two runs must have sent this to the owner.
 Prints "<points> kill points, <n> left a mixed site until the next run, <n> went wrong".
 """
 import argparse
@@ -34,11 +34,12 @@ ap.add_argument("--allow", required=True)
 ap.add_argument("--from", dest="start")
 ap.add_argument("--until")
 ap.add_argument("--repair", action="store_true")
+ap.add_argument("--told", default="")
 args = ap.parse_args()
 
 module = drive.load(args.script)
 saved = args.box + ".saved"
-log = Path(args.box + ".log")
+log, letters = Path(args.box + ".log"), Path(os.environ["NOTIFY_LOG"])
 state_dir = Path(os.environ["HOME"], ".local/state/shipyard/deploy/box")
 
 
@@ -108,12 +109,15 @@ points = mixed = 0
 failures = []
 for number in count(1):
     restore()
+    letters.write_text("")
     if run(args.first, number, args.start, args.until) != -9:
         break
     points += 1
     mixed += site().startswith("mixed")
     code = run(args.then)
     found, problem = site(), half_done()
+    if args.told not in letters.read_text():
+        problem += f"Nobody was told: {args.told}"
     if found not in args.allow.split(",") or problem or code not in (0, 1):
         failures.append(f"killed before change {number}: the next run (exit {code}) left {found}. {problem}\n"
                         + log.read_text())

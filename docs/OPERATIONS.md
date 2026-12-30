@@ -407,9 +407,10 @@ deploy --check      # is the newest commit live, or less than half an hour old?
   run, at most a minute later. That run first puts the previous release back.
 - **What no deploy brought stays**, such as a `.htaccess` or an upload, and you
   are told of it once. If a release has a file of the same name, the old one is
-  kept and comes back with a rollback. So the first deploy can be undone too.
-  Two things do go: files at a `live_404` address, and compressed copies (`.gz`,
-  `.br`, `.zst`) of files in the release, which a web server might send instead.
+  kept and comes back with a rollback, even over a newer edit. So the first
+  deploy can be undone too. Two things do go: files at a `live_404` address, and
+  compressed copies (`.gz`, `.br`, `.zst`) of a release's files, which a web
+  server might send instead.
 - **What a deploy brought goes** when a release no longer has it, unless somebody
   has changed the file since. Files in `hashed_dir` stay 14 days longer, because
   an open page may still ask for them. If a release has fewer of the others than
@@ -424,7 +425,9 @@ deploy --check      # is the newest commit live, or less than half an hour old?
   database, and a deploy never restarts anything.
 - **The record**, the log and the last three releases are in
   `~/.local/state/shipyard/deploy/<project>/`. `beside.txt` there names every
-  file in the web root that is not from a deploy.
+  file in the web root that is not from a deploy. The log shows what your
+  commands print. In a message, logins and whole values from `env_file` are
+  hidden.
 - **Limits:** 15 minutes from checkout to browser check, 10 of them for `npm ci`.
   The timer's service stops a run after 30 minutes or at 14 GB of memory.
 

@@ -20,10 +20,13 @@ all_kill_points() { # <options of kill_points.py>
   [ "${BASH_REMATCH[2]}" -ge 1 ]
 }
 
-@test "killed at any step of a deploy, the next run leaves one complete release" {
+@test "killed at any step of a deploy, the next run leaves one complete release, and the owner hears of the restart" {
+  setting deploy.server paths '["server"]'
   quick
+  mkdir "$AUTHOR/server"
+  echo one >"$AUTHOR/server/api.py"
   commit B
-  all_kill_points --allow B
+  all_kill_points --allow B --told "Now restart the server"
 }
 
 @test "killed at any step of the first deploy, the next run leaves one complete release or an empty web root" {

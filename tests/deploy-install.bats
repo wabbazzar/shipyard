@@ -347,6 +347,20 @@ foreign_unit() {
   says "python3.99, which is gone"
 }
 
+@test "a Python that is too old for the deploy is named, by the installer and by doctor" {
+  deploy_table
+  inst
+  make_stub_script python3.13 '
+[ "${1##*/}" != static-deploy.py ] || { echo "static-deploy.py: error: this needs Python 3.11 or newer" >&2; exit 2; }
+exec python3 "$@"'
+  doctor
+  [ "$status" -eq 1 ]
+  says "deploy: static-deploy.py: error: this needs Python 3.11"
+  inst
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"fix [deploy] in"*"needs Python 3.11"* ]]
+}
+
 @test "a path with spaces and a percent sign survives systemd's quoting" {
   mv "$P" "$BATS_TEST_TMPDIR/projects/my 100% shop"
   P="$BATS_TEST_TMPDIR/projects/my 100% shop"

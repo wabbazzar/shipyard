@@ -341,7 +341,7 @@ def read_settings(toml):
             value, where = values.get(key, default), f"[{table}] {key}"
             items = value if type(value) is list else [value]
             if type(value) is not type(default) or (items is value and any(type(item) is not str for item in items)):
-                raise ConfigError(f"{where} must be {KINDS[type(default)]}, not {value!r}")
+                raise ConfigError(f"{where} must be {KINDS[type(default)]}")
             if key in ("webroot", "url", "test_cmd", "out_dir") and not value.strip():
                 raise ConfigError(f"{where} must be set")
             if key in ("out_dir", "hashed_dir", "sw_files", "allow_missing") and value:
@@ -363,7 +363,7 @@ def read_settings(toml):
     except ValueError:  # a port that is no number, for one
         whole = False
     if not whole or not conf.url.isascii():
-        shown = re.sub(r"//.*@", "//...@", conf.url)
+        shown = re.sub(r".*@", "...@", conf.url)
         raise ConfigError("[deploy] url must be the address of a whole site, like https://example.com, without a login "
                           f"and with a name like xn--mller-kva.example for special letters, not {shown!r}")
     conf.url = url
@@ -384,10 +384,12 @@ class Site:
         self.name, self.toml = self.project.name, {}  # until the settings are read
         self.told = records() / f"{hashlib.sha256(os.fsencode(self.project)).hexdigest()[:16]}.told"
         self.commit = ""  # what this run is trying to publish
-        self.hidden = {}  # name: value that must not reach a message
+        self.secrets = {}  # name: value that must not reach a message
         # Nobody is there to answer git or ssh, and on a desktop they would open a window every minute.
-        self.env = dict(os.environ, GIT_TERMINAL_PROMPT="0", SSH_ASKPASS_REQUIRE="never")
-        self.env.pop("SSH_ASKPASS", None)
+        self.env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS="",
+                        SSH_ASKPASS_REQUIRE="never")
+        # A shell without a notify command only prints. What waits for the timer to send it, waits on.
+        self.tells = bool(self.env.get("QUARTET_NOTIFY_CMD")) and not args.dry_run
 
     def identify(self):
         """Read the settings as far as they say whose site this is and whether it is to be deployed."""
@@ -427,18 +429,15 @@ class Site:
         self.check_webroot()
         # Going back to an older release and asking questions need no build, so an env file must not stop them.
         self.secrets = {} if self.args.rollback or self.args.check or self.args.status else self.read_env()
-        login = re.search(r"//([^/\s]+)@", self.git("remote", "get-url", "origin")[1])
-        user, _, password = login[1].partition(":") if login else ("", "", "")
-        # A token may stand in place of the user name. A short one is a name, and part of many paths.
-        self.hidden = {**self.secrets, "login": unquote(password or user if len(user) > 19 or password else "")}
 
     def hide(self, text):
         """What a program printed, without the values from the env file and without logins: it goes to the owner."""
         # The longest first: a shorter one may be a part of it, and would leave the rest to be read.
-        for name, value in sorted(self.hidden.items(), key=lambda item: -len(item[1])):
+        for name, value in sorted(self.secrets.items(), key=lambda item: -len(item[1])):
             if len(value) > 5:  # not every 1 in the text, because PUBLIC_STAGE=1
                 text = text.replace(value, f"<{name}>")
-        return re.sub(r"//[^/@\s]+@", "//", text)
+        text = re.sub(r"(Userinfo=&\{).*?( (?:true|false)\})", r"\1...\2", text)  # as git-lfs prints a login
+        return re.sub(r"//[^/\s]+@", "//", text)
 
     def check_webroot(self):
         given = Path(os.path.expanduser(self.conf.webroot))
@@ -543,7 +542,7 @@ class Site:
 
     def notify(self, level, words):
         say(words)
-        if not self.args.dry_run:
+        if self.tells:
             self.state["unsent"] = [*self.state["unsent"], [level, words]][-20:]
             self.save()
             self.send_all()
@@ -752,7 +751,7 @@ class Site:
         self.check_build(out)
         self.step("stage")
         release = self.stage(out)
-        if self.conf.smoke:
+        if self.conf.smoke or self.conf.smoke_cmd:
             self.step("smoke")
             self.smoke(self.releases / release["id"] / "files")
         return release
@@ -773,14 +772,15 @@ class Site:
                          "the folder with the hashed files?")
         allowed = self.conf.allow_missing
         missing = [f"/{name}" for name in self.missing_files(out, files)
-                   if not any(fnmatch.fnmatchcase(name, pattern) for pattern in allowed)]
+                   if not any(fnmatch.fnmatchcase(name, pattern.replace("[", "[[]")) for pattern in allowed)]
         if missing:
             raise Failed(f"the build asks for files that it does not have: {', '.join(missing[:10])}. If that is "
                          "right, list them in [deploy.verify] allow_missing")
 
     def forbidden(self, name):
-        """Is this one of the live_404 addresses, or below one?"""
-        return any(f"/{name}/".startswith(address + "/") for address in self.conf.live_404)
+        """Is this one of the live_404 addresses or below one, or a compressed copy of such a file?"""
+        return any(f"/{one}/".startswith(address + "/") for address in self.conf.live_404
+                   for one in (name, squeezed(name)))
 
     def hashed(self, name):
         return bool(self.conf.hashed_dir) and name.startswith(self.conf.hashed_dir + "/")
@@ -838,7 +838,8 @@ class Site:
         others = {name: plain for name, plain in listing(self.webroot, strict=False).items()
                   if name not in earlier and not name.startswith(HOLDING)}
         replaced = {name for name in others if name in new or squeezed(name) in new}
-        blocked = in_the_way(others, new) | {name for name in replaced if not others[name]}
+        blocked = in_the_way({name for name in others if squeezed(name) not in earlier}, new)
+        blocked |= {name for name in replaced if not others[name]}
         if blocked:
             raise Failed(f"{self.webroot / min(blocked)} is in the way of this release, and nothing could put it back "
                          "after a rollback. Move it away first")
@@ -1008,9 +1009,10 @@ class Site:
         for name in sorted(wanted, key=self.order):
             (kept, digest), target = wanted[name], self.webroot / name
             if self.holds(name, digest):
-                # One that the web server may not read although it should is as good as missing.
+                # One that the web server may not read although it should is as good as missing. And what was there
+                # before a release gets its own mode back.
                 has, wants = (path.stat().st_mode & 0o777 for path in (target, kept))
-                if has == wants or has & wants & 0o004:
+                if has == wants or has & wants & 0o004 and kept.relative_to(self.releases).parts[1] == "files":
                     continue
             copy = self.holding / str(len(moves))
             if copy_file(kept, copy) != digest:
@@ -1020,10 +1022,11 @@ class Site:
 
     def surplus(self, wanted, brought):
         """What has to go when these files are live: others that a release `brought` and nobody has changed since, what
-        must never be served, and compressed copies of these files, which a web server might send instead. Everything
-        else is not ours."""
+        must never be served, and compressed copies of all these files, which a web server might send instead.
+        Everything else is not ours."""
         return [name for name in listing(self.webroot, strict=False) if name not in wanted
                 and (name in brought and not self.hashed(name) and self.holds(name, brought[name])
+                     or squeezed(name) in brought and not self.hashed(name)
                      or self.forbidden(name) or squeezed(name) in wanted)]
 
     def switch(self, moves, surplus):
@@ -1128,7 +1131,7 @@ class Site:
 
     def finish(self, release):
         """The new release is live and confirmed. One write to the record makes that official."""
-        releases, live = self.state["releases"], self.live()
+        before, releases, live, back = self.baseline(), self.state["releases"], self.live(), ()
         if not releases:
             self.state["marker"] = self.marked()  # an older deployer's
         kept = [*releases, release][-KEEP_RELEASES:]
@@ -1140,15 +1143,17 @@ class Site:
             with contextlib.suppress(OSError):  # a file cannot go where a folder is
                 shutil.copytree(old, new, dirs_exist_ok=True,
                                 copy_function=lambda old, new: Path(new).unlink(True) or os.link(old, new))
+            back = {*self.manifest(release["id"]), *listing(new, strict=False)}
         for one in releases:
             if one not in kept:
                 with contextlib.suppress(OSError):  # a damaged copy matters only to those who want it back
-                    self.retire(one["id"])
+                    self.retire(one["id"], back)
         os.sync()
         self.state.update(releases=kept, pending=None, running=None, tries={})
         newest = self.head() if self.args.ref is not None else ""
         if newest not in ("", self.commit):
             self.hold(newest, f"{short(self.commit)} was deployed by name instead")
+        self.after(before)  # first, so that what it has to tell is in the same write
         self.save()
         self.settle()
 
@@ -1169,7 +1174,7 @@ class Site:
 
     def retire(self, release, back=()):
         """This release is not kept any more. Its hashed files stay for some days, so its record of them does too, but
-        not of those in whose place an older file is `back`."""
+        not of those that somebody else needs: an older file is `back` in their place, or can come back."""
         files = self.manifest(release).items()
         write_atomic(self.past / f"{release}.json",
                      json.dumps({name: digest for name, digest in files if self.hashed(name) and name not in back}))
@@ -1234,15 +1239,16 @@ class Site:
             if tried:  # one more commit that did not work is news
                 self.state["tries"].setdefault(tried, {"step": "publish"})["reason"] = str(error)
                 self.state["told"].pop("broken", "")
-            words = (f"{self.address} may be broken. {error}. Every run tries to repair it. A new commit still goes "
-                     "out, and so does one with --ref or --retry.")
+                self.state["told"][f"{tried} broken"] = "yes"
+            words = (f"{self.address} may be broken. {error}. Every run tries to repair it, and so does a new commit, "
+                     "--ref or --retry.")
             if self.tell_once("broken", "urgent", words):
                 self.event("broken", reason=str(error)[:500])
             self.save()
             return 1
         finally:
             self.sweep()
-            if not self.args.dry_run:
+            if self.tells:
                 self.send_all()
 
     def sweep(self):
@@ -1303,7 +1309,7 @@ class Site:
 
     def deploy(self, commit):
         """Every step for one commit. Raises Failed unless the live site serves it in the end."""
-        self.commit, started, before = commit, time.time(), self.baseline()
+        self.commit, self.started = commit, time.time()
         tries = self.state["tries"]
         if self.args.ref is None:
             tries = self.state["tries"] = {commit: tries.get(commit, {})}  # older commits do not matter any more
@@ -1321,9 +1327,8 @@ class Site:
             self.go_live(release)
         except OSError as error:
             raise Failed(str(error)) from None
-        self.after(before, int(time.time() - started))
 
-    def after(self, before, seconds):
+    def after(self, before):
         """The site is live. Servers run from the checkout, so it follows, unless something there is in the way. Not to
         a commit that is on another branch: the owner's next push would put that on this one."""
         branch = self.git("symbolic-ref", "--quiet", "--short", "HEAD")[1]
@@ -1332,7 +1337,8 @@ class Site:
         changed = ""
         if before and self.conf.server_paths:
             changed = self.git("diff", "--name-only", before, self.commit, "--", *self.conf.server_paths)[1]
-        self.event("ok", previous=before, duration_s=seconds, server_restart_due="true" if changed else "false")
+        self.event("ok", previous=before, duration_s=int(time.time() - self.started),
+                   server_restart_due="true" if changed else "false")
         told, serves = self.state["told"], f"{self.address} serves {short(self.commit)}."
         failed = [told.pop(about) for about in list(told) if about.startswith(self.commit)]
         if changed:
@@ -1362,14 +1368,14 @@ class Site:
         if tried:
             words += f"The last run stopped during its {step} step. " if died else f"The {step} step failed: "
         words += str(error)
-        if tried and newest and not self.args.dry_run:
+        if tried and newest and not self.args.dry_run and self.contains(self.commit, self.baseline() or self.commit):
             words += ("\nIt is tried once more, then held until a new commit or --retry."
                       if attempt.get("count", 0) < ATTEMPTS else
                       "\nIt is on hold now. Push a fix, or run again with --retry.")
         theirs = level_rules().parsed(self.git("show", f"{self.commit}:.agents/config.toml")[1]) if newest else None
         if theirs and theirs.get("deploy", self.toml["deploy"]) != self.toml["deploy"]:
             words += (f"\nIts [deploy] settings differ from those in {self.project}, which are the ones that count. "
-                      "Bring that folder up to date, then run again with --retry.")
+                      "If that folder is behind, bring it up to date and try again.")
         if error.tail:
             words += f"\nLog: {self.log}\n\n{error.tail}"
         self.tell_once(about, "actionable", words)
@@ -1428,6 +1434,8 @@ class Site:
                 changed = f"names no commit in /{STAMP} (it answers {status})"
             elif served == live["commit"] and hashlib.sha256(page).hexdigest() != self.manifest(live["id"]).get(SHELL):
                 changed = "shows another first page"
+            elif live["commit"] == head and not self.contains(served, head):
+                changed = f"serves {short(served)}"
             if changed:
                 raise Stop(1, f"Deploy drift: {self.address} {changed}, although {short(live['commit'])} was "
                               "published. If its web server is fine, something else has changed the web root. Publish "
