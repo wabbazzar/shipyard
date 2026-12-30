@@ -97,7 +97,7 @@ edit it, and leave it out of your formatter and linter.
 
 | When | What must be true |
 |---|---|
-| commit | nothing staged, and nothing in the message, looks like a secret. A `fix:` commit changes a test, or its message has a `No-test: <reason>` line |
+| commit | nothing staged, and nothing in the message, looks like a secret. A `fix:` commit changes a test, or its message has a `No-test: <reason>` line. `fix(deps):` needs neither |
 | push | no commit that the remote lacks holds a secret, not even one that a later commit removes. Then `typecheck` and `test_cmd` pass, here or, on the way to a pull request, in CI. Nothing goes straight to the trunk on GitHub |
 | CI | the same, for every tracked file and every new commit |
 
@@ -124,8 +124,12 @@ edit it, and leave it out of your formatter and linter.
 - **Findings** name the file, line and rule, never the text. To make an
   exception, put `leak-allow` on the line, or add an entry such as
   `"private-file:config/dev.pem"` to `[gates] allow`. The output counts
-  exceptions. Compressed files are not opened. CI also scans the files you had
-  before: `python3 scripts/shipyard-gates.py secrets` shows what it will find.
+  exceptions. These need none: placeholders (`EXAMPLE`, `your-...`, one character
+  repeated), passwords for `localhost`, and `.env.development`, `.env.test` and
+  Helm's `templates/secret.yaml` as long as no key is in them. The public profile
+  cannot tell a web route that starts with `/home/` from a home folder. Compressed
+  files are not opened. CI also scans the files you had before:
+  `python3 scripts/shipyard-gates.py secrets` shows what it will find.
 - **Hooks you already have keep running**, before the gate, with the same
   arguments and input. Git reads hooks from one folder only, so the installer
   points `core.hooksPath` at `shipyard-hooks` inside the Git folder, and the

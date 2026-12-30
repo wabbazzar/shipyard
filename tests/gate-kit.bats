@@ -69,6 +69,17 @@ for index, (name, profile, _, example) in enumerate(rules):
         code = gates.main(["self-test"])
     assert code == 1 and name in out.getvalue(), (name, code, out.getvalue())
     gates.RULES[index] = rules[index]
+# Every prefix has an example of its own, so that none can stop working unseen.
+prefixes = {"slack-token": [b"xox[", b"xoxc-", b"xoxd-", b"xapp-"], "private-file": [b"rc", b"tfvars"], "home-path": [b"/home/", b"/Users/"]}
+for index, (name, profile, pattern, example) in enumerate(rules):
+    for prefix in prefixes.get(name, []):
+        assert prefix in pattern, (name, prefix)
+        gates.RULES[index] = (name, profile, pattern.replace(prefix, b"#", 1), example)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = gates.main(["self-test"])
+        assert code == 1 and name in out.getvalue(), (name, prefix, code, out.getvalue())
+    gates.RULES[index] = rules[index]
 PY
   clean
 }
@@ -89,7 +100,7 @@ PY
 }
 
 @test "the secrets profile leaves personal data alone; the public profile adds it" {
-  put notes.md "/home/""alice and alice@""gmail.com and +1""3125550199 and box.tail1.ts"".net"
+  put notes.md "/home/""alice and alice@""gmail.com and +1""3125559876 and box.tail1.ts"".net"
   git add .
   gates secrets --staged
   clean
@@ -138,6 +149,96 @@ EOF
   git add .
   gates secrets --staged
   clean
+}
+
+# passes <line>... and finds <rule> <line>...: what the scan says about each line, alone in a file.
+passes() { for line in "$@"; do put a.txt "$line"; git add a.txt; gates secrets --staged; [ "$status" -eq 0 ] || { echo "refused: $line"; return 1; }; done; }
+finds() { local rule="$1"; shift; for line in "$@"; do put a.txt "$line"; git add a.txt; gates secrets --staged; [[ "$status" -eq 1 && "$output" == *"LEAK [$rule] a.txt:1"* ]] || { echo "missed: $line"; return 1; }; done; }
+
+@test "placeholders are not leaks; a real value beside one still is" {
+  # Some are in two parts, because GitHub refuses a push with even a placeholder in these formats.
+  passes 'ANTHROPIC_API_KEY=sk-ant-your-key-here' 'KEY=sk-ant-api03-YOUR_KEY_HERE' 'KEY=sk-ant-api03-xxxxxxxxxxxxxxxxxxxx' \
+    'SLACK_BOT_TOKEN=xoxb-your-token-here' 'xox''b-000000000000-000000000000-xxxxxxxxxxxxxxxxxxxxxxxx' \
+    'https://hooks.slack''.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX' \
+    'GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' 'AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' \
+    'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE' 'AKIAXXXXXXXXXXXXXXXX' 'sk_''live_xxxxxxxxxxxxxxxxxxxxxxxx' \
+    'mongodb://root:example@localhost:27017' 'mongodb://root:example@mongo:27017' 'postgres://app:0000@db/app' \
+    'postgres://app:devpass@localhost:5432/app' 'redis://:devpass@127.0.0.1:6379' 'amqp://app:devpass@[::1]/' \
+    'mysql://root:your-password@db/app' 'mysql://root:****@db/app' 'postgres://app:devpass@LOCALHOST/app'
+  finds aws-key "AKIAIOSFODNN7EXAMPLE $KEY" "$KEY AKIAIOSFODNN7EXAMPLE" "EXAMPLE: $KEY" "your-key=$KEY"
+  finds credential-url "postgres://example:""Tr0ub4dor@db.internal/app" "postgres://your-app:""Tr0ub4dor@db.internal/app" \
+    "postgres://app:""Tr0ub4dor@localhost.db.internal/app" \
+    "postgres://a:b1b1@localhost/x postgres://app:""Tr0ub4dor@db.internal/app" "https://app:""Tr0ub4dor@example.com/"
+}
+
+@test ".env.development, .env.test and a Helm secret template may be committed, but not a key inside them" {
+  local name
+  for name in .env.development .env.test web/.env.test chart/templates/secret.yaml templates/secrets.yml chart/templates/auth/secret.yaml; do
+    put "$name" 'password: {{ .Values.password }}'; git add -f -- "$name"
+    gates secrets --staged
+    clean
+    put "$name" "key: $KEY"; git add -f -- "$name"
+    gates secrets --staged
+    blocked "LEAK [aws-key] $name:1"
+    git rm -qf --cached -- "$name"
+  done
+  for name in .env.development.local .env.test.local .env.local .env.production web/.env secret.yaml k8s/secrets.yaml \
+      my-templates/secret.yaml templates/.env templates/server.pem templates/credentials.json; do
+    put "$name" x; git add -f -- "$name"
+    gates secrets --staged
+    blocked "LEAK [private-file] $name"
+    git rm -qf --cached -- "$name"
+  done
+}
+
+@test "tokens with a fixed prefix are found in each provider's format; their names in a text are not" {
+  local a h name; a="$(printf 'a1B2c3D4e5%.0s' 1 2 3 4 5 6 7 8 9)"; h="$(printf '0123456789abcdef%.0s' 1 2 3 4)"
+  finds openrouter-key "sk-or-v1-$h"
+  finds groq-key "GROQ_API_KEY=gsk_${a:0:52}"
+  finds xai-key "xai-${a:0:80}"
+  finds slack-token "xapp-1-A0B1C2D3E4F-1234567890123-$h" "xoxc-""1234567890-1234567890-1234567890123-$h" "d=xoxd-a1%2B2c3%2F${a:0:40}%3D%3D"
+  finds webhook-secret "whsec_${a:0:32}" "whsec_${a:0:20}/+${a:0:21}="
+  finds discord-webhook "https://discord.com/api/webhooks/123456789012345678/${a:0:60}_-${a:0:6}" \
+    "https://ptb.discord.com/api/v10/webhooks/1234567890123456789/${a:0:68}" "https://discordapp.com/api/webhooks/12345678901234567/${a:0:68}"
+  finds shopify-token "shpat_${h:0:32}"
+  finds digitalocean-token "dop_v1_$h"
+  finds supabase-token "sbp_${h:0:40}"
+  finds azure-key "DefaultEndpointsProtocol=https;AccountName=app;AccountKey=${a:0:40}+/${a:0:44}==;EndpointSuffix=core.windows.net"
+  passes 'The prefixes are sk-or-v1-, gsk_, xai-, xapp-, xoxc-, xoxd-, whsec_, shpat_, dop_v1_, sbp_ and AccountKey=.' \
+    'https://github.com/xai-org/grok-1 xapp-gtk3-module gsk_api_key = os.environ["GROQ_API_KEY"]' \
+    'AccountKey=$AZURE_STORAGE_KEY;EndpointSuffix=core.windows.net AccountKey={key}' \
+    'https://discord.com/api/webhooks/$ID/$TOKEN https://discord.com/api/webhooks/123456789012345678/your-token' \
+    'whsec_your-secret gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xai-your-key' 'sbp_oauth_client_id shpat_token_from_shopify'
+  # The key that Microsoft publishes for its storage emulator is in many test settings.
+  passes "AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+  for name in .envrc app/.envrc .envrc.local prod.tfvars infra/terraform.tfvars x.auto.tfvars.json; do
+    put "$name" x; git add -f -- "$name"
+    gates secrets --staged
+    blocked "LEAK [private-file] $name"
+    git rm -qf --cached -- "$name"
+  done
+  for name in .envrc.example terraform.tfvars.example example.tfvars variables.tf env.rc; do put "$name" x; git add -f "$name"; done
+  gates secrets --staged
+  clean
+}
+
+@test "a home path is one only at the start of a path, and container users are not people" {
+  put .agents/config.toml $'[gates]\nprofile = "public"'
+  local h=/ho''me u=/Us''ers
+  passes "import { Hero } from \"@/components$h/hero\"" "import x from \"@$h/hero\"" "from '.$h/hero'" "from '..$h/hero'" "'~$h/hero'" \
+    "fetch(\`\${base}$h/feed\`)" "https://example.org$h/about" "\$(pwd)$h/feed" "\"/api$u/Login\"" "src/pages$u/List.tsx" \
+    "app/[locale]$h/page.tsx" "app/(shop)$h/page.tsx" "src/**$h/*.ts **$h/index.ts" "--- a$h/index.html" "src/x$h/y" "“.$h/hero”" "“~$h/x”" "é$h" "\$1$h/x" \
+    "WORKDIR $h/node/app" "$h/runner/work/app" "$h/vscode/.cache" "$h/ubuntu" "$h/linuxbrew/.linuxbrew/bin" "$u/runner/work/app" "$h/user/x" "$h/example/x"
+  finds home-path "$h/alice/x" "\"$h/alice\"" "see $h/alice." "file://$h/alice/x" "nas:$h/alice" "PATH=$h/alice/bin:$h/node" \
+    "cc -I$h/alice/include" "docker run -v$h/alice:/data" "{\"out\": \"failed\\n$h/alice/x.py\"}" "\\u001b[0;32m$h/alice/x.py" "/var$h/alice" \
+    $'\e[m'"$h/alice/x" $'\e[K'"$h/alice/x" "EnvironmentFile=-$h/alice/app.conf" "LDFLAGS=-L$h/alice/lib" "file:///C:$u/alice/x" \
+    $'\xda'"0$h/alice/app/cache.py" $'\xda'")$h/alice/app/cache.py" $'\x12'"A$u/alice/app/cache.py" "$h/nodejs" "$h/runner2/x" "$h/ubuntu-alice" "C:$u/alice" "/c$u/alice" "/mnt/c$u/alice/x" "$u/alice" "($h/alice)" "<b>$h/alice</b>"
+}
+
+@test "phone numbers reserved for examples are not findings, in any area code" {
+  put .agents/config.toml $'[gates]\nprofile = "public"'
+  passes "+1""8005550100" "+1""2125550199" "+1""5551234567"
+  finds real-phone-number "+1""8005551212" "+1""2125550200" "+1""2125550099" "+1""2065559876"
 }
 
 @test "leak-allow on a line is honored and counted, on that line only" {
@@ -518,6 +619,8 @@ say() { printf '%s\n' "$1" >"$BATS_TEST_TMPDIR/msg"; gates message "$BATS_TEST_T
     say "$subject"
     blocked "changes no test"
   done
+  for subject in "fix(deps): update react to v18.2.0" "fix(deps-dev): bump vitest" "fix(deps)!: update react to v19" "Fix(deps): x"; do say "$subject"; clean; done
+  for subject in "fix(depsy): crash" "fix(deps, api): crash" "fix(my-deps): crash" "fix(dep): crash"; do say "$subject"; blocked "changes no test"; done
   for subject in "feat: x" "docs: fix: y" "fixture: z" "prefix: a" 'Revert "fix: crash"'; do say "$subject"; clean; done
   say $'fix: crash\n\nNo-test: the bug was a typo in a label'; clean
   say $'fix: crash\n\nNo-test:   '; blocked "changes no test"
@@ -581,6 +684,10 @@ say() { printf '%s\n' "$1" >"$BATS_TEST_TMPDIR/msg"; gates message "$BATS_TEST_T
   gates ci --base "$base"
   blocked "commit $bad"
   [[ "$output" == *"changes no test"* ]]
+  git reset -q --hard "$base"
+  commit "fix(deps): update dependency react to v18.2.0" package.json '{"react": "18.2.0"}'
+  gates ci --base "$base"
+  clean
   git reset -q --hard "$base"
   commit "add" c.txt "$KEY"; git rm -q c.txt; commit "remove"
   gates ci --base "$base"
@@ -664,11 +771,21 @@ runpy.run_path(sys.argv[0], run_name="__main__")'
   run env PATH="$BATS_TEST_TMPDIR/empty" "$python" -c "$old_python" "$GATES" secrets --staged
   cannot "3.11"
   # A newer Python beside the old one does the work.
-  mkdir "$BATS_TEST_TMPDIR/newer"
-  printf '#!/bin/sh\necho "newer: $*"\n' >"$BATS_TEST_TMPDIR/newer/python3.12"
-  chmod +x "$BATS_TEST_TMPDIR/newer/python3.12"
-  run env PATH="$BATS_TEST_TMPDIR/newer" "$python" -c "$old_python" "$GATES" secrets --staged
-  [ "$output" = "newer: $GATES secrets --staged" ]
+  local version
+  for version in 3.12 3.14 3.15; do
+    mkdir "$BATS_TEST_TMPDIR/$version"
+    printf '#!/bin/sh\necho "newer: $*"\n' >"$BATS_TEST_TMPDIR/$version/python$version"
+    chmod +x "$BATS_TEST_TMPDIR/$version/python$version"
+    run env PATH="$BATS_TEST_TMPDIR/$version" "$python" -c "$old_python" "$GATES" secrets --staged
+    [ "$output" = "newer: $GATES secrets --staged" ]
+    # The installer and the runners look for it too, past a python3 that is too old.
+    printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/$version/python3"; chmod +x "$BATS_TEST_TMPDIR/$version/python3"
+    run env PATH="$BATS_TEST_TMPDIR/$version" "$BASH" -c 'source "$1"; toml_python_bin' _ "$QUARTET_ROOT/agents/lib/toml-python.sh"
+    [ "$output" = "$BATS_TEST_TMPDIR/$version/python$version" ]
+  done
+  # A machine that has one of the earlier ones keeps using it.
+  run env PATH="$BATS_TEST_TMPDIR/3.15:$BATS_TEST_TMPDIR/3.12" "$BASH" -c 'source "$1"; toml_python_bin' _ "$QUARTET_ROOT/agents/lib/toml-python.sh"
+  [ "$output" = "$BATS_TEST_TMPDIR/3.12/python3.12" ]
 }
 
 @test "a script of the project that is named like a Python module is not imported" {

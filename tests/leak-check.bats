@@ -24,7 +24,7 @@ plant() { # <text> — track one file holding only <text>
 sample_for() {
   local a20="abcdefghijklmnopqrst"
   case "$1" in
-    real-phone-number) printf '+1%s' 2065550123 ;;
+    real-phone-number) printf '+1%s' 2065559876 ;;
     home-path)         printf '/%s/%s/code' home alice ;;
     private-email)     printf 'alice@%s.com' gmail ;;
     tailnet-host)      printf 'box.tail1234.%s.net' ts ;;

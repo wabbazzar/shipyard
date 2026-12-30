@@ -36,7 +36,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 if sys.version_info < (3, 11):  # no tomllib; a newer Python may be installed beside this one
-    for name in ("python3.13", "python3.12", "python3.11"):
+    for name in ("python3.13", "python3.12", "python3.11", "python3.14", "python3.15"):
         with contextlib.suppress(OSError):
             os.execvp(name, [name, *sys.argv])
     print("gates: could not run: this needs Python 3.11 or newer on PATH", file=sys.stderr)
@@ -47,10 +47,14 @@ import tomllib
 CONFIG = ".agents/config.toml"
 MARKER = "leak-allow"
 GIT_ENV = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
-LONG = "a1B2c3D4e5" * 6
+LONG, HEX = "a1B2c3D4e5" * 6, "0123456789abcdef" * 4
+# What is not a secret although it has the shape of one: an example, your-..., one character again and again.
+PLACEHOLDER = re.compile(rb"(?i)example|your[-_]|x{4}$|(\w)\1{7}")
+# Files with a private name that are usually public. Only their content is checked.
+PUBLIC_FILE = re.compile(rb"(?is)(?:^|/)(?:\.env\.(?:development|test)|templates/(?:.*/)?secrets?\.ya?ml)$")
 
-# Rule, the profile it starts at, pattern, example. Examples are split in two so
-# that this file passes its own scan. "private-file" is matched against the path.
+# Rule, the profile it starts at, pattern, examples (one a line). They are split in two so that
+# this file passes its own scan. "private-file" is matched against the path.
 RULES = [
     ("private-key", "secrets", rb"-----BEGIN[ A-Z0-9]{0,40}PRIVATE KEY(?: BLOCK)?-----",
      "-----BEGIN RSA PRIVATE" " KEY-----"),
@@ -61,28 +65,50 @@ RULES = [
     ("gitlab-token", "secrets", rb"glpat-[\w-]{20,}", "glpat" "-" + LONG),
     ("aws-key", "secrets", rb"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])", "AK" "IA" + "Q7" * 8),
     ("google-key", "secrets", rb"AIza[\w-]{35}|GOCSPX-[\w-]{28}", "AI" "za" + LONG[:35]),
-    ("slack-token", "secrets", rb"xox[abeoprs]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/[A-Za-z0-9/]{30,}",
-     "xox" "b-" + LONG),
+    ("slack-token", "secrets", rb"xox[abeoprs]-[A-Za-z0-9-]{10,}|xoxc-[0-9][A-Za-z0-9-]{30,}|xoxd-[A-Za-z0-9%+/]{40,}"
+                               rb"|xapp-[0-9]-[A-Za-z0-9-]{40,}|hooks\.slack\.com/services/[A-Za-z0-9/]{30,}",
+     "xox" "b-" + LONG + "\nxox" "c-1" + LONG + "\nxox" "d-" + LONG + "\nxa" "pp-1-" + LONG),
+    ("discord-webhook", "secrets", rb"discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]{17,20}/[\w-]{60,}",
+     "discord.com/api/web" "hooks/" + HEX[1:10] * 2 + "/" + LONG),
     ("stripe-key", "secrets", rb"[rs]k_live_[A-Za-z0-9]{20,}", "sk_" "live_" + LONG),
     ("npm-token", "secrets", rb"npm_[A-Za-z0-9]{36}", "npm" "_" + LONG),
     ("pypi-token", "secrets", rb"pypi-[\w-]{50,}", "pypi" "-" + LONG),
     ("sendgrid-key", "secrets", rb"SG\.[\w-]{16,32}\.[\w-]{32,64}", "SG" "." + LONG[:22] + "." + LONG[:43]),
     ("huggingface-token", "secrets", rb"\bhf_[A-Za-z0-9]{30,}", "hf" "_" + LONG),
     ("telegram-token", "secrets", rb"(?<![0-9])[0-9]{8,10}:AA[\w-]{33}", "123456789" ":AA" + LONG[:33]),
-    # Not a password: a variable, a placeholder, the user name again, or fewer than four characters.
+    ("openrouter-key", "secrets", rb"sk-or-v1-[0-9a-f]{40,}", "sk-" "or-v1-" + HEX),
+    ("groq-key", "secrets", rb"gsk_[A-Za-z0-9]{40,}", "gsk" "_" + LONG),
+    ("xai-key", "secrets", rb"xai-[A-Za-z0-9]{60,}", "xai" "-" + LONG),
+    ("webhook-secret", "secrets", rb"whsec_[A-Za-z0-9+/]{24,}", "whsec" "_" + LONG),
+    ("shopify-token", "secrets", rb"shpat_[0-9a-f]{32}", "shpat" "_" + HEX),
+    ("digitalocean-token", "secrets", rb"dop_v1_[0-9a-f]{64}", "dop" "_v1_" + HEX),
+    ("supabase-token", "secrets", rb"sbp_(?:oauth_)?[0-9a-f]{40}", "sbp" "_" + HEX),
+    # Not the two keys that Microsoft publishes for its emulators.
+    ("azure-key", "secrets", rb"AccountKey=(?!Eby8vdM02x|C2y6yDjf5/)[A-Za-z0-9+/]{60,}", "Account" "Key=" + LONG),
+    # Not a password: a variable, a placeholder, the user name again, fewer than four characters, or for this machine.
     ("credential-url", "secrets", rb"(?i)(?<=[a-z0-9])://([^\s/:@\"'`<>]{0,64}):(?![$#{\[<*]|%[sv(]"
-                                  rb"|(?:\1|password|passwd|pass|pwd|secret|token|changeme|x+|\.+|your[\w-]*)@)"
-                                  rb"[^\s/@\"'`<>]{4,128}@", "https://app:" "hunter22@db.example.com"),
+                                  rb"|(?:\1|password|passwd|pass|pwd|secret|token|changeme|(.)\2*|your[\w-]*)@)"
+                                  rb"([^\s/@\"'`<>]{4,128})@(?!(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-]))",
+     "https://app:" "hunter22@db.example.com"),
     ("private-file", "secrets",
-     rb"(?i)(?:^|/)(?![^/]*(?:example|sample|template)[^/]*$)(?:\.env(?:[._-][^/]*)?|[^/]+\.env"
+     rb"(?i)(?:^|/)(?![^/]*(?:example|sample|template)[^/]*$)(?:\.env(?:rc)?(?:[._-][^/]*)?"
+     rb"|[^/]+\.(?:env|tfvars(?:\.json)?)"
      rb"|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|ppk|p12|pfx|jks|keystore|kdbx?)"
      rb"|\.(?:netrc|pgpass|pypirc|htpasswd|git-credentials)|(?:credentials|secrets?)\.(?:json|ya?ml|toml|ini)"
-     rb"|(?:client_secret|service[-_]account)[^/]*\.json|(?:cookies|storage[-_]?state)\.(?:json|txt))$", ".env"),
-    ("home-path", "public", rb"/home/(?!user\b|\.local)[a-z][a-z0-9_-]+"
-                            rb"|/Users/(?!(?:you|user|name|username|me|Shared)\b)[A-Za-z][\w.-]+", "/home" "/alice"),
+     rb"|(?:client_secret|service[-_]account)[^/]*\.json|(?:cookies|storage[-_]?state)\.(?:json|txt))$", ".env\n.envrc\nprod.tfvars"),
+    # Only where a path starts: not after a name, a dot or a closing bracket. One letter is no name in "\n", in an option
+    # such as -I, in a color code and in /c/Users, and in a binary file it can be a length. /var and /usr can hold /home.
+    ("home-path", "public",
+     rb"/home/(?:(?<![\w.@~*)}\]]/home/)|(?<=[\\-]\w/home/)|(?<=[0-9\[][mK]/home/)|(?<=/(?:var|usr)/home/)"
+     rb"|(?<=[\0-\x08\x0e-\x1f\xc0-\xff][!-~]/home/))"
+     rb"(?!user\b|(?:node|runner|vscode|ubuntu|linuxbrew)(?![\w-]))[a-z][a-z0-9_-]+"
+     rb"|/Users/(?:(?<![\w.@~*)}\]]/Users/)|(?<=[\\/-]\w/Users/)|(?<=[0-9\[][mK]/Users/)"
+     rb"|(?<=[\0-\x08\x0e-\x1f\xc0-\xff][!-~]/Users/))"
+     rb"(?!(?:you|user|name|username|me|Shared|runner)\b)[A-Za-z][\w.-]+", "/home" "/alice\n/Users" "/alice"),
     ("private-email", "public", rb"(?i)(?<=[\w.%+-])@(?:gmail|googlemail|yahoo|outlook|hotmail|icloud|proton"
                                 rb"|protonmail|aol|gmx|fastmail)\.[a-z]+", "alice" "@gmail.com"),
-    ("real-phone-number", "public", rb"\+1(?!555)[0-9]{9}", "+1" "2065550123"),
+    # 555-0100 to 555-0199 are for examples, in every area code.
+    ("real-phone-number", "public", rb"\+1(?!555|[0-9]{3}55501)[0-9]{9}", "+1" "2065559876"),
     ("tailnet-host", "public", rb"(?<=[a-z0-9-])\.ts\.net", "box.tail1234" ".ts.net"),
     ("signal-uuid-pair", "public", rb"sourceUuid.{0,40}[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
      "sourceUuid=0123" "4567-89ab-cdef-0123-456789abcdef"),
@@ -91,6 +117,11 @@ RULES = [
 
 class CannotRun(Exception):
     """The check did not happen, so it must not count as a pass."""
+
+
+def finds(pattern, data):
+    """Whether a rule matches anything but placeholders. In a rule with groups the last one is the secret."""
+    return any(not PLACEHOLDER.search(match[match.lastindex or 0]) for match in pattern.finditer(data))
 
 
 def git(*args, data=b"", otherwise=None):
@@ -203,17 +234,17 @@ class Scan:
         for rule, pattern in self.rules.items():
             if pattern.search(data):
                 for number, line in enumerate(data.split(b"\n"), 1):
-                    if pattern.search(line):
+                    if finds(pattern, line):
                         self.report(rule, key, f"{label or key}:{number}{where}", MARKER.encode() in line)
 
     def file(self, path, data, where=""):
         """Check a file's type, its name and its content, binary files included."""
         self.files += 1
         key, parts = os.fsdecode(path), path.replace(b"/", b"\n")  # so that a folder called home is not a home path
-        in_name = [rule for rule, pattern in self.rules.items() if pattern.search(parts)]
+        in_name = [rule for rule, pattern in self.rules.items() if finds(pattern, parts)]
         plain = re.fullmatch(r"[\w./+@=,~()\[\]{}$% -]+", key, re.ASCII)
         label = "a file whose name is withheld" if in_name else key if plain else ascii(key)
-        if self.name_rule.search(path):
+        if self.name_rule.search(path) and not PUBLIC_FILE.search(path):
             in_name.append("private-file")
         for rule in in_name:
             self.report(rule, key, label + where)
@@ -369,7 +400,7 @@ def run_commands(settings):
     return 0
 
 
-FIX = re.compile(rb"\s*fix(?:\([^)\n]*\))?!?:", re.I)
+FIX = re.compile(rb"\s*fix(?:\((?!deps(?:-dev)?\))[^)\n]*\))?!?:", re.I)  # fix(deps) is a bot with a new version number
 NO_TEST = re.compile(rb"^No-test:[ \t]*\S", re.I | re.M)
 TEST_FILE = re.compile(rb"(?i:(?:^|/)(?:tests?|__tests__|spec|e2e)/|(?:^|[/._-])tests?[._-][^/]*$|[._-]spec\.[^/]+$|\.bats$)"
                        rb"|[a-z0-9](?:Tests?|Spec)\.\w+$")
@@ -579,22 +610,25 @@ def hook(name, *args):
 
 
 def self_test():
-    """Stage every rule's example in a scratch repository and scan it like a commit."""
+    """Stage every rule's examples in a scratch repository and scan them like a commit."""
     for name in git("rev-parse", "--local-env-vars").decode().split():
         GIT_ENV.pop(name, None)
-    scan = Scan({"profile": "public", "allow": []})
+    scan, expected = Scan({"profile": "public", "allow": []}), set()
     with tempfile.TemporaryDirectory(prefix="shipyard-gates-") as folder, contextlib.chdir(folder):
-        for rule, _, _, example in RULES:
-            Path(example if rule == "private-file" else f"{rule}.txt").write_text(example)
+        for rule, _, _, examples in RULES:
+            for number, example in enumerate(examples.split("\n")):
+                file = example if rule == "private-file" else f"{rule}-{number}.txt"
+                Path(file).write_text(example)
+                expected.add(f"LEAK [{rule}] {file}" if rule == "private-file" else f"LEAK [{rule}] {file}:1")
         git("init", "-q")
         git("add", "-f", ".")
         reader.cache_clear()
         scan.staged()
-    missed = [rule for rule, *_ in RULES if f"LEAK [{rule}]" not in "".join(scan.findings)]
-    if missed or len(scan.findings) != len(RULES):
-        print(f"self-test: failed. {len(scan.findings)} findings for {len(RULES)} rules. Missed: {', '.join(missed)}")
+    missed = expected.difference(scan.findings)
+    if missed or len(scan.findings) != len(expected):
+        print(f"self-test: failed. {len(scan.findings)} findings for {len(expected)} examples. Missed: {', '.join(sorted(missed))}")
         return 1
-    print(f"self-test: all {len(RULES)} rules find their example")
+    print(f"self-test: all {len(RULES)} rules find their examples")
     return 0
 
 
