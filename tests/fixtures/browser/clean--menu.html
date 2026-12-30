@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>An open menu whose own backdrop lies under it, over a page that it hides from screen readers</title>
+<link rel="stylesheet" href="base.css">
+<style>.menu, .menu > div { position: fixed; inset: 0; } .menu p { position: absolute; top: 60px; left: 16px; margin: 0; background: #ddd; } a { display: block; height: 44px; }</style>
+<main aria-hidden="true"><button>Options</button><p>Orders</p></main>
+<div class="menu"><div></div><p><a href="#1">Rename</a><a href="#2">Delete</a></p></div>

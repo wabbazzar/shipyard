@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A web component that scrolls what it is given, and one in a box that scrolls</title>
+<link rel="stylesheet" href="base.css">
+<my-page style="display:block;height:200px"><div style="height:900px">Orders</div><button>Save</button></my-page>
+<div style="height:200px;overflow-y:auto"><my-list><div style="height:900px">Notes</div><button>Copy</button></my-list></div>
+<script>
+  document.querySelector('my-page').attachShadow({ mode: 'open' }).innerHTML = '<div style="height:100%;overflow-y:auto"><slot></slot></div>';
+  document.querySelector('my-list').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+</script>

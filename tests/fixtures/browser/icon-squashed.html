@@ -1,12 +1,15 @@
 <!doctype html>
-<html data-findings="2">
+<html data-findings="3">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Icons crushed by the text beside them, one with a size in both directions and one with only a height</title>
+<title>Icons crushed by the text beside or below them: one with a size in both directions, one with only a height, and one pressed flat</title>
 <link rel="stylesheet" href="base.css">
 <div style="display:flex;width:60px;overflow:hidden">
   <svg width="24" height="24" viewBox="0 0 24 24" style="min-width:0"><circle cx="12" cy="12" r="10"/></svg><span style="flex:0 0 52px">Ready</span>
 </div>
 <div style="display:flex;width:60px;overflow:hidden">
   <svg viewBox="0 0 24 24" style="height:24px;min-width:0"><circle cx="12" cy="12" r="10"/></svg><span style="flex:0 0 52px">Later</span>
+</div>
+<div style="display:flex;flex-direction:column;width:60px;height:34px;overflow:hidden">
+  <svg width="24" height="24" viewBox="0 0 24 24" style="min-height:0"><circle cx="12" cy="12" r="10"/></svg><span style="flex:0 0 22px">Never</span>
 </div>

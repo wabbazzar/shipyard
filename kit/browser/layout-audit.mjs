@@ -111,11 +111,13 @@ function insetsFor(width, height) {
 }
 
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-// Many apps keep the page in a #/hash or in ?page=, so what was asked for there must still be there.
+// Many apps keep the page in a #/hash or in ?page=, so what was asked for there must still be there. A hash is compared
+// like an address of its own, because an app may complete it in the same way.
 const samePage = (asked, got) => {
   const [from, to] = [new URL(asked), new URL(got)];
   const [x, y] = [from, to].map(url => url.origin + url.pathname.replace(/\/(index\.html)?$/, ''));
-  return x === y && (!from.hash.startsWith('#/') || from.hash === to.hash)
+  const [hash, now] = [from, to].map(url => /^#!?\//.test(url.hash) && url.origin + url.hash.replace(/^#!?/, ''));
+  return x === y && (!hash || (now && samePage(hash, now)))
     && [...from.searchParams].every(([key, value]) => to.searchParams.getAll(key).includes(value));
 };
 
@@ -123,7 +125,7 @@ const samePage = (asked, got) => {
 async function look(browser, settings, view) {
   const [width, height] = view.size.split('x').map(Number);
   // isMobile stays off: there Chromium grows the window to fit what overflows, and moves every fixed box with it.
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: view.theme, hasTouch: Math.min(width, height) < 500, serviceWorkers: 'block' });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: view.theme, hasTouch: Math.min(width, height) < 500 });
   let timer;
   const late = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`it was not ready after ${count(settings.timeout, 'second')}`)), settings.timeout * 1000); });
   try {
@@ -137,8 +139,12 @@ async function look(browser, settings, view) {
 }
 
 async function check(context, settings, view, insets) {
-  // Blocked, register() gives a page nothing to work with, which no real browser does. Here it never answers.
-  await context.addInitScript(() => { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); });
+  // A service worker would answer in place of the app. Here register() never does, which every page must bear.
+  await context.addInitScript(() => {
+    try {
+      navigator.serviceWorker.register = () => new Promise(() => {});
+    } catch { /* http and sandboxed frames have none */ }
+  });
   await settings.setup?.(context);
   const page = await context.newPage();
   const findings = [];
@@ -211,7 +217,8 @@ function summarize({ off, knownGaps, narrowed }, views) {
     const id = f => JSON.stringify([view.page, f.rule, f.element]);
     for (const finding of view.allowed) exempt.add(id(finding));
     for (const finding of view.findings) {
-      const gap = knownGaps.find(gap => gap.rule === finding.rule && covers(gap, view) && (!gap.element || finding.element.includes(gap.element)));
+      // A view without `skipped` was never judged, and nothing may turn that into a pass.
+      const gap = view.skipped && knownGaps.find(gap => gap.rule === finding.rule && covers(gap, view) && (!gap.element || finding.element.includes(gap.element)));
       if (gap) { matched.add(gap); accepted.add(id(finding)); continue; }
       if (!open.has(id(finding))) open.set(id(finding), { ...finding, page: view.page, where: new Set() });
       open.get(id(finding)).where.add(`${view.size} ${view.theme}`);
@@ -231,7 +238,7 @@ function summarize({ off, knownGaps, narrowed }, views) {
   });
   for (const gap of narrowed || blocked.length ? [] : unmatched) {
     findings += 1;
-    console.log(`known gap: ${gap.rule} on ${gap.route ?? 'every page'} (${gap.ticket}) matches nothing now; correct or delete the entry`);
+    console.log(`known gap: ${gap.rule} on ${gap.route ?? 'every page'}${gap.size ? ` at ${gap.size}` : ''} (${gap.ticket}) matches nothing now; correct or delete the entry`);
   }
   if (narrowed && unmatched.length) console.log('not checked: known gaps: only a run without --routes, --sizes and --themes can tell which are closed');
 

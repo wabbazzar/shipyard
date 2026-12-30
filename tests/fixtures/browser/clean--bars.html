@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A round button inside its bar, a drawing over a checkbox, lists that a script opened over a pane, and rows moved by a margin or by left</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; min-height: 0; padding-bottom: 84px; overflow-y: auto; }
+  a { display: block; min-width: 60px; height: 44px; }
+  nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; height: 84px; background: #eee; }
+  .add { position: fixed; bottom: 40px; left: calc(50% - 22px); width: 44px; padding: 0; }
+  .pay { display: flex; justify-content: space-between; }
+  main button { width: 90px; }
+  label { position: relative; display: block; height: 44px; }
+  label svg { position: absolute; top: 0; left: 0; width: 24px; height: 24px; }
+  .open { position: absolute; width: 90px; height: 176px; background: #ddd; }
+  .steps, .news { overflow: hidden; }
+  .steps div { display: flex; width: 300%; transition: margin-left .3s; }
+  .steps div.old { position: relative; left: 0; transition: left .3s; }
+  .steps p { flex: 1; margin: 0; }
+  .news div { position: relative; display: flex; animation: news 20s linear infinite; }
+  .news a { flex: 0 0 900px; }
+  @keyframes news { from { left: 0; } to { left: -900px; } }
+</style>
+<main>
+  <div class="steps"><div><p><button>Start</button></p><p><button>Back</button></p><p><button>Done</button></p></div></div>
+  <div class="steps"><div class="old"><p><button>One</button></p><p><button>Two</button></p><p><button>Three</button></p></div></div>
+  <div class="news"><div><a href="#1">First</a><a href="#2">Second</a></div></div>
+  <label><input type="checkbox"><svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg> Gift</label>
+  <div style="height:1200px">Order</div>
+  <div class="pay"><button>Card</button><button>Cash</button><button>Later</button></div>
+</main>
+<nav><a href="#3">Home</a><button class="add" aria-label="New">+</button><a href="#4">Search</a></nav>
+<div class="open" id="card" style="top:0;left:0"><a href="#5">Visa</a></div>
+<div class="open" id="cash" style="left:calc(50% - 45px)"><a href="#6">Euro</a></div>
+<div class="open" style="bottom:70px;right:0"><a href="#7">Friday</a></div>
+<script>
+  // As popups are placed: by a transform, by top and by bottom.
+  document.getElementById('card').style.transform = `translate(0, ${innerHeight - 246}px)`;
+  document.getElementById('cash').style.top = `${innerHeight - 246}px`;
+</script>

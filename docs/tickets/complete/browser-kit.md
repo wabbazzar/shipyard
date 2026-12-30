@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Built; one item waits for the first run of the `browser` job on GitHub
+- **Status:** Built
 - **Priority:** medium
 - **Type:** feature
 - **Estimated Points:** 8 across 2 phases (each ≤5)

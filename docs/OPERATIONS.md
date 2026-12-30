@@ -258,6 +258,9 @@ export default {
   routes like `/#/settings`.
 - `top-edge-fill` runs only on a page with an `apple-mobile-web-app-capable` or
   `mobile-web-app-capable` tag. A manifest link alone does not count.
+- A carousel that clips its slides and moves them by `scrollLeft` looks like any
+  box that cuts off its content, so the slides beside the first one are reported
+  as `unreachable`. Give it the mark.
 - `box-overflow` looks at the right edge only, so it finds little on pages that
   run from right to left.
 - The browser is the project's own Playwright, or else the one in

@@ -15,7 +15,9 @@
   .skip { position: absolute; top: -60px; }
   .left, .right { position: absolute; top: 0; bottom: 0; width: 240px; background: #ddd; }
   .left { left: -240px; }
-  .right { left: 100%; }
+  .right { left: calc(100% + 8px); }
+  .left.next { left: 100vw; }
+  .under { position: absolute; top: 100vh; height: 200px; }
   .body { flex: 1; position: relative; display: flex; min-height: 0; }
   .side { flex: none; width: 240px; margin-left: -240px; }
   .shut { flex: none; width: 0; padding: 0 8px; overflow: hidden; }
@@ -45,6 +47,8 @@
   </div>
   <aside class="left"><a href="#9">Settings</a></aside>
   <aside class="right"><a href="#10">Details</a></aside>
+  <aside class="left next"><a href="#14">Notes</a></aside>
+  <aside class="under"><a href="#15">Share it</a></aside>
 </div>
 <script>
   document.getElementById('main').innerHTML = '<h1>Orders</h1>' + Array.from({ length: 30 }, (_, i) => `<p><button><span class="reader">Star order ${i}</span><svg viewBox="0 0 24 24"><path d="M2 9h20L6 22l6-20 6 20z"/></svg></button></p>`).join('') + '<div class="more"><a href="#11">Print</a><a href="#12">Archive</a></div>';

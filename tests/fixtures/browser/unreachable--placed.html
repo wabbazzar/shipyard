@@ -1,0 +1,10 @@
+<!doctype html>
+<html data-findings="4">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Buttons below the edge of a box that cuts them off: placed there, in a grid with gutters, and pulled up a little</title>
+<link rel="stylesheet" href="base.css">
+<style>section { position: relative; width: 240px; height: 120px; margin: 0 20px 8px; overflow: hidden; } p { height: 130px; margin: 0; }</style>
+<section>Order 12<button style="position:absolute;top:140px;left:8px">Cancel</button></section>
+<section><p>Address</p><div style="display:flex;margin:0 -12px"><button>Save</button><button>Back</button></div></section>
+<section><p>Total</p><button style="position:relative;left:-2px;margin-top:-4px">Pay</button></section>

@@ -146,6 +146,25 @@ pages() {
   audit --config "$CONFIG"
   [ "$status" -eq 0 ]
   [[ "$output" == *"1 known gap"* ]]
+
+  # It counts for the page, the size and the element it names, and never for a page that did not load.
+  audit --config "$CONFIG" --sizes 320x568,390x844
+  [ "$status" -eq 0 ]
+  config "{ $state, knownGaps: [{ rule: 'box-overflow', size: '320x568', ticket: 'docs/tickets/7.md' }] }"
+  audit --config "$CONFIG" --sizes 320x568,390x844
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"[390x844 light]"*"1 known gap"* ]]
+  local where
+  for where in 'route: "/"' 'element: "#other"'; do
+    config "{ $state, knownGaps: [{ rule: 'box-overflow', $where, ticket: 'docs/tickets/7.md' }] }"
+    audit --config "$CONFIG"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *box-overflow*"0 known gaps"* ]]
+  done
+  config "{ knownGaps: [{ rule: 'failed-request', ticket: 'docs/tickets/7.md' }] }"
+  audit --config "$CONFIG" --routes /nowhere.html
+  [ "$status" -eq 1 ]
+  [[ "$output" == *failed-request*404* ]]
 }
 
 # gap <where> [more settings]: a full run of /tabs.html, as the settings file asks for it, with one known gap
@@ -162,7 +181,7 @@ gap() {
   for where in 'route: "/tabs.html"' 'route: "/tab.html"' 'size: "320x56"'; do
     gap "$where"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"docs/tickets/7.md"*"delete the entry"* ]]
+    [[ "$output" == *"$(cut -d'"' -f2 <<<"$where") "*"docs/tickets/7.md"*"delete the entry"* ]]
   done
 
   # Not by one that stopped halfway, was sent elsewhere, or was narrowed by hand.
@@ -199,16 +218,16 @@ gap() {
 
 @test "a page that sends you elsewhere is a finding, a trailing slash or a tidied address is not" {
   needs_browser
-  audit --routes '/settings.html,/router.html#/settings,/router.html?page=settings'
+  audit --routes '/settings.html,/router.html#/settings,/router.html?page=settings,/router.html#!/settings'
   [ "$status" -eq 1 ]
-  [[ "$output" == *redirect*index.html*redirect*"#/login"*redirect*"?page=login"* ]]
-  audit --routes '/docs,/router.html#/about,/router.html#news,/router.html?page=about'
+  [[ "$output" == *redirect*index.html*redirect*"#/login"*redirect*"?page=login"*redirect*"#!/login"* ]]
+  audit --routes '/docs,/router.html#/about,/router.html#/list,/router.html#news,/router.html?page=about'
   [ "$status" -eq 0 ]
 }
 
 @test "a page that registers a service worker is not blamed for the browser that refuses it" {
   needs_browser
-  audit --routes /worker.html
+  audit --routes /worker.html,/sealed.html # which has a frame that may not have one
   [ "$status" -eq 0 ]
   # Without https a page has no service workers at all.
   config '{ setup: context => context.route("http://app.test/", route => route.fulfill({ contentType: "text/html", body: "<meta name=viewport content=width=device-width><h1>Home</h1>" })) }'
@@ -261,6 +280,12 @@ gap() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"not checked: covered, safe-area, unreachable: <div#map"*"(/map.html)"* ]]
 
+  # Nor what lies past the edge of a row that may be a carousel.
+  config '{ states: [{ name: "row", route: "/", prepare: page => page.evaluate(() => { document.body.innerHTML = `<div style="width:120px;overflow:hidden"><div style="display:flex;transition:transform .2s"><span style="flex:0 0 100px">Order</span><span style="flex:0 0 100px">Total</span></div></div>`; }) }] }'
+  audit --config "$CONFIG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not checked: box-overflow: <div"* ]]
+
   # Nor what sits in another document or a shadow root, open or closed.
   audit --routes /sealed.html,/component.html
   [ "$status" -eq 0 ]
@@ -273,6 +298,15 @@ gap() {
   audit --routes /blank.html
   [ "$status" -eq 2 ]
   [[ "$output" == *"could not check /blank.html"*"shows nothing"* ]]
+  # A skip link, a closed drawer and a component that never started are not the page.
+  local html
+  for html in '<a href="#a" style="position:absolute;top:-60px">Skip</a>' '<aside style="position:fixed;left:0;width:280px;transform:translateX(-100%)">Home</aside>' \
+    '<app-root style="display:block;height:100px"></app-root>'; do
+    config "{ states: [{ name: 'empty', route: '/', prepare: page => page.evaluate(html => { document.body.innerHTML = html; }, \`$html\`) }] }"
+    audit --config "$CONFIG"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"shows nothing"* ]]
+  done
 
   config '{ routes: [], states: ["<canvas>", "<img width=99 height=99>", "<video>", "<svg><text y=20>Hi</text></svg>", "<button style=width:44px;height:44px>"]
     .map(html => ({ name: html, route: "/", prepare: page => page.evaluate(html => { document.body.innerHTML = html; }, html) })) }'

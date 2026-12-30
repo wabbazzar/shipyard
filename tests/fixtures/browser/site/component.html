@@ -3,4 +3,4 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>All of this app is inside a component that has no box of its own</title>
 <my-app style="display:contents"></my-app>
-<script>document.querySelector('my-app').attachShadow({ mode: 'closed' }).innerHTML = '<h1>Home</h1>';</script>
+<script>customElements.define('my-app', class extends HTMLElement {}); document.querySelector('my-app').attachShadow({ mode: 'closed' }).innerHTML = '<h1>Home</h1>';</script>

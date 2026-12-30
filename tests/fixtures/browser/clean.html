@@ -77,6 +77,8 @@
   .avatar { position: relative; width: 120px; height: 120px; }
   .avatar .photo { width: 120px; height: 120px; }
   .avatar .edit { position: absolute; right: -10px; bottom: -10px; width: 44px; padding: 0; }
+  .more { position: absolute; visibility: hidden; }
+  .more a { display: block; height: 20px; }
   .faces { display: flex; }
   .faces a { width: 44px; height: 44px; border-radius: 22px; background: #bbb; }
   .faces a + a { margin-left: -12px; }
@@ -162,6 +164,7 @@
   <div class="field"><input aria-label="Search" value="soup with more words than the field can show at once, even on a desktop screen that is very wide, so the end of it is out of sight until you move the cursor along it"><button aria-label="Clear">x</button></div>
   <div class="tile"><a href="#7">The whole tile is a link</a><button>Save</button></div>
   <div class="avatar"><button class="photo">Photo</button><button class="edit">Edit</button></div>
+  <div class="more"><a href="#13">Archive</a></div>
   <div class="faces"><a href="#8" aria-label="Ann"></a><a href="#9" aria-label="Ben"></a><a href="#10" aria-label="Cat"></a></div>
   <p style="width:200px">Two links that wrap: <a href="#11">the first one is long</a> <a href="#12">and so is the second one</a></p>
   <div class="panel"><div>

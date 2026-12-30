@@ -5,6 +5,8 @@
 <h1>Welcome</h1>
 <script>
   if (location.hash === '#/settings') location.hash = '#/login';
+  if (location.hash === '#!/settings') location.hash = '#!/login';
+  if (location.hash === '#/list') location.hash = '#/list?tab=all';
   if (location.hash === '#news') history.replaceState(null, '', location.pathname);
   if (location.search === '?page=settings') history.replaceState(null, '', '?page=login');
   if (location.search === '?page=about') history.replaceState(null, '', '?lang=en&page=about');

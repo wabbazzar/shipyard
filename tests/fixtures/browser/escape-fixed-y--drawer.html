@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A drawer taller than the window: pulled down a little, but its first lines are lost above</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  div { position: fixed; bottom: 0; left: 0; right: 0; height: 800px; touch-action: none; transform: translate3d(0, 40px, 0); background: #ddd; }
+  div::after { content: ""; position: absolute; top: 100%; left: 0; right: 0; height: 200%; background: inherit; }
+</style>
+<div>12 places<p>Bakery</p></div>
