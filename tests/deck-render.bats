@@ -12,7 +12,8 @@
 #   2. A REAL RENDER check (scripts/check-deck-render.mjs) that opens every crew
 #      drawer in a headless browser and asserts the structure and the click
 #      behavior. Skipped when playwright is unavailable; point NODE_PATH or
-#      PLAYWRIGHT_MODULE_DIR at an install to enable it.
+#      PLAYWRIGHT_MODULE_DIR at an install to enable it. With the second one set,
+#      as in CI's browser job, a missing browser is a failure.
 
 setup() {
   QUARTET_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
@@ -40,7 +41,7 @@ setup() {
 
 @test "rendered deck: every skill item keeps its toggle, chip and chevron" {
   run node "$QUARTET_ROOT/scripts/check-deck-render.mjs"
-  if [ "$status" -eq 3 ]; then skip "playwright unavailable: $output"; fi
+  if [ "$status" -eq 3 ] && [ -z "${PLAYWRIGHT_MODULE_DIR:-}" ]; then skip "playwright unavailable: $output"; fi
   echo "$output"
   [ "$status" -eq 0 ]
 }
