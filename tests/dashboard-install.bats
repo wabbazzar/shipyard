@@ -52,10 +52,11 @@ esac'
 
   CREW_SERVICE="$SYSTEMD_DIR/fixture-build.service"
   CREW_TIMER="$SYSTEMD_DIR/fixture-build.timer"
+  # Without quotes, as install.sh writes it.
   cat >"$CREW_SERVICE" <<EOF
 [Service]
 ExecStart=/bin/bash $QUARTET_ROOT/agents/build/runner.sh --project /fixture --mode build
-Environment="QUARTET_EVENTS_DIR=$EVENTS_DIR"
+Environment=QUARTET_EVENTS_DIR=$EVENTS_DIR
 EOF
   printf '%s\n' '[Timer]' 'OnCalendar=daily' >"$CREW_TIMER"
 }
@@ -272,6 +273,15 @@ EOF
   run dashboard --install
   [ "$status" -eq 2 ]
   [[ "$output" == *"multiple crew event directories found"* ]]
+  # The owner has chosen once: that holds until they choose another one.
+  run dashboard --install --events-dir "$OTHER_EVENTS"
+  [ "$status" -eq 0 ]
+  local mode
+  for mode in --doctor --install --uninstall; do
+    run dashboard "$mode"
+    [ "$status" -eq 0 ]
+    [ "$mode" = --uninstall ] || grep -Fq "QUARTET_EVENTS_DIR=$OTHER_EVENTS\"" "$SYSTEMD_DIR/shipyard-dashboard.service"
+  done
   [ ! -e "$SYSTEMD_DIR/shipyard-dashboard.service" ]
 }
 

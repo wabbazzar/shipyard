@@ -230,48 +230,32 @@ if path.suffix == ".plist":
         value = plistlib.load(source).get("EnvironmentVariables", {}).get(key, "")
 else:
     value = ""
-    prefix = "Environment=\"" + key + "="
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith(prefix) and line.endswith('"'):
-            raw = line[len(prefix):-1]
-            value = re.sub(r"\\(.)", r"\1", raw).replace("%%", "%")
-            break
+    # The dashboard's own unit quotes the assignment, install.sh does not in the crew's.
+    found = re.search(r'^Environment=("?)%s=(.*)\1$' % re.escape(key), path.read_text(encoding="utf-8"), re.M)
+    if found:
+        value = re.sub(r"\\(.)", r"\1", found[2]).replace("%%", "%")
 if isinstance(value, str):
     print(value)
 PY
 }
 
+# The folder that the crews write their events to. Of several, the one that the installed dashboard reads.
 discover_crew_events() {
-  local candidate value found="" manifest_name
-  if [ "$SCHEDULER" = "launchd" ]; then
-    for candidate in "$MANIFEST_DIR"/*.plist; do
-      [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
-      [ "$candidate" != "$MANIFEST" ] || continue
-      grep -Fq '/agents/' "$candidate" 2>/dev/null || continue
-      grep -Fq '/runner.sh' "$candidate" 2>/dev/null || continue
-      value="$(manifest_value "$candidate" QUARTET_EVENTS_DIR 2>/dev/null || true)"
-      [ -n "$value" ] || continue
-      case "$found" in
-        "") found="$value" ;;
-        "$value") : ;;
-        *) echo "multiple crew event directories found; pass --events-dir" >&2; return 2 ;;
-      esac
-    done
-  else
-    for candidate in "$MANIFEST_DIR"/*.service; do
-      [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
-      [ "$candidate" != "$MANIFEST" ] || continue
-      grep -Fq '/agents/' "$candidate" 2>/dev/null || continue
-      grep -Fq '/runner.sh' "$candidate" 2>/dev/null || continue
-      value="$(manifest_value "$candidate" QUARTET_EVENTS_DIR 2>/dev/null || true)"
-      [ -n "$value" ] || continue
-      case "$found" in
-        "") found="$value" ;;
-        "$value") : ;;
-        *) echo "multiple crew event directories found; pass --events-dir" >&2; return 2 ;;
-      esac
-    done
-  fi
+  local candidate value found="" several="" own suffix=service
+  [ "$SCHEDULER" != "launchd" ] || suffix=plist
+  own="$(manifest_value "$MANIFEST" QUARTET_EVENTS_DIR 2>/dev/null || true)"
+  for candidate in "$MANIFEST_DIR"/*."$suffix"; do
+    [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
+    [ "$candidate" != "$MANIFEST" ] || continue
+    grep -Fq '/agents/' "$candidate" 2>/dev/null || continue
+    grep -Fq '/runner.sh' "$candidate" 2>/dev/null || continue
+    value="$(manifest_value "$candidate" QUARTET_EVENTS_DIR 2>/dev/null || true)"
+    [ -n "$value" ] || continue
+    [ "$value" != "$own" ] || { printf '%s\n' "$own"; return; }
+    [ -z "$found" ] || [ "$found" = "$value" ] || several=yes
+    found="$value"
+  done
+  [ -z "$several" ] || { echo "multiple crew event directories found; pass --events-dir" >&2; return 2; }
   printf '%s\n' "$found"
 }
 
