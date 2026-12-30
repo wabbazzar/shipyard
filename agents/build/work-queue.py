@@ -18,7 +18,9 @@ A build never starts on a dirty checkout, and waits while a live session is
 busy in the project (QUARTET_SESSIONS_CMD prints NAME<TAB>STATE<TAB>DIR per
 session; unset = no such check). "Build now" skips the busy-session wait only.
 At [install] level 4 and 5 the runner builds in a worktree of its own, so the
-state of the checkout does not matter and nothing is ever parked from it.
+state of the checkout does not matter and nothing is ever parked from it. There
+nobody has to pull that checkout after a merge either, so the remote trunk says
+whether a change has merged.
 
 At most --max-builds builds and --max-tickets ticket runs per pass, fleet-wide,
 so an unattended queue cannot pile work onto the box. Run it from a timer.
@@ -27,6 +29,7 @@ so an unattended queue cannot pile work onto the box. Run it from a timer.
 """
 import argparse
 import fcntl
+import functools
 import importlib.util
 import json
 import os
@@ -237,8 +240,45 @@ def block(project_dir, item, reason, dry):
     append(project_dir, item["id"], "blocked", "queue", {"reason": reason, "auto": True}, dry)
 
 
+@functools.lru_cache(maxsize=None)      # one fetch for each project in a pass
+def remote_trunk(project_dir, branch, dry):
+    """The remote trunk as it is now, or "" when the remote cannot be asked."""
+    branch = branch or wi.git(project_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").partition("/")[2]
+    ref = "refs/remotes/origin/" + branch
+    try:
+        if not dry:
+            subprocess.run(["git", "-C", project_dir, "fetch", "-q", "origin", "+refs/heads/%s:%s" % (branch, ref)],
+                           capture_output=True, timeout=60, check=True)
+    except subprocess.SubprocessError:
+        return ""
+    return ref
+
+
+def finished_on_trunk(project_dir, item, cfg, dry):
+    """Where the remote trunk has this ticket as finished: {"path", "commit"}, {} if it has not, None if unknown."""
+    ref = remote_trunk(project_dir, cfg.get("branch"), dry)
+    if not ref:
+        return None
+    folder, name = os.path.split(item["ticket"]["path"])
+    done = (cfg.get("write_ticket") or {}).get("archive_dir") or os.path.join(os.path.dirname(folder), "complete")
+    path = os.path.normpath(os.path.join(done, name))
+    if not wi.git(project_dir, "ls-tree", "--name-only", ref, "--", path):
+        return {}
+    return {"path": path, "commit": wi.git(project_dir, "log", "-1", "--diff-filter=A", "--format=%H", ref, "--", path)[:9]}
+
+
+def runner_alive(project_dir, item_id):
+    """Whether a build of this item is at work. If ps cannot say, assume that one is."""
+    try:
+        ps = subprocess.run(["ps", "-A", "-ww", "-o", "args="], capture_output=True, text=True, errors="replace")
+    except OSError:
+        return True
+    return ps.returncode != 0 or any(project_dir in line and item_id in line.split() for line in ps.stdout.splitlines())
+
+
 def build(project_dir, item, cfg, dry, snapshot):
     project = os.path.basename(project_dir)
+    isolated = bool((cfg.get("_shipyard_level") or {}).get("crew_commits"))
     if item["builds"] and item["builds"][-1].get("outcome") == "ok":
         # A finished build has opened its PR; the item ships when that merges.
         # Only call it blocked once the merge is clearly not coming.
@@ -248,11 +288,16 @@ def build(project_dir, item, cfg, dry, snapshot):
                      datetime.fromisoformat(ended.replace("Z", "+00:00"))).total_seconds() / 3600
         except ValueError:
             age_h = 0
-        if age_h >= BUILT_UNMERGED_H and item["state"] != "blocked":
-            append(project_dir, item["id"], "blocked", "queue", {
-                "reason": "built %d days ago but its change has not merged" % (age_h // 24)}, dry)
+        if age_h >= BUILT_UNMERGED_H:
+            done = finished_on_trunk(project_dir, item, cfg, dry) if isolated else {}
+            if done and not any(e["event"] == "shipped" for e in raw_events_for(project_dir, item["id"])):
+                append(project_dir, item["id"], "shipped", "queue", done, dry)
+            elif done == {} and item["state"] != "blocked":
+                data = {"reason": "built %d days ago but its change has not merged" % (age_h // 24)}
+                if isolated:
+                    data["auto"] = True         # look again on every pass: it may merge later
+                append(project_dir, item["id"], "blocked", "queue", data, dry)
         return False
-    isolated = bool((cfg.get("_shipyard_level") or {}).get("crew_commits"))
     if not isolated and checkout_dirty(project_dir):
         block(project_dir, item, "checkout has uncommitted changes", dry)
         return False
@@ -323,6 +368,12 @@ def run(args):
         if not args.dry_run:
             wi.sync(pdir)
         reduced = wi.reduce_events(wi.load_events(pdir), name)
+        for item in reduced["items"]:
+            # Only the pass that starts a build records its end, and this pass holds the lock.
+            if item["state"] == "building" and not runner_alive(pdir, item["id"]):
+                append(pdir, item["id"], "build_finished", "build", {
+                    "outcome": "fail", "reason": "the build was cut off before it ended; look for a branch or a "
+                                                 "pull request that it left, then build again"}, args.dry_run)
         plans.append((pdir, cfg, reduced))
     if snapshot and not args.dry_run:
         wi.fleet(*snapshot)

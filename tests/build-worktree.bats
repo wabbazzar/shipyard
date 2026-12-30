@@ -1301,15 +1301,19 @@ library() {
 
 # ---- the work queue ---------------------------------------------------------
 
-queue() {
+ledger() {
   mkdir -p "$P/data"
   jq -n '{ts:"2026-01-01T00:00:00Z",project:"crew",proposals:[{id:"mentat:crew:aaaaaaaa",type:"bug",title:"Widget",
     severity:"high",status:"open",created_at:"2026-01-01T00:00:00Z"}]}' >"$P/tmp/crew-mentat-result.json"
   jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{proposal_id:"mentat:crew:aaaaaaaa",decision:"approve",ts:$t,reason:"yes"}' >"$P/data/decisions.jsonl"
   python3 "$QUARTET_ROOT/agents/lib/work-items.py" sync --project "$P" --init >/dev/null
+}
+
+queue() {
+  ledger
   QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR" QUARTET_NOTIFY_CMD="$NOTIFY_CMD" \
-    run python3 "$QUARTET_ROOT/agents/build/work-queue.py" --root "$BATS_TEST_TMPDIR/projects"
+    run python3 "$QUARTET_ROOT/agents/build/work-queue.py" --root "$BATS_TEST_TMPDIR/projects" "$@"
   echo "$output"
   ITEM="$(python3 "$QUARTET_ROOT/agents/lib/work-items.py" reduce --project "$P" | jq -c '.items[0]')"
 }
@@ -1325,6 +1329,93 @@ queue() {
   [ -z "$(git -C "$P" branch --list 'wip/*')" ]
   [ "$(notices)" -eq 1 ]
   untouched
+}
+
+work_items() { python3 "$QUARTET_ROOT/agents/lib/work-items.py" "$@"; }
+item() { jq -r "$1" <<<"$ITEM"; }
+
+@test "queue: a build that died is marked failed and can be tried again; one that still runs is left alone" {
+  local level started=(--id mentat:crew:aaaaaaaa --event build_started --actor build --data '{"trigger":"approval"}')
+  for level in 4 ""; do
+    project "$level"; publish_config 'ticket_trigger = "approval"'; ledger
+    model 'echo 1 >src/widget.js; save'
+    work_items append --project "$P" "${started[@]}" # then something killed the queue and its runner
+    queue --dry-run
+    [ "$(item .state)" = building ]
+    queue
+    [ "$(item .state)" = failed ]
+    [ "$(item '.builds[-1].outcome')" = fail ]
+    [[ "$(item .reason)" == *"build again"* ]]
+    [ "$(stub_calls claude)" -eq 0 ]
+    work_items act --root "$BATS_TEST_TMPDIR/projects" --action build_now --id mentat:crew:aaaaaaaa
+    queue
+    [ "$(item '.builds[-1].outcome')" = ok ]
+  done
+  # The queue died, its runner did not.
+  project 4; publish_config 'ticket_trigger = "approval"'; ledger
+  work_items append --project "$P" "${started[@]}"
+  model 'echo $$ >"$SHIM_LOG/started"; while [ ! -e "$SHIM_LOG/go" ]; do sleep 0.1; done; echo 1 >src/widget.js; save'
+  start_build --mode ticket --ticket-file "$P/$TICKET" --upstream-work-id mentat:crew:aaaaaaaa
+  queue
+  [ "$(item .state)" = building ]
+  touch "$SHIM_LOG/go"; wait "$PID"
+  queue
+  [ "$(item .state)" = failed ]
+}
+
+# days_ago N: move everything in the ledger N days back.
+days_ago() {
+  python3 - "$P/data/work-items.jsonl" "$1" <<'PY'
+import datetime, json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+for row in rows:
+    then = datetime.datetime.fromisoformat(row["ts"].replace("Z", "+00:00")) - datetime.timedelta(days=int(sys.argv[2]))
+    row["ts"] = then.strftime("%Y-%m-%dT%H:%M:%SZ")
+open(sys.argv[1], "w").write("".join(json.dumps(row) + "\n" for row in rows))
+PY
+}
+
+@test "queue: a change that merged on GitHub is shipped, also when nobody pulled the shared checkout" {
+  local archive done_ticket
+  for archive in docs/tickets/complete docs/done; do
+    project 4; publish_config 'ticket_trigger = "approval"'
+    [ "$archive" = docs/tickets/complete ] || { printf '\n[write_ticket]\narchive_dir = "%s"\n' "$archive" >>"$P/.agents/config.toml"; publish archive; }
+    model "mkdir -p '$archive'; git mv '$TICKET' '$archive/'; echo 1 >src/widget.js; save"
+    queue
+    [ "$(item '.state + " " + .builds[-1].outcome')" = "ticketed ok" ]
+    days_ago 4
+    # Nobody merged it: that is for the owner, as before.
+    queue
+    [ "$(item '.state + " " + .waiting_on')" = "blocked owner" ]
+    [[ "$(item .reason)" == *"has not merged"* ]]
+    # The owner merges it on GitHub and touches nothing here.
+    git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget
+    queue
+    [ "$(item .state)" = shipped ]
+    [ "$(item .shipped.path)" = "$archive/add-widget.md" ]
+    git -C "$ORIGIN" rev-parse --verify "$(item .shipped.commit)^{commit}"
+    [ "$(git -C "$P" rev-parse HEAD)" = "$(cut -d' ' -f1 <<<"$REMOTE")" ]
+    # Reopened by the owner, it is not closed again behind their back.
+    work_items act --root "$BATS_TEST_TMPDIR/projects" --action reopen --id mentat:crew:aaaaaaaa
+    days_ago 4
+    queue
+    [ "$(item '.state + " " + (.builds | length | tostring)')" = "ticketed 1" ]
+  done
+}
+
+@test "queue: nothing is said about a merge when the remote cannot be asked" {
+  project 4; publish_config 'ticket_trigger = "approval"'
+  model "mkdir -p docs/tickets/complete; git mv '$TICKET' docs/tickets/complete/; echo 1 >src/widget.js; save"
+  queue; days_ago 4
+  git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget
+  mv "$ORIGIN" "$ORIGIN.away"
+  queue
+  [ "$(item .state)" = ticketed ]
+  mv "$ORIGIN.away" "$ORIGIN"
+  queue --dry-run
+  [ "$(item .state)" = ticketed ]
+  queue
+  [ "$(item .state)" = shipped ]
 }
 
 @test "queue: a reason cut in the middle of a character is still recorded and sent" {

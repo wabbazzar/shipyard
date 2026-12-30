@@ -52,8 +52,8 @@ work-items.py act    --root ~/code --action reopen --id <item> [--id <item> ...]
 | `approved` / `denied` | `sync` | a line in `data/decisions.jsonl` |
 | `superseded` | `sync` | the on-call crew closed the row, or a ticket for the same idea exists |
 | `ticketed` | `sync` | a ticket under `docs/tickets/` that cites the item id |
-| `build_started` / `build_finished` | `work-queue.py` | the ticket-mode build run |
-| `shipped` | `sync` | the ticket is in `docs/tickets/complete/` |
+| `build_started` / `build_finished` | `work-queue.py` | the ticket-mode build run. When that was cut off, the next pass records it as failed |
+| `shipped` | `sync`, `work-queue.py` | the ticket is in `docs/tickets/complete/` |
 | `blocked` / `failed` | `work-queue.py`, `sync` | a guard refused, or a step produced nothing |
 
 `sync` is idempotent: it appends only what the evidence proves and the ledger
@@ -84,6 +84,10 @@ ticket_write_grace_min = 20          # wait this long for a session to write the
   defers the build (`QUARTET_SESSIONS_CMD` prints `NAME<TAB>STATE<TAB>DIR`);
   "build now" skips that wait. One automatic attempt per item per day. A failed
   build is not retried until someone reopens it.
+- **Merges.** An item whose change has not merged three days after its build is
+  `blocked`. At level 4 and 5 the queue first looks for the finished ticket on the
+  remote trunk and marks the item `shipped` when it is there, so nobody has to
+  pull the shared checkout.
 - **Old tickets.** A Ready ticket written more than 14 days before the ledger
   was initialised waits for an explicit "build now".
 - **Load.** One build and one ticket run per pass, fleet-wide.
