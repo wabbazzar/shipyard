@@ -8,8 +8,8 @@ Some are taken back by hand. In between, people and programs put files of their 
 delete them. The model says in a few lines what must be there then: content, mode and nothing else. Git, the build and
 the web server are dice; everything that touches the disk is the shipped code.
 
-About one life in 4000 goes wrong, and that is accepted: the same commit is published for the third time with other
-files in it, and the run is killed in the moment in which finish() joins what the three had set aside.
+Fewer than one life in 10000 goes wrong, and that is accepted: the same commit is published once more with other files
+in it, and the run is killed in the moment in which finish() joins what both had set aside.
 """
 import errno
 import json
@@ -25,7 +25,8 @@ from types import SimpleNamespace
 import drive
 
 NAMES = ["about.html", "about.html.gz", "app.js.br", "docs", "docs/a.html", "docs/a.html.gz", "docs/b.txt",
-         "robots.txt", ".htaccess", "data/c.json", "deep/er/file.txt", "h/x1.js", "h/x2.js", "h/x3.js", "h/logo.png"]
+         "robots.txt", ".htaccess", "data/c.json", "deep/er/file.txt", "h/x1.js", "h/x1.js.gz", "h/x2.js", "h/x3.js",
+         "h/logo.png"]
 SONGS = [f"songs/{n}.txt" for n in range(15)]  # enough of them to count as lost
 module = drive.load(sys.argv[1])
 box, lives, first = Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]) if len(sys.argv) > 4 else 1
@@ -56,7 +57,7 @@ def touched(name, file, brought):
 def put(root, files, dead):
     """The files go in. What the dead release had besides goes, and so does what a web server might send instead."""
     stay = {name: file for name, file in root.items() if name not in files and not clash(name, files)
-            and (hashed(name) or touched(name, file, dead) and twin(name) not in dead) and twin(name) not in files}
+            and (hashed(name) or touched(name, file, dead)) and twin(name) not in {**dead, **files}}
     return {**stay, **files}
 
 
@@ -66,6 +67,10 @@ class Model:
 
     def live(self):
         return self.kept[-1].files if self.kept else {}
+
+    def earlier(self, name, file):
+        """Is this file from a release that is not kept any more?"""
+        return any(not touched(name, file, files) for files, _ in self.past.values())
 
     def stuck(self, files, dead):
         """Is something of other people's in the way of these files?"""
@@ -88,7 +93,8 @@ class Model:
     def publish(self, new):
         live = self.live()
         new.aside = {name: file for name, file in self.root.items()
-                     if name not in live and (name in new.files or twin(name) in new.files)}
+                     if name not in live and (name in new.files or twin(name) in new.files)
+                     and not self.earlier(name, file)}
         before, now = (sum(not hashed(name) for name in files) for files in (live, new.files))
         self.root = put(self.root, new.files, {} if before - now > max(10, 0.3 * before) else live)
 
@@ -103,7 +109,7 @@ class Model:
         if self.kept and self.kept[-1].commit == new.commit:
             kept, older = [*self.kept[:-1], new], self.kept[-1].aside
             new.aside = {**new.aside, **{name: file for name, file in older.items() if not clash(name, new.aside)}}
-            back = {**new.files, **new.aside}
+            back = new.aside
         for one in self.kept:
             if one not in kept:
                 self.retire(one.id, one.files, back)
@@ -113,8 +119,9 @@ class Model:
         """Hashed files whose last release has been gone for two weeks."""
         ours = {name for one in self.kept for name in one.files}
         ours |= {name for files, old in self.past.values() if not old for name in files}
-        return {name for files, old in self.past.values() if old for name in files
+        over = {name for files, old in self.past.values() if old for name in files
                 if name in self.root and not touched(name, self.root[name], files)} - ours
+        return over | {name for name in self.root if twin(name) in over} - ours
 
 
 # --- the site, with dice in place of git, npm and the web server -------------
@@ -307,15 +314,19 @@ def after_run(model, order, new, early):
     right = [model.root]
     if free:
         trial = Model()
-        trial.root, trial.kept = model.root, model.kept
+        trial.root, trial.kept, trial.past = model.root, model.kept, model.past
         trial.publish(new)
         trial.undo(new)
-        lost = {name for name, file in model.root.items() if trial.root.get(name) != file}
+        lost = {name for name, file in model.root.items()
+                if trial.root.get(name) != file and not model.earlier(name, file)}
         assert not {name for name in lost if name not in model.live() and twin(name) not in model.live()}, (
             f"the model itself loses {lost}")
         right.append(trial.root)
         for one in past - model.past.keys() - set(ids):
             model.retire(one, new.files, model.before(new))
+        for one in model.kept:  # a run that was killed in its last moment had noted what was about to go
+            if one.id in past - model.past.keys():
+                model.retire(one.id, one.files, {**new.aside, **one.aside} if one is model.kept[-1] else ())
     if early or unsure or order.kind != "release":
         right.append(untouched)
     elif order.end == "refused" and len(right) > 1:
@@ -342,7 +353,7 @@ def one_life(seed):
                 os.utime(file, (time.time() - 15 * 86400,) * 2)
         kind = dice.choices(["release", "rollback", "idle"], [6, 2, 1])[0]
         end = dice.choices(["works", "refused", "killed", "full"], [5, 3, 3, 1])[0]
-        if model.unsure and model.expired() and end in ("killed", "full"):
+        if model.unsure and any(old for _, old in model.past.values()) and end in ("killed", "full"):
             end = "works"  # or nobody could tell whether the old files went before the new release came
         new = new_release(dice, number)
         order = SimpleNamespace(kind=kind, end=end, sure=dice.random() < 0.8, number=dice.randint(1, 250),
@@ -354,10 +365,11 @@ def one_life(seed):
         problem, loose = "", {name for name in new.files if hashed(name)} | model.expired() if early else set()
         try:
             right, past = after_run(model, order, new, early)
-            if any(old and one not in past for one, (_, old) in model.past.items()):  # it has tidied up
+            if early:
+                loose |= model.expired()
+            elif any(old and one not in past for one, (_, old) in model.past.items()):  # it has tidied up
                 over = model.expired()
-                loose |= over if early else set()
-                right = [{name: file for name, file in state.items() if name not in over or early} for state in right]
+                right = [{name: file for name, file in state.items() if name not in over} for state in right]
             model.past = {one: entry for one, entry in model.past.items() if one in past}
         except AssertionError as error:
             problem, right = str(error), [model.root]

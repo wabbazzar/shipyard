@@ -49,6 +49,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 SHIPYARD = Path(__file__).resolve().parents[2]
 SHELL, STAMP, HOLDING = "index.html", "version.json", ".shipyard-publish"
+PACKED = ("gz", "br", "zst")
 
 LINGER = 30  # seconds that helpers of the build may still run after it
 LIVE_WINDOW, LIVE_PAUSE = 90, 2  # how long a new release may take to show: a server may have to reload its routes
@@ -265,7 +266,7 @@ def address_of(name):
 def squeezed(name):
     """The file that this one is a compressed copy of, or "". A web server may send such a copy instead of the file."""
     stem, _, kind = name.rpartition(".")
-    return stem if kind in ("gz", "br", "zst") else ""
+    return stem if kind in PACKED else ""
 
 
 class Preview(http.server.SimpleHTTPRequestHandler):
@@ -844,9 +845,11 @@ class Site:
         if blocked:
             raise Failed(f"{self.webroot / min(blocked)} is in the way of this release, and nothing could put it back "
                          "after a rollback. Move it away first")
+        gone = {file for names in self.gone().values() for file in names.items()}
         for name in replaced:
-            (before / name).parent.mkdir(parents=True, exist_ok=True)
-            copy_file(self.webroot / name, before / name)
+            if (name, checksum(self.webroot / name)) not in gone:  # else it is from an earlier release
+                (before / name).parent.mkdir(parents=True, exist_ok=True)
+                copy_file(self.webroot / name, before / name)
 
     def manifest(self, release):
         """{file: sha256} of a kept release, without anything that must never be served."""
@@ -1027,8 +1030,7 @@ class Site:
         Everything else is not ours."""
         return [name for name in listing(self.webroot, strict=False) if name not in wanted
                 and (name in brought and not self.hashed(name) and self.holds(name, brought[name])
-                     or squeezed(name) in brought and not self.hashed(name)
-                     or self.forbidden(name) or squeezed(name) in wanted)]
+                     or squeezed(name) in brought or squeezed(name) in wanted or self.forbidden(name))]
 
     def switch(self, moves, surplus):
         """Put the prepared files in place and delete the surplus ones. A stop request waits until it is done: half a
@@ -1144,7 +1146,7 @@ class Site:
             with contextlib.suppress(OSError):  # a file cannot go where a folder is
                 shutil.copytree(old, new, dirs_exist_ok=True,
                                 copy_function=lambda old, new: Path(new).unlink(True) or os.link(old, new))
-            back = {*self.manifest(release["id"]), *listing(new, strict=False)}
+            back = listing(new, strict=False)
         for one in releases:
             if one not in kept:
                 with contextlib.suppress(OSError):  # a damaged copy matters only to those who want it back
@@ -1175,24 +1177,32 @@ class Site:
 
     def retire(self, release, back=()):
         """This release is not kept any more. Its hashed files stay for some days, so its record of them does too, but
-        not of those that somebody else needs: an older file is `back` in their place, or can come back."""
+        not of those in whose place an older file is `back`, or can come back."""
         files = self.manifest(release).items()
         write_atomic(self.past / f"{release}.json",
                      json.dumps({name: digest for name, digest in files if self.hashed(name) and name not in back}))
 
+    def gone(self):
+        """{record: {hashed file: sha256}} of the releases that are not kept any more."""
+        gone = {}
+        for record in self.past.glob("*.json"):
+            with contextlib.suppress(OSError, ValueError):  # without one, some old files stay for ever
+                gone[record] = json.loads(record.read_text())
+        return gone
+
     def tidy(self):
         """Delete hashed files 14 days after the last kept release that brought them: a page that is still open may
         ask for them. Then list what else is there that the live release does not have, and tell the owner."""
-        releases, live = self.state["releases"], self.manifest(self.live()["id"])
-        past = {file: json.loads(file.read_text()) for file in self.past.glob("*.json")}
+        releases, live, past = self.state["releases"], self.manifest(self.live()["id"]), self.gone()
         over = [file for file in past if file.stat().st_mtime < time.time() - KEEP_ASSETS]
         ours = {*live, *(name for one in releases for name in self.manifest(one["id"]) if self.hashed(name)),
                 *(name for file, names in past.items() if file not in over for name in names)}
         for file in over:
             for name, digest in past[file].items():
                 if name not in ours and self.holds(name, digest):
-                    with contextlib.suppress(OSError):
-                        (self.webroot / name).unlink()
+                    for one in {name, *(f"{name}.{kind}" for kind in PACKED)} - ours:
+                        with contextlib.suppress(OSError):
+                            (self.webroot / one).unlink()
             file.unlink()
         beside = sorted(name for name in listing(self.webroot, strict=False)
                         if releases and name not in ours and not name.startswith(HOLDING))
@@ -1249,7 +1259,8 @@ class Site:
             return 1
         finally:
             self.sweep()
-            if not self.args.dry_run:
+            # A run that was asked to stop may have changed the record only in memory, and sending would write it.
+            if not self.args.dry_run and not isinstance(sys.exc_info()[1], SystemExit):
                 self.send_all()
 
     def sweep(self):
@@ -1337,7 +1348,8 @@ class Site:
             self.git("merge", "--ff-only", "--quiet", self.commit)
         changed = ""
         if before and self.conf.server_paths:
-            changed = self.git("diff", "--name-only", before, self.commit, "--", *self.conf.server_paths)[1]
+            code, changed, _ = self.git("diff", "--name-only", before, self.commit, "--", *self.conf.server_paths)
+            changed = changed if code == 0 else f"perhaps: git cannot compare it with {short(before)}"
         self.event("ok", previous=before, duration_s=int(time.time() - self.started),
                    server_restart_due="true" if changed else "false")
         told, serves = self.state["told"], f"{self.address} serves {short(self.commit)}."

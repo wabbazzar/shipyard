@@ -220,6 +220,11 @@ foreign_unit() {
   [ "$status" -eq 1 ]
   says "DOCTOR dropin: shop-deploy.service.d"
   rmdir "$UNITS/shop-deploy.service.d"
+  mkdir -p "$HOME/.local/state/shipyard/deploy/shop"
+  echo "{ half a rec" >"$HOME/.local/state/shipyard/deploy/shop/state.json"
+  finds "The record of earlier deploys cannot be read"
+  says "move the folder" # what to do, on a line of its own
+  rm "$HOME/.local/state/shipyard/deploy/shop/state.json"
   fixture_replace_in_place "$P/.agents/config.toml" '^smoke.*$' 'smoke = 1'
   finds "smoke"
 }

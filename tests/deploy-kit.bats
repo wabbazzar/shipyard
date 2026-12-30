@@ -239,14 +239,13 @@ PY
   quick
   echo "compressed since then" >"$WEB/index.html.gz"
   quick --ref "$(sha A)"
-  fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
   commit B
   quick
   quick --rollback
+  fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
   quick --rollback
   says "serves what was there before the first deploy"
-  # Besides it there are only the scripts of B, for pages that are still open.
-  [ -z "$(diff -r "$BATS_TEST_TMPDIR/first" "$WEB" | grep -v "^Only in $WEB/_app/immutable")" ]
+  diff -r "$BATS_TEST_TMPDIR/first" "$WEB"
   [ "$(find "$WEB" -perm 604)" = "$WEB/index.html" ]
 }
 
@@ -464,6 +463,15 @@ rolls_back() { # <what the server does while B is live>
   site_is B
   [ "$(notified)" -eq 2 ]
   notify_log | grep -q "It did work in the end: .* serves $(short B)"
+  # What the first try had left in the web root was the release's own: it goes two weeks after the release does.
+  fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
+  quick --rollback
+  site_is A
+  [ -e "$WEB/_app/immutable/entry/app.B.js" ]
+  fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
+  commit C
+  quick
+  [ ! -e "$WEB/_app/immutable/entry/app.B.js" ]
 }
 
 @test "a live site that serves something else gets the previous release back: old scripts" {
@@ -1007,7 +1015,9 @@ slow_run() { # start a run in the background; returns when its tests are running
 }
 
 @test "a compressed copy of one release's page never comes back beside the page of another" {
+  echo "<!doctype html>old" | tee "$WEB/index.html" | gzip >"$WEB/about.html.gz"
   quick
+  [ ! -e "$WEB/about.html.gz" ]
   commit B
   quick
   gzip -k "$WEB/index.html" # as another program does. A web server may send this one instead
@@ -1158,8 +1168,13 @@ slow_run() { # start a run in the background; returns when its tests are running
   [ "$(cat "$P/.git/FETCH_HEAD")" = "$fetched" ]
 }
 
-@test "--dry-run does everything up to publishing and records nothing" {
+@test "--dry-run does everything up to publishing, and records and sends nothing" {
   quick
+  commit F fail-test
+  make_notify_stub_rc 1
+  quick --timer # its message waits for the next run
+  make_notify_stub_rc 0
+  rm "$NOTIFY_LOG"
   commit B
   cp "$STATE/state.json" "$BATS_TEST_TMPDIR/before"
   quick --dry-run
@@ -1451,6 +1466,33 @@ PY
   quick --ref "$(sha B)"
   site_is B
   notify_log | grep -q "Now bring $P to that commit, then restart box-api.service"
+  # Where git cannot say what has changed, the owner decides.
+  rm -r "$STATE"
+  printf '%040d\n' 7 >"$P/.git/BOX_FRONTEND_DEPLOYED_SHA" # an older deployer's, from a history that is gone
+  quick --ref "$(sha D)"
+  notify_log | grep -q "perhaps.*Now restart box-api.service"
+}
+
+@test "a run that is stopped right after it has published forgets neither the checkout nor the restart" {
+  local git
+  git="$(command -v git)"
+  setting deploy.server paths '["server"]'
+  quick
+  commit F fail-test
+  make_notify_stub_rc 1
+  quick --timer # its message waits for the next run
+  mkdir "$AUTHOR/server"
+  echo one >"$AUTHOR/server/api.py"
+  commit B
+  make_stub_script git "case \"\$*\" in *'merge --ff-only'*) kill -TERM \$PPID; sleep 1 ;; esac; exec '$git' \"\$@\""
+  quick --timer
+  [ "$status" -eq 143 ]
+  rm "$SHIM_BIN/git"
+  make_notify_stub_rc 0
+  quick --timer
+  site_is B
+  [ "$(git -C "$P" rev-parse HEAD)" = "$(sha B)" ]
+  notify_log | grep -q "Now restart the server"
 }
 
 @test "a timer that cannot work at all says so once" {
@@ -1579,16 +1621,19 @@ PY
   quick
   [ -e "$scripts/app.A.js" ]
   [ -e "$scripts/app.D.js" ] # somebody may still have a page of the release that was taken back
+  gzip -k "$scripts/app.A.js" "$scripts/app.B.js" "$WEB/_app/immutable/guide.pdf" # as another program does
   fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
+  echo '{"_app' >"$STATE/past/damaged.json" # only a list of old files, so no reason to stop
   commit F
   quick
   [ ! -e "$scripts/app.A.js" ]
   [ ! -e "$scripts/app.D.js" ]
+  [ ! -e "$scripts/app.A.js.gz" ]
   [ -e "$scripts/app.B.js" ] # it was in a kept release until just now
   [ "$(cat "$WEB/_app/immutable/guide.pdf")" = "by hand" ]
   [ -s "$WEB/_app/immutable/chunks/D-1.js" ]
   [ ! -e "$WEB/_app/immutable/chunks/D-2.js" ]
-  [ "$(cat "$STATE/beside.txt")" = "$(printf '_app/immutable/%s\n' chunks/D-1.js guide.pdf)" ]
+  [ "$(grep -v B.js.gz "$STATE/beside.txt")" = "$(printf '_app/immutable/%s\n' chunks/D-1.js guide.pdf guide.pdf.gz)" ]
   [ "$(notified)" -eq 0 ]
   site_is F
 }
