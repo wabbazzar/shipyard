@@ -24,6 +24,8 @@
 QUARTET_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURES_DIR="$QUARTET_ROOT/tests/fixtures"
 export QUARTET_ROOT FIXTURES_DIR
+# A crew's session names the installed checkout here. The tests are about the checkout they are in.
+unset QUARTET_DIR
 
 # ---------------------------------------------------------------------------
 # quartet_setup — call from setup(). Installs the PATH shim and the captured
