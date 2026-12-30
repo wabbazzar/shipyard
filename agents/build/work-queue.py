@@ -46,11 +46,9 @@ _spec = importlib.util.spec_from_file_location("work_items", os.path.join(LIB, "
 wi = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wi)
 
-STALE_READY_DAYS = 14
-
-
 # A built item whose change has not merged after this long is flagged.
 BUILT_UNMERGED_H = 72
+
 
 def log(**row):
     print(json.dumps({"ts": wi.now_iso(), **row}), flush=True)
@@ -114,14 +112,6 @@ def busy_sessions(project_dir):
                 os.path.realpath(parts[2]) == os.path.realpath(project_dir):
             names.append(parts[0])
     return names
-
-
-def ticket_status(project_dir, rel):
-    path = os.path.join(project_dir, rel or "")
-    if not rel or not os.path.isfile(path):
-        return None
-    with open(path) as f:
-        return wi.ticket_meta(path, f.read())["status"]
 
 
 def in_nightly_window(cfg, now_local):
@@ -207,22 +197,11 @@ def build_candidates(project_dir, items, cfg, cutover, now_local):
         blocked_auto = item["state"] == "blocked" and item.get("auto_blocked")
         if item["state"] not in ("ticketed", "queued") and not blocked_auto:
             continue
-        ticket = item.get("ticket") or {}
-        rel = ticket.get("path") or ""
-        if "/pending/" not in "/" + rel:
-            continue
-        status = ticket_status(project_dir, rel) or ""
-        if not status.lower().startswith("ready"):
+        if wi.waits_for_owner(item, cut):       # the board says why
             continue
         now_flag = bool(item.get("build_now"))
         if not now_flag:
             if trigger != "approval" and not in_nightly_window(cfg, now_local):
-                continue
-            ticketed = next((wi.parse_ts(s["start"]) for s in item["spans"]
-                             if s["state"] == "ticketed"), None)
-            # A Ready ticket from long before the queue existed may be out of
-            # date: it waits for an explicit "build now".
-            if cut and ticketed and ticketed < cut - timedelta(days=STALE_READY_DAYS):
                 continue
             last = item["builds"][-1] if item["builds"] else None
             if last and last.get("start") and \
@@ -281,23 +260,27 @@ def build(project_dir, item, cfg, dry, snapshot):
     isolated = bool((cfg.get("_shipyard_level") or {}).get("crew_commits"))
     if item["builds"] and item["builds"][-1].get("outcome") == "ok":
         # A finished build has opened its PR; the item ships when that merges.
-        # Only call it blocked once the merge is clearly not coming.
+        # Only call it blocked once the merge is clearly not coming. Asked for
+        # again, it is built again: the owner did not want that change.
+        again = item.get("build_now")
         ended = item["builds"][-1].get("end") or item["builds"][-1].get("start") or ""
         try:
             age_h = (datetime.now(timezone.utc) -
                      datetime.fromisoformat(ended.replace("Z", "+00:00"))).total_seconds() / 3600
         except ValueError:
             age_h = 0
-        if age_h >= BUILT_UNMERGED_H:
+        done = None
+        if again or age_h >= BUILT_UNMERGED_H:
             done = finished_on_trunk(project_dir, item, cfg, dry) if isolated else {}
-            if done and not any(e["event"] == "shipped" for e in raw_events_for(project_dir, item["id"])):
+            if done and (again or not any(e["event"] == "shipped" for e in raw_events_for(project_dir, item["id"]))):
                 append(project_dir, item["id"], "shipped", "queue", done, dry)
-            elif done == {} and item["state"] != "blocked":
+            elif done == {} and item["state"] != "blocked" and not again:
                 data = {"reason": "built %d days ago but its change has not merged" % (age_h // 24)}
                 if isolated:
                     data["auto"] = True         # look again on every pass: it may merge later
                 append(project_dir, item["id"], "blocked", "queue", data, dry)
-        return False
+        if not again or done != {}:
+            return False
     if not isolated and checkout_dirty(project_dir):
         block(project_dir, item, "checkout has uncommitted changes", dry)
         return False

@@ -152,13 +152,62 @@ EOF
   [ "$(stub_calls claude)" -ge 1 ]
 }
 
-@test "queue: a ticket that is not Ready is never built" {
-  project 'ticket_trigger = "approval"'
-  decide approve "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; ticket pending Draft
+@test "queue: a ticket that is not Ready is not built, and the item waits for the owner until it is" {
+  project "ticket_nightly_hour = $(( ( $(date +%-H) + 12 ) % 24 ))"
+  jq -cn --arg i "$ID" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{proposal_id:$i,decision:"approve",build:"now",ts:$t}' >>"$PROJ/data/decisions.jsonl"
+  ticket pending "Needs owner - add the key"
   python3 "$WI" sync --project "$PROJ" --init
-  make_stub claude 97
-  run python3 "$WQ" --root "$ROOT"
+  make_stub claude 0 '{"result":"done"}'
+  export QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR"
+  python3 "$WQ" --root "$ROOT"
   [ "$(stub_calls claude)" = "0" ]
+  [ "$(field '"\(.state) \(.waiting_on) \(.build_now)"')" = "ticketed owner false" ]
+  [[ "$(field .reason)" == *"Needs owner - add the key" ]]
+  # Asked for again, it says the same at once.
+  run python3 "$WI" act --root "$ROOT" --action build_now --id "$ID"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"Needs owner - add the key" ]]
+  # The approval asked for a build: once the ticket is Ready it starts, window or not.
+  ticket pending Ready
+  python3 "$WQ" --root "$ROOT"
+  [ "$(field '"\(.builds | length) \(.waiting_on) \(.reason)"')" = "1 crew null" ]
+  # Now its change has to merge, whatever the ticket says, unless another build is asked for.
+  ticket pending "In review"; python3 "$WI" sync --project "$PROJ"
+  [ "$(field '"\(.ticket.status) \(.waiting_on) \(.reason)"')" = "In review crew null" ]
+  python3 "$WI" append --project "$PROJ" --id "$ID" --event build_requested --actor owner
+  [[ "$(field '"\(.waiting_on) \(.reason)"')" == "owner "*"In review" ]]
+  # Finished and reopened, its ticket has to come back to pending/ first.
+  ( cd "$PROJ" && git rm -q docs/tickets/pending/007_bug_widget.md ); ticket complete Ready
+  python3 "$WI" sync --project "$PROJ"
+  [ "$(state)" = shipped ]
+  python3 "$WI" act --root "$ROOT" --action reopen --id "$ID"
+  run python3 "$WI" act --root "$ROOT" --action build_now --id "$ID"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"pending/"* ]]
+}
+
+@test "queue: a Ready ticket from long before the queue waits for the owner, who can have it built" {
+  project 'ticket_trigger = "approval"'
+  decide approve; GIT_AUTHOR_DATE=2026-01-03T00:00:00Z GIT_COMMITTER_DATE=2026-01-03T00:00:00Z ticket pending Ready
+  python3 "$WI" sync --project "$PROJ" --init
+  make_stub claude 0 '{"result":"done"}'
+  export QUARTET_DIR="$QUARTET_ROOT" QUARTET_EVENTS_DIR="$EVENTS_DIR"
+  python3 "$WQ" --root "$ROOT"
+  [ "$(stub_calls claude)" = "0" ]
+  [ "$(field '"\(.state) \(.waiting_on)"')" = "ticketed owner" ]
+  [[ "$(field .reason)" == *'"Build now"'* ]]
+  python3 "$WI" act --root "$ROOT" --action build_now --id "$ID"
+  [ "$(field .build_now)" = true ]
+  python3 "$WQ" --root "$ROOT"
+  [ "$(field '.builds | length')" = 1 ]
+}
+
+@test "act: a request to build ends when the item is closed" {
+  project; decide approve; ticket pending Ready; python3 "$WI" sync --project "$PROJ" --init
+  python3 "$WI" act --root "$ROOT" --action build_now --id "$ID"
+  python3 "$WI" act --root "$ROOT" --action drop --id "$ID"
+  [ "$(field '"\(.state) \(.build_now)"')" = "superseded false" ]
 }
 
 @test "queue: a ticket-mode project is seen by the pass" {

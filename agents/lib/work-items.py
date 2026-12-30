@@ -53,6 +53,7 @@ STUCK_HOURS = {"proposed": 72, "approved": 24, "ticketed": 48, "queued": 48,
 WAITING_ON = {"proposed": "owner", "blocked": "owner", "failed": "owner",
               "approved": "crew", "ticketed": "crew", "queued": "crew",
               "building": "crew"}
+STALE_READY_DAYS = 14
 TICKET_DIRS = ("pending", "complete", "freezer", "archive")
 ID_RE = re.compile(r"mentat:[A-Za-z0-9_.-]+:[0-9a-f]{8}")
 STOP = set("a an and are as at be but by for from has have in into is it its of "
@@ -118,6 +119,21 @@ def make_event(item_id, event, actor, data=None, ts=None):
 
 
 # ---------------------------------------------------------------- reducer ---
+def waits_for_owner(item, cutover):
+    """Why the build queue leaves this ticket alone until the owner does something, or ""."""
+    ticket = item["ticket"] or {}
+    status = ticket.get("status") or "none"
+    if "/pending/" not in "/" + (ticket.get("path") or ""):
+        return "Only a ticket in pending/ gets built."
+    if not status.lower().startswith("ready"):
+        return "Only a Ready ticket gets built. The status of this one: %s" % status
+    # A Ready ticket from long before the queue existed may be out of date.
+    written = next((parse_ts(s["start"]) for s in item["spans"] if s["state"] == "ticketed"), None)
+    if cutover and written and written < cutover - timedelta(days=STALE_READY_DAYS) and not item["build_now"]:
+        return 'This ticket is much older than the build queue. "Build now" builds it anyway.'
+    return ""
+
+
 def reduce_events(events, project, now=None):
     now = now or datetime.now(timezone.utc)
     cutover = None
@@ -214,6 +230,7 @@ def reduce_events(events, project, now=None):
                 if item["spans"]:
                     item["spans"][-1]["end"] = ts
                 terminal = new_state in TERMINAL
+                item["build_now"] = item["build_now"] and not terminal
                 item["spans"].append({"state": new_state, "start": ts,
                                       "end": ts if terminal else None})
                 state = new_state
@@ -228,6 +245,11 @@ def reduce_events(events, project, now=None):
         age_h = max(0.0, (now - since).total_seconds() / 3600)
         item["age_in_state_h"] = round(age_h, 1)
         item["waiting_on"] = WAITING_ON.get(state, "nobody")
+        # A build that ended well has a change to merge: only a new request concerns its ticket.
+        built = item["builds"] and item["builds"][-1]["outcome"] == "ok"
+        why = waits_for_owner(item, cut_dt) if state in ("ticketed", "queued") and (item["build_now"] or not built) else ""
+        if why:
+            item.update(waiting_on="owner", reason=why, build_now=False)
         approved_at = next((parse_ts(s["start"]) for s in item["spans"]
                             if s["state"] == "approved"), None)
         # Approved before the ledger existed and never linked to a ticket: the
@@ -577,8 +599,11 @@ def act(root, action, ids):
     if action not in ("build_now", "drop", "reopen"):
         raise ActionError("Unknown action.", 400)
     items = _targets(root, ids)
-    if action == "build_now" and len(items) > 1:
-        raise ActionError("Builds are requested one at a time.", 400)
+    if action == "build_now":
+        if len(items) > 1:
+            raise ActionError("Builds are requested one at a time.", 400)
+        sync(os.path.join(root, items[0]["project"]))   # the ticket may have changed since the last pass
+        items = _targets(root, ids)
     for item in items:  # check every item before changing any
         state = item.get("state")
         if action == "build_now":
@@ -586,6 +611,9 @@ def act(root, action, ids):
                 raise ActionError("This item has no ticket to build yet.", 409)
             if state not in BUILDABLE:
                 raise ActionError("A %s item cannot be built." % state, 409)
+            why = waits_for_owner({**item, "build_now": True}, None)
+            if why:
+                raise ActionError(why, 409)
         elif action == "drop" and state in NOT_DROPPABLE:
             raise ActionError("A %s item cannot be dropped." % state, 409)
         elif action == "reopen" and state not in REOPENABLE:

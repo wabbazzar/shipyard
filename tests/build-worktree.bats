@@ -1463,6 +1463,37 @@ PY
   done
 }
 
+@test "queue: a build that ended well is built again when the owner asks for it, unless it has merged" {
+  build_now() { work_items act --root "$BATS_TEST_TMPDIR/projects" --action build_now --id mentat:crew:aaaaaaaa; }
+  builds() { item '.state + " " + (.builds | map(.outcome) | join(" "))'; }
+  project 4; publish_config 'ticket_trigger = "approval"'
+  model "mkdir -p docs/tickets/complete; git mv '$TICKET' docs/tickets/complete/; echo 1 >src/widget.js; save"
+  queue
+  [ "$(builds)" = "ticketed ok" ]
+  # The owner turned the pull request down and wants another one.
+  build_now; queue
+  [ "$(builds)" = "ticketed ok ok" ]
+  git -C "$ORIGIN" rev-parse --verify refs/heads/build/add-widget-2
+  # One request is one build.
+  queue
+  [ "$(builds)" = "ticketed ok ok" ]
+  # The same once the queue has said that nothing merged.
+  days_ago 4; queue
+  [ "$(builds)" = "blocked ok ok" ]
+  build_now; queue
+  [ "$(builds)" = "ticketed ok ok ok" ]
+  [ "$(item '[.history[] | select(.event == "blocked")] | length')" = 1 ]
+  # Merged after all: there is nothing left to build.
+  git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget
+  build_now; queue
+  [ "$(builds)" = "shipped ok ok ok" ]
+  [ "$(item .build_now)" = false ]
+  # Nor after it was reopened, as long as the shared checkout still has the old ticket.
+  work_items act --root "$BATS_TEST_TMPDIR/projects" --action reopen --id mentat:crew:aaaaaaaa
+  build_now; queue
+  [ "$(builds)" = "shipped ok ok ok" ]
+}
+
 @test "queue: nothing is said about a merge when the remote cannot be asked" {
   project 4; publish_config 'ticket_trigger = "approval"'
   model "mkdir -p docs/tickets/complete; git mv '$TICKET' docs/tickets/complete/; echo 1 >src/widget.js; save"
@@ -1471,6 +1502,10 @@ PY
   mv "$ORIGIN" "$ORIGIN.away"
   queue
   [ "$(item .state)" = ticketed ]
+  # Nor is it built again before that is known.
+  work_items act --root "$BATS_TEST_TMPDIR/projects" --action build_now --id mentat:crew:aaaaaaaa
+  queue
+  [ "$(item '"\(.state) \(.build_now) \(.builds | length)"')" = "ticketed true 1" ]
   mv "$ORIGIN.away" "$ORIGIN"
   queue --dry-run
   [ "$(item .state)" = ticketed ]

@@ -34,8 +34,8 @@ work-items.py act    --root ~/code --action reopen --id <item> [--id <item> ...]
   decision on the same item is refused. `--lineage '{"decided_by":"human"}'`
   adds the optional outcome-lineage fields (`decided_by`, `decision_class`,
   `default_withheld`); any other field is refused.
-- `build_now` needs a ticket and a `ticketed`, `queued`, `failed` or `blocked`
-  item; a failed or blocked item is reopened first. One item at a time.
+- `build_now` needs a Ready ticket and a `ticketed`, `queued`, `failed` or
+  `blocked` item; a failed or blocked item is reopened first. One item at a time.
 - `drop` supersedes any item that is not already closed or building. `reopen`
   brings back a `shipped`, `superseded`, `failed` or `blocked` item, and is how
   a drop is undone.
@@ -83,13 +83,17 @@ ticket_write_grace_min = 20          # wait this long for a session to write the
   where a build has a worktree of its own. A busy live session in the project
   defers the build (`QUARTET_SESSIONS_CMD` prints `NAME<TAB>STATE<TAB>DIR`);
   "build now" skips that wait. One automatic attempt per item per day. A failed
-  build is not retried until someone reopens it.
+  build is not retried until someone reopens it, and one that ended well is
+  built again only on "build now", unless its change has merged.
 - **Merges.** An item whose change has not merged three days after its build is
   `blocked`. At level 4 and 5 the queue first looks for the finished ticket on the
   remote trunk and marks the item `shipped` when it is there, so nobody has to
   pull the shared checkout.
-- **Old tickets.** A Ready ticket written more than 14 days before the ledger
-  was initialised waits for an explicit "build now".
+- **Tickets that wait for you.** The queue does not build a ticket whose status
+  is not `Ready`, and a Ready one written more than 14 days before the ledger was
+  initialised needs an explicit "build now". The item then has `waiting_on`
+  `owner` and says why in `reason`. A build that was asked for starts by itself
+  once its ticket is Ready.
 - **Load.** One build and one ticket run per pass, fleet-wide.
 
 ## Starting a project
