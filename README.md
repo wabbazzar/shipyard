@@ -44,7 +44,7 @@ includes the ones before it.
 |---|---|
 | 0 guide | the development skills, the gate file and the working rules |
 | 1 gates | commit, push and CI checks: a secret scan, your typecheck and tests, and a test for every bug fix. Commits reach the trunk only through a green pull request |
-| 2 deploy | verified deploys with rollback (not shipped yet: installs as level 1) |
+| 2 deploy | verified deploys with rollback, for a static site with a `[deploy]` table |
 | 3 watch | agents that watch and propose: Design, Release and Medic. Git refuses their commits |
 | 4 build | agents that open pull requests: Build and Scribe |
 | 5 merge | crew pull requests may merge when their checks pass |
@@ -55,6 +55,7 @@ includes the ones before it.
 
 Levels 0 to 2 need only git, jq and Python 3.11+, and `gh` 2.40+ to land on GitHub.
 They work on a repository with no Shipyard configuration.
+[Deploys](docs/OPERATIONS.md#deploys) also need systemd and npm.
 [Automation levels](docs/INSTALL.md#automation-levels) has the rules.
 
 ## Start the crew safely
@@ -149,7 +150,7 @@ notifications, environment compatibility names, and release security. The
 ```text
 agents/     role prompts, runners, and shared shell library
 skills/     project-installable workflow skills
-kit/        what a project runs on itself: gates, layout audit, eval results
+kit/        what a project runs on itself: gates, layout audit, eval results, deploys
 dashboard/  private operator dashboard (read-only unless actions are enabled)
 docs/       operator, architecture, and contributor documentation
 scripts/    installation, validation, and maintenance tools

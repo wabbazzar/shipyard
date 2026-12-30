@@ -19,7 +19,7 @@ the ones before it.
 |---|---|---|---|
 | 0 | guide | engineering principles, skills, gate file, ticket folders, worktree rules | none |
 | 1 | gates | [commit, push and CI checks](#level-1-commit-push-and-ci-checks) | none |
-| 2 | deploy | verified deploys, drift alerts, rollback. Not shipped yet: installs as level 1 | none |
+| 2 | deploy | [verified deploys, a drift check, rollback](OPERATIONS.md#deploys), for a static site with a `[deploy]` table | none |
 | 3 | watch | agents that watch and propose | design, release, medic |
 | 4 | build | agents that open pull requests | all five |
 | 5 | merge | `can_merge` is on | all five |
@@ -31,6 +31,13 @@ the ones before it.
   existing config. On a repository without `.agents/config.toml`, `--level 0` to
   `--level 2` creates it. From level 1 up the project must be the top folder of
   its Git repository.
+- **From level 2 up a `[deploy]` table gets a timer,** `<project>-deploy`, which
+  needs systemd. On macOS the installer prints the command to run instead. A
+  unit of that name that this installer did not write is never replaced: the
+  install stops and names it. Below level 2 the timer is removed. The site stays
+  as it is.
+- **On Linux run `loginctl enable-linger` once.** Without it systemd stops your
+  timers, the crew's and the deploy's, when you log out.
 - **Fewer roles:** `[install] agents = ["scribe"]` keeps only the listed roles
   of those the level allows. It needs a level, and `--agents` is refused next to
   one.
@@ -540,7 +547,8 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `prompt` | an expected `.agents/<role>.md` project prompt is missing |
 | `unit` | an expected role's scheduler job missing, disabled, or pointing outside `$QUARTET_DIR` |
 | `stale` | a stale duplicate — more than one job running the same role runner |
-| `dropin` | Linux only: a foreign `<crew-unit>.service.d/` drop-in — flagged, never removed |
+| `dropin` | Linux only: a foreign `<crew-unit>.service.d/` or `<project>-deploy.service.d/` drop-in — flagged, never removed |
+| `deploy` | the deploy timer or service is missing, disabled or not what `[deploy]` asks for, is still there without a reason, or the settings cannot work |
 | `config` | retired config keys/sections (USD-era budget decimals, retired vocabulary); a key in a Shipyard section that no Shipyard code, project prompt or project script names, so nothing enforces it |
 | `identity` | (opt-in only) tracked name, repository-local name/email policy, or `core.hooksPath=.githooks` missing or mismatched |
 | `skill` | a shared-skill symlink missing or not resolving into `$QUARTET_DIR/skills` |
@@ -654,8 +662,9 @@ place:
 install.sh --uninstall --project <project_dir> [--dry-run]
 ```
 
-It disables + removes this project's systemd units or LaunchAgent plists,
-the release critic with its hook in the project's Claude settings included,
+It disables + removes this project's systemd units or LaunchAgent plists, the
+deploy timer (the site and its kept releases stay) and the release critic with its
+hook in the project's Claude settings,
 removes the shared skill symlinks that resolve into `$QUARTET_DIR/skills`
 (a real dir or a symlink pointing elsewhere is left untouched), gives Git back
 the hooks folder it had, and removes the gate script and its workflow. A workflow

@@ -7,7 +7,7 @@ may commit or merge.
 
   0 guide   principles, skills and the gate file; nothing enforced or scheduled
   1 gates   + commit, push, CI and landing gates
-  2 deploy  + verified deploys, drift alerts and rollback (not shipped yet: installs as 1)
+  2 deploy  + verified deploys, drift alerts and rollback
   3 watch   + crew that watches and proposes (design, release, medic)
   4 build   + crew that opens pull requests (build, scribe); the owner merges code
   5 merge   + crew pull requests may merge when green

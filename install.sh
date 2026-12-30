@@ -13,7 +13,6 @@
 #   --level N    How much to automate, written to [install] level:
 #                0 guide, 1 gates, 2 deploy, 3 watch, 4 build, 5 merge
 #                (docs/INSTALL.md, "Automation levels"). Unset: as before levels.
-#                Not shipped yet: the checks of level 1 and the deploys of level 2.
 #   --dry-run    Print every change without writing anything.
 #   --agents     Comma list of roles to install. Without it, reuse configured
 #                or enabled roles; a fresh project defaults to
@@ -60,6 +59,11 @@
 #      scribe 01:00). Required project prompts are validated before any write.
 #
 #   2. Enables each timer with systemd (Linux) or launchd (macOS).
+#
+#   2.5 At level 2 and above, for a project with a [deploy] table: writes and
+#      enables <project>-deploy.{service,timer} (systemd only), which run
+#      kit/deploy/static-deploy.py. Below level 2, or without the table, it
+#      removes the pair it wrote earlier.
 #
 #   3. Removes ANY crontab line that invokes a per-project agent launcher
 #      (<project_dir>/scripts/<project_name>-<role-or-display>.sh) — those
@@ -618,6 +622,144 @@ unwire_shoulder() {
   if [ "$DRY_RUN" = "1" ]; then echo "  would remove: $env"; else rm -f "$env"; fi
 }
 
+# ---------- the deploy timer -------------------------------------------------
+# kit/deploy/static-deploy.py checks the [deploy] settings and prints its units.
+# The first line of a unit file names the project folder that it is for.
+DEPLOY_UNIT="$PROJECT_NAME-deploy"
+DEPLOY_MARK="# Written by Shipyard's install.sh for "
+DEPLOY_HOME="$(cd "$PROJECT_DIR" && pwd -P)"
+
+deploy_configured() { jq_from_json "$CFG_JSON" -e '._shipyard_level.deploy == true and has("deploy")' >/dev/null; }
+deploy_unit_text() { # <service|timer>
+  "$(toml_python_bin)" "$QUARTET_DIR/kit/deploy/static-deploy.py" --project "$PROJECT_DIR" --unit "$1"
+}
+deploy_unit_home() { sed -n "1s|^$DEPLOY_MARK||p" "$1" 2>/dev/null; } # "" when Shipyard did not write it
+deploy_unit_is_ours() { # also when its folder is gone: then the project was moved
+  local home; home="$(deploy_unit_home "$1")"
+  [ -n "$home" ] && { [ "$home" = "$DEPLOY_HOME" ] || [ ! -d "$home" ]; }
+}
+earlier_deploy_units() { # those from before this project's project_name changed
+  local file
+  for file in "$SYSTEMD_DIR"/*-deploy.timer "$SYSTEMD_DIR"/*-deploy.service; do
+    [ "$(deploy_unit_home "$file")" != "$DEPLOY_HOME" ] || basename "${file%.*}"
+  done | sort -u | grep -Fvx -- "$DEPLOY_UNIT"
+}
+other_deployers() { # name the enabled timers that look like a deployer of the project's own
+  local file unit
+  for file in "$SYSTEMD_DIR/$PROJECT_NAME"-*deploy*.timer; do
+    unit="$(basename "$file" .timer)"
+    [ ! -f "$file" ] || [ -n "$(deploy_unit_home "$file")" ] || ! timer_enabled "$unit" ||
+      echo "note: $unit.timer is enabled too. If it writes the same web root, switch it off, or the two undo each other's work:" \
+        "systemctl --user disable --now $unit.timer"
+  done
+}
+
+# preflight_deploy — refuse what cannot work before anything is written.
+preflight_deploy() {
+  local role unit file reason
+  deploy_configured && [ "$SCHEDULER" = "systemd" ] || return 0
+  require_tools dependency "a [deploy] table needs systemd" systemctl
+  for role in $ROLES_LIST; do
+    [ "$(theme_name "$role")" != "deploy" ] || {
+      echo "the $role job and the deploy timer would both be called $DEPLOY_UNIT;" \
+        "give the job another name with --theme" >&2
+      return 2; }
+  done
+  for unit in "$DEPLOY_UNIT.service" "$DEPLOY_UNIT.timer"; do
+    file="$SYSTEMD_DIR/$unit"
+    [ -e "$file" ] || [ -L "$file" ] || file="$(systemctl --user show -p FragmentPath --value "$unit" 2>/dev/null)"
+    [ -z "$file" ] || deploy_unit_is_ours "$file" || {
+      echo "$file exists and was not written for $PROJECT_DIR by this installer." \
+        "Remove or rename that unit first, or take the [deploy] table out of $CFG" >&2
+      return 2; }
+  done
+  reason="$(deploy_unit_text service)" || {
+    printf 'install: fix [deploy] in %s first\n%s\n' "$CFG" "$reason" >&2
+    return 2; }
+}
+
+install_deploy() {
+  local kind
+  remove_deploy "from before project_name changed" $(earlier_deploy_units)
+  deploy_configured || {
+    remove_deploy "${LEVEL:+level $LEVEL with }this config has no deploy" "$DEPLOY_UNIT"
+    [ "${LEVEL:-0}" -lt 2 ] || echo "==> no deploy: $CFG has no [deploy] table (docs/OPERATIONS.md, \"Deploys\")"
+    return 0; }
+  if [ "$SCHEDULER" != "systemd" ]; then
+    echo "==> deploys are scheduled with systemd only; here, run it yourself:" \
+      "$(toml_python_bin) $QUARTET_DIR/kit/deploy/static-deploy.py --project $PROJECT_DIR"
+    return 0
+  fi
+  echo "==> deploy timer"
+  other_deployers
+  [ -n "${QUARTET_NOTIFY_CMD:-}" ] ||
+    echo "note: QUARTET_NOTIFY_CMD is not set, so nobody hears of a deploy that fails. Set it and run this again."
+  [ "$DRY_RUN" = "1" ] || mkdir -p "$SYSTEMD_DIR"
+  for kind in service timer; do
+    write_or_show "$SYSTEMD_DIR/$DEPLOY_UNIT.$kind" "$DEPLOY_MARK$DEPLOY_HOME"$'\n'"$(deploy_unit_text "$kind")"$'\n'
+  done
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  would: systemctl --user daemon-reload + enable --now $DEPLOY_UNIT.timer"
+    return 0
+  fi
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$DEPLOY_UNIT.timer" 2>&1 | sed 's/^/  /'
+  timer_enabled "$DEPLOY_UNIT" || { echo "  $DEPLOY_UNIT.timer: NOT ENABLED" >&2; problems=1; }
+}
+
+# remove_deploy <why> <unit>... — a deploy under way is left to finish: it ends
+# with a whole site, and a stopped one might not.
+remove_deploy() {
+  local why="$1" unit
+  shift
+  for unit in ${@/%/.timer} ${@/%/.service}; do
+    deploy_unit_is_ours "$SYSTEMD_DIR/$unit" || continue
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "  would remove: $unit ($why)"
+      continue
+    fi
+    [ "${unit%.timer}" = "$unit" ] || systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+    rm -f "${SYSTEMD_DIR:?}/$unit"
+    systemctl --user daemon-reload 2>/dev/null || true
+    echo "  removed: $unit ($why)"
+  done
+}
+
+# doctor_deploy — findings through run_doctor's emit. Another notify command or
+# Python in the unit is not drift: both come from the shell that installed it.
+doctor_deploy() {
+  local kind file text python unit comparable='/^#/d; /^Environment=/d; s/^ExecStart="[^"]*"//'
+  for unit in $(earlier_deploy_units); do
+    emit "deploy: $unit.timer is from before project_name changed (re-run install.sh)"
+  done
+  if ! deploy_configured; then
+    for kind in service timer; do
+      ! deploy_unit_is_ours "$SYSTEMD_DIR/$DEPLOY_UNIT.$kind" ||
+        emit "deploy: $DEPLOY_UNIT.$kind is there, but ${LEVEL:+level $LEVEL with }this config has no deploy (re-run install.sh)"
+    done
+    return 0
+  fi
+  [ "$SCHEDULER" = "systemd" ] || return 0
+  other_deployers >&2
+  for kind in service timer; do
+    file="$SYSTEMD_DIR/$DEPLOY_UNIT.$kind"
+    text="$(deploy_unit_text "$kind")" || { emit "deploy: $text"; return 0; }
+    if ! deploy_unit_is_ours "$file"; then
+      emit "deploy: $DEPLOY_UNIT.$kind is missing, or not written by this installer (re-run install.sh)"
+    elif [ "$(sed "$comparable" <<<"$text")" != "$(sed "$comparable" "$file")" ]; then
+      emit "deploy: $DEPLOY_UNIT.$kind is not what [deploy] asks for (re-run install.sh)"
+    elif python="$(sed -n 's/^ExecStart="\([^"]*\)".*/\1/p' "$file")" && [ -n "$python" ] && [ ! -x "$python" ]; then
+      emit "deploy: $DEPLOY_UNIT.service runs $python, which is gone (re-run install.sh)"
+    elif [ "$kind" = "timer" ] && ! timer_enabled "$DEPLOY_UNIT"; then
+      emit "deploy: $DEPLOY_UNIT.timer is not enabled (re-run install.sh)"
+    elif [ "$kind" = "service" ] && ! grep -q '^Environment="QUARTET_NOTIFY_CMD=' "$file"; then
+      echo "note: $DEPLOY_UNIT.service has no QUARTET_NOTIFY_CMD, so nobody hears of a deploy that fails" >&2
+    fi
+  done
+  [ ! -d "$SYSTEMD_DIR/$DEPLOY_UNIT.service.d" ] ||
+    emit "dropin: $DEPLOY_UNIT.service.d present (it can override the unit's limits) — flag, never auto-removed"
+}
+
 # resolve_effective_roles — print the role set shared by install and Doctor.
 # An explicit --agents list is authoritative and keeps caller order. Otherwise
 # use configured timer keys union roles with a currently enabled canonical crew
@@ -787,6 +929,9 @@ run_doctor() {
         emit "paused: shoulder watcher $paused_watch is still enabled while [install] paused = true"
       fi
     fi
+    ! deploy_unit_is_ours "$SYSTEMD_DIR/$DEPLOY_UNIT.timer" || ! timer_enabled "$DEPLOY_UNIT" ||
+      echo "note: $DEPLOY_UNIT.timer still publishes new commits: paused is about the crew. To stop it too:" \
+        "systemctl --user disable --now $DEPLOY_UNIT.timer" >&2
     [ "$findings" -eq 0 ] && echo "DOCTOR: clean (crew paused by [install] paused = true)"
     [ "$findings" -eq 0 ]
     return
@@ -854,6 +999,9 @@ run_doctor() {
       [ -z "$above" ] || emit "level: the release critic's hook is still in $above, but level $LEVEL ($LEVEL_NAME) does not run it (re-run install.sh)"
     done <<<"$(critic_hook_files)"
   fi
+
+  # (a3) the deploy timer.
+  doctor_deploy
 
   # (b) more than one crew unit per role for this project = stale duplicate
   #     (an old display-name unit left beside its successor — the sweep target).
@@ -1386,6 +1534,8 @@ run_uninstall() {
   fi
   unwire_shoulder || true
 
+  remove_deploy uninstall "$DEPLOY_UNIT" $(earlier_deploy_units)
+
   # 2. shared-skill symlinks in both discovery roots — only ones that resolve
   #    into $QUARTET_DIR/skills.
   local qskills; qskills="$(cd "$QUARTET_DIR/skills" 2>/dev/null && pwd -P || true)"
@@ -1417,6 +1567,8 @@ run_uninstall() {
   echo "    $PROJECT_DIR/data/      (events, decisions, results)"
   echo "    $PROJECT_DIR/tmp/"
   echo "    the sections Shipyard wrote in CLAUDE.md and AGENTS.md (delete them if you do not want them)"
+  local releases="$HOME/.local/state/shipyard/deploy/$PROJECT_NAME"
+  [ ! -d "$releases" ] || echo "    $releases/   (kept releases and the record of the deploys)"
   if [ "$DRY_RUN" = "1" ]; then
     echo "uninstall: DRY RUN — nothing changed"
   else
@@ -2337,6 +2489,7 @@ if [ "$SCHEDULER" = "launchd" ]; then
   done
 fi
 
+preflight_deploy || exit $?
 # replace_config <new file>: only with a config that still loads, all at once,
 # and through a link to a shared file.
 replace_config() {
@@ -2360,7 +2513,6 @@ if [ "$CFG_READ" != "$CFG" ]; then
 fi
 if [ -n "$LEVEL" ]; then
   echo "==> level $LEVEL ($LEVEL_NAME)"
-  [ "$LEVEL" -lt 2 ] || echo "  not shipped yet: the deploys of level 2"
   if [ "$DRY_RUN" = "1" ]; then
     [ "$LEVEL" = "$LEVEL_BEFORE" ] || echo "  would set: [install] level = $LEVEL in $CFG"
     [ "$(registered_lines)" = "$(registry_line)" ] || echo "  would record this project in $PROJECT_REGISTRY"
@@ -2586,6 +2738,7 @@ fi
 else
   echo "==> no crew jobs at this level"
 fi
+install_deploy
 
 # ---------- step 3: crontab conflict removal --------------------------------
 echo ""

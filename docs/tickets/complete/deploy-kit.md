@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-29
 - **Owner:** wabbazzar
-- **Status:** Pending
+- **Status:** Built
 - **Priority:** high
 - **Type:** feature
 - **Estimated Points:** 13 across 3 phases (each ≤5)
@@ -29,15 +29,18 @@ stale for a week. One app has no drift alert at all.
 - Builds only in a private worktree at the target commit, with repository hooks
   off. The working checkout's branch and state never matter.
 - Order: config, lock, recover, fetch, choose, checkout, install, test, build,
-  completeness, stage, smoke, publish, verify, commit, prune.
-- Publishes in place in passes, hashed files first and the commit stamp last,
-  without deleting. Old files are pruned only after the site is verified. The
-  web root is never created and never a symlink.
+  completeness, stage, smoke, publish, verify, record.
+- Publishes in place, hashed files first and the commit stamp last, then deletes
+  what the release before had brought and this one lacks. Old hashed files stay
+  14 days longer. The web root is never created and never a symlink.
+- What no release brought stays, except at `live_404` addresses and as a
+  compressed copy of a file in the release. What a release takes the place of is
+  kept, and comes back when the release is taken back.
 - Verify over loopback: the stamp is the target commit, the shell and every
   script and style match the staged bytes, listed paths answer, listed secrets
   paths are 404. Failure republishes the previous release and verifies that.
 - An interrupted publish is recovered at the next start from a journal.
-- A commit that failed is held after `max_attempts` and reported once.
+- A commit that failed twice is held, and reported once.
 - `--check` for `[[medic.checks]]`: 0 current or within the grace period, 1 drift
   with the recorded reason, 75 cannot tell.
 - Secrets: only names listed in `env_allow` leave the env file. A missing one is
@@ -52,6 +55,7 @@ stale for a week. One app has no drift alert at all.
 ### Phase 3: installer units, doctor, docs (3 pts)
 
 **Files:** `kit/deploy/static-deploy.py`, `install.sh`, `tests/deploy-kit.bats`,
+`tests/deploy-kill.bats`, `tests/deploy-smoke.bats`, `tests/deploy-install.bats`,
 `agents/medic/check-examples/frontend-deploy-drift.sh`, `docs/OPERATIONS.md`.
 **Gate classes:** bats suite with a local web server and bare git remote,
 installer changes.
@@ -59,13 +63,18 @@ installer changes.
 
 ## Definition of Done
 
-- [ ] Each past incident has a case: dirty checkout, checkout ahead of the
+- [x] Each past incident has a case: dirty checkout, checkout ahead of the
       remote, rewritten remote, changed lockfile, partial build, killed while
       publishing, live site serving something else, a red commit retried every
       minute, a hanging fetch.
-- [ ] Killing the script at every step leaves a site that is entirely the old or
-      entirely the new release after the next run.
-- [ ] A real end-to-end run in a sandbox with a real web server.
+- [x] Killing the script at every step leaves a site that is entirely the old or
+      entirely the new release after the next run. `tests/deploy-kill.bats` kills
+      it before each change to the disk, and halfway through the file it wrote
+      last. It also plays random lives of a web root, with people, full disks and
+      kills, and compares the result with a model after every step.
+- [x] A real end-to-end run in a sandbox with a real web server: Caddy over
+      HTTPS, npm, Node and Chromium. Then the files that the three apps serve
+      today, each behind its own Caddy rules, with smoke off.
 
 ## Out of scope
 
