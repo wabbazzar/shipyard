@@ -451,7 +451,8 @@ fake_playwright() { # <node_modules folder> <what its launch says>
 
 @test "the audit command in an installed gate file works as it stands" {
   needs_browser
-  local browser_home="$HOME" command
+  # Playwright looks for its browsers in the real home folder.
+  local real=(HOME="$HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}") command
   load helpers
   quartet_setup
   quartet_memory_cache_setup
@@ -465,12 +466,12 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   command="$(sed -n 's/^ *`\(node .*layout-audit.*\)`$/\1/p' "$P/.agents/gates.md" | sed "s/<PORT>/${BASE##*:}/; s/<route>/docs/")"
   cd "$P"
   # In a person's session nothing sets QUARTET_DIR. A crew's session has it, but its own checkout has no .claude/skills.
-  run env -u QUARTET_DIR HOME="$browser_home" bash -c "$command"
+  run env -u QUARTET_DIR "${real[@]}" bash -c "$command"
   echo "$output"
   [ "$status" -eq 0 ]
   [[ "$output" == *"0 findings in 12 page views"* ]]
   rm -r .claude
-  run env QUARTET_DIR="$QUARTET_ROOT" HOME="$browser_home" bash -c "$command"
+  run env QUARTET_DIR="$QUARTET_ROOT" "${real[@]}" bash -c "$command"
   echo "$output"
   [ "$status" -eq 0 ]
 }
