@@ -21,11 +21,17 @@
 # Everything lives under $BATS_TEST_TMPDIR, so tests are isolated and bats
 # cleans up after itself.
 
+# Nothing of the job or session that runs the suite may reach a test. A crew's job names the live event
+# stream, the owner's messenger, the installed checkout and the model in these; CLAUDECODE changes who an event
+# says it is from; in a Git hook GIT_DIR names a real repository. A test sets what it needs after it has loaded
+# this file. SHIPYARD_TEST_COMMAND_PATH is for the tests: where to find another bash.
+for name in ${!SHIPYARD_@}; do [ "$name" = SHIPYARD_TEST_COMMAND_PATH ] || unset "$name"; done
+unset name ${!QUARTET_@} ${!SPAWN_@} ${!OVERSEER_@} ${!DESIGN_@} ${!BUILD_@} ${!RELEASE_@} ${!MEDIC_@} \
+  ${!SCRIBE_@} ${!CRITIC_@} ${!GIT_@} CLAUDECODE CLAUDE_NOTE_CMD CODE_ROOT XDG_CONFIG_HOME XDG_STATE_HOME
+
 QUARTET_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURES_DIR="$QUARTET_ROOT/tests/fixtures"
 export QUARTET_ROOT FIXTURES_DIR
-# A crew's session names the installed checkout here. The tests are about the checkout they are in.
-unset QUARTET_DIR
 
 # ---------------------------------------------------------------------------
 # quartet_setup — call from setup(). Installs the PATH shim and the captured
@@ -75,13 +81,6 @@ quartet_setup() {
   # launchd cases override this after quartet_setup.
   export SHIPYARD_SCHEDULER=systemd
   mkdir -p "$HOME"
-
-  # Hermeticity: the suite must not inherit the invoking shell's ambient
-  # state. In particular CLAUDECODE=1 leaks in whenever bats is run from
-  # inside a Claude Code session (e.g. a release runner testing itself),
-  # which flips log_event.sh's source-inference and breaks byte-for-byte
-  # event assertions that assume no source/actor fields.
-  unset CLAUDECODE QUARTET_SOURCE QUARTET_ROLE QUARTET_RUN_ID QUARTET_OUTCOME_LINEAGE
 
   make_notify_stub
 }
