@@ -461,7 +461,7 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   echo "$job"
   grep -qE 'node-version: [0-9]+\.[0-9]+\.[0-9]+' <<<"$job"
   grep -qE 'playwright@[0-9]+\.[0-9]+\.[0-9]+' <<<"$job"
-  grep -q '^ *bats tests/browser-kit.bats$' <<<"$job"
+  grep -q '^ *bats tests/browser-kit.bats tests/deploy-smoke.bats$' <<<"$job"
   # It runs the deck's check itself, which fails the step when it finds no browser.
   grep -q '^ *node scripts/check-deck-render.mjs$' <<<"$job"
   cp scripts/check-deck-render.mjs "$BATS_TEST_TMPDIR"

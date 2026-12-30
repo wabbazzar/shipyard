@@ -291,6 +291,8 @@ separate compatibility migration is implemented.
 | `QUARTET_NOTIFY_CMD` | command accepting `(title, body)` for owner alerts; unset is silent |
 | `QUARTET_EVENTS_DIR` | JSONL event directory |
 | `QUARTET_OPS_JSON` | optional operations-state snapshot |
+| `PLAYWRIGHT_MODULE_DIR` | folder with Playwright for the browser check of a [deploy](#deploys), when the project has none |
+| `PLAYWRIGHT_BROWSERS_PATH` | where that Playwright keeps its browsers, when it is not the usual place |
 | `SHIPYARD_DASHBOARD_PORT` | loopback dashboard port; default `8765` |
 | `SHIPYARD_WORK_ROOT` | directory of project checkouts for the dashboard's Work view; unset hides it |
 | `SHIPYARD_DASHBOARD_ACTIONS` | `1` lets the dashboard record owner actions; unset refuses every write |
@@ -321,7 +323,7 @@ Signal’s styled mode, escape a bare `~` in generated prose.
 ## Event history and dashboard
 
 Events append to daily JSONL files. They record starts and finishes, Design
-proposals, Medic incident lifecycle, and Release critiques. The optional
+proposals, Medic incident lifecycle, Release critiques, and deploys. The optional
 dashboard is a separate private loopback service over that history, read-only
 unless installed with `--actions`;
 it has no cloud transport or database.
@@ -335,6 +337,107 @@ shipyard dashboard
 The dashboard API, schema compatibility, renderer ownership, lifecycle, and
 adapter rules belong to [dashboard/README.md](../dashboard/README.md). Do not
 rebuild its view from raw JSONL in another client.
+
+## Deploys
+
+From [level 2](INSTALL.md#automation-levels) up, `kit/deploy/static-deploy.py`
+publishes a static site that has a `[deploy]` table. A timer looks for a new
+commit on `origin` every minute. The script builds it in a worktree of its own,
+so your checkout may be on another branch or half finished: only the settings
+are read from there. It runs the tests, opens the pages in a browser and copies
+the files into the web root. Then it asks the web server for `version.json`,
+which names the commit, for `live_paths` and for every script and style. If
+those are not the new release, the previous one goes back.
+
+The project needs a `package-lock.json` and an `npm run build` that makes an
+`index.html`, which the web server gives for `/`. The script must run on the
+machine that serves the site, as a user who may write the web root: it asks the
+web server at 127.0.0.1, by the name of the site. It cannot log in, so it cannot
+deploy a site behind a password. The timer looks for `npm`, `npx` and `node` in
+`~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. If yours come from nvm,
+link them there. Submodules are fetched too; `git config
+submodule.<name>.update none` in your checkout leaves one out.
+
+```toml
+[deploy]
+webroot = "/var/www/shop.example.com"
+url = "https://shop.example.com"
+
+[deploy.verify]
+hashed_dir = "assets"
+live_404 = ["/.env"]
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **`[deploy]`** `webroot` | required | the folder the web server serves. It must exist and must not be a link |
+| `url` | required | the address of the site, without a path. Behind a tunnel, with the port of the web server here: `http://shop.example.com:8080` |
+| `cpu_affinity` | all | CPUs that the timer's runs may use, such as `"0-3 8"` |
+| **`[deploy.build]`** `test_cmd` | `"npm test"` | must pass before the build. It runs right after `npm ci`; what the tests need first can stand in front, with `&&` |
+| `out_dir` | `"build"` | the folder that `npm run build` fills |
+| `env_file`, `env_allow` | none | the names in `env_allow` go from `env_file` to the commands. Nothing else in the file does. A value must fit on its line |
+| **`[deploy.verify]`** `hashed_dir` | `"_app/immutable"` | the build folder whose file names change with their content. A build that has no script or style there is refused. `""` when your build has no such folder |
+| `sw_files` | `[]` | service workers. They go out after the pages |
+| `allow_missing` | `[]` | scripts and styles that your pages load but the build does not have, such as `/stats/script.js` from another program, or that a script only shows as a code sample. `*` stands for any text. Any other missing one stops the deploy |
+| `smoke` | `true` | opens `live_paths` in Playwright's Chromium before publishing. Without a browser the deploy stops. Errors do not count when the pages that are live now have some too; you are told so. `false` skips this |
+| `smoke_cmd` | none | your own check instead. The new release is at `http://127.0.0.1:$DEPLOY_PORT` |
+| `live_paths` | `["/"]` | pages that the live site must answer with their own file or the first page |
+| `live_404` | `[]` | addresses that must not be served, with everything below them. What is there is deleted. A build with a `.env` file or a `.git` folder is always refused |
+| **`[deploy.server]`** `paths`, `unit` | none | you are told to restart `unit` when a release changes a file in `paths` |
+
+The branch is the top-level `branch` of the config, or `main`. A setting that is
+not in this table is an error. Settings are read from the checkout, committed or
+not. The commands also get `CI=true`, `DEPLOY_SHA`, `DEPLOY_PREV_SHA` and
+`DEPLOY_OUT_DIR`.
+
+```bash
+deploy() { python3 <shipyard_dir>/kit/deploy/static-deploy.py --project <project_dir> "$@"; }
+deploy --dry-run    # everything up to publishing. Try this before you install the timer
+deploy --status     # what is live, on hold and kept
+deploy --rollback   # put the previous release back, until there is a newer commit
+deploy --retry      # try the commit on hold again
+deploy --ref <sha>  # deploy this commit, also an older one
+deploy --check      # is the newest commit live, or less than half an hour old?
+```
+
+- **A commit that fails** is tried twice. Then it is on hold until there is a
+  newer one, or `--retry`. You are told once for each step that fails, and once
+  if the second try works.
+- **A run that is killed** while it publishes leaves a mixed site until the next
+  run, at most a minute later. That run first puts the previous release back.
+- **What no deploy brought stays**, such as a `.htaccess` or an upload, and you
+  are told of it once. If a release has a file of the same name, the old one is
+  kept and comes back with a rollback. So the first deploy can be undone too.
+  Two things do go: files at a `live_404` address, and compressed copies (`.gz`,
+  `.br`, `.zst`) of files in the release, which a web server might send instead.
+- **What a deploy brought goes** when a release no longer has it, unless somebody
+  has changed the file since. Files in `hashed_dir` stay 14 days longer, because
+  an open page may still ask for them. If a release has fewer of the others than
+  the live one, by more than ten and more than 30%, none of them go: the build
+  has probably lost some.
+- **Something in the way**, such as a link where the release has a folder, stops
+  a deploy or a rollback before it changes anything.
+- **Your checkout** moves up to the new commit after a deploy, because a server
+  often runs from it. That needs the branch checked out and no work of yours in
+  the way.
+- **A rollback is about files only.** It does not undo a change to a server or a
+  database, and a deploy never restarts anything.
+- **The record**, the log and the last three releases are in
+  `~/.local/state/shipyard/deploy/<project>/`. `beside.txt` there names every
+  file in the web root that is not from a deploy.
+- **Limits:** 15 minutes from checkout to browser check, 10 of them for `npm ci`.
+  The timer's service stops a run after 30 minutes or at 14 GB of memory.
+
+**Coming from a deployer of your own**, switch it off first, and take its
+`[[medic.checks]]` entry out if that restarts it. Both write the same web root,
+and an `rsync --delete` removes what this script keeps. The installer and doctor
+name an enabled timer called `<project>-…deploy…`. The scripts and styles that it
+left in `hashed_dir` stay; `beside.txt` names them, and after some days you can
+delete them. Commits that are only in your checkout wait until they are on
+`origin`: this script does not push them.
+
+To have Medic report a site that stays behind its branch, register
+`agents/medic/check-examples/frontend-deploy-drift.sh`. Its first lines show how.
 
 ## Stopping or removing a crew
 

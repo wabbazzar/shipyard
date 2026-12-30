@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# npm for the deploy tests. Files in the commit being built decide what it does:
+# `release` holds one word that ends up in the built files, so a site mixed from
+# two releases shows; files named fail-*, slow-* and odd-* break one step.
+set -eu
+echo "$*" >>"$NPM_LOG"
+fail() { [ ! -e "$1" ] || { echo "$2"; exit 1; }; }
+word="$(cat release)"
+
+case "$1 ${2:-}" in
+  "ci "*)
+    fail fail-install "npm error no such package: left-pad"
+    rm -rf node_modules
+    mkdir node_modules
+    cp package-lock.json node_modules/lock ;;
+  "test "*)
+    # What plain `vitest` does: without CI it waits for changes for ever.
+    [ -n "${CI:-}" ] || { echo "waiting for file changes"; exit 1; }
+    [ ! -e odd-zero-byte ] || { printf 'expected \0 to pass\n'; exit 1; }
+    fail fail-test "expected $word to pass, but one test failed"
+    if [ -e slow-test ]; then echo $$ >"$NPM_LOG.slow"; exec sleep 30; fi
+    # A folder that a test wrote into and then closed, which `rm -r` cannot empty.
+    if [ -e odd-readonly ]; then mkdir locked; echo x >locked/file; chmod 555 locked; fi
+    # A server that a test forgot to stop.
+    if [ -e odd-server ]; then sleep 30 & echo $! >"$NPM_LOG.server"; fi ;;
+  "run build")
+    fail fail-build "the build of $word broke"
+    app=build/_app/immutable
+    mkdir -p "$app/chunks" "$app/entry" "$app/assets" build/docs build/help
+    echo "export const shared = 1" >"$app/chunks/shared.js"
+    for n in 1 2; do echo "// $word $n" >"$app/chunks/$word-$n.js"; done
+    echo "import './shared.js'; export const word = '$word'" >"$app/chunks/page.$word.js"
+    echo "import '../chunks/page.$word.js'; document.title = '$word'" >"$app/entry/app.$word.js"
+    # What apps do when they start. There is no data service behind the preview.
+    echo "fetch('/api/me').then((r) => r.ok && r.json());
+navigator.serviceWorker?.register('/service-worker.js').then((r) => r.addEventListener('updatefound', () => {}));" \
+      >>"$app/entry/app.$word.js"
+    echo "body::after { content: '$word' }" >"$app/assets/app.$word.css"
+    for page in index about help/index; do
+      echo "<!doctype html><title>$page</title><link rel=\"stylesheet\" href=\"/_app/immutable/assets/app.$word.css\">
+<body>$page of $word<script type=\"module\" src=\"/_app/immutable/entry/app.$word.js\"></script>" >"build/$page.html"
+    done
+    echo "self.word = '$word'" >build/service-worker.js
+    echo "$word" >"build/only in $word.txt"
+    echo "icon" >build/favicon.ico
+    echo "built with $(cat node_modules/lock)" >build/docs/lock.txt
+    echo "api=${PUBLIC_API:-none} secret=${SECRET_KEY:-none}" >build/docs/env.txt
+    [ ! -e .gitmodules ] || cat articles/* photos/* >build/docs/parts.txt
+    if [ -e odd-base ]; then # what Angular writes
+      for page in about help/index; do
+        echo "<!doctype html><base href=\"/\"><link rel=\"stylesheet\" href=\"_app/immutable/assets/app.$word.css\">
+<script type=\"module\" src=\"_app/immutable/entry/app.$word.js\"></script>$page of $word" >"build/$page.html"
+      done
+    fi
+    if [ -e odd-root ]; then for n in $(seq 14); do echo "// $word $n" >"build/chunk-$n-$word.js"; done; fi
+    [ ! -e odd-never ] || echo "<script async src=\"$NEVER\"></script>" >>build/index.html
+    [ ! -e odd-throw ] || echo "throw new Error('boom')" >>"$app/entry/app.$word.js"
+    [ ! -e odd-missing-chunk ] || rm "$app/chunks/page.$word.js"
+    [ ! -e odd-lost-file ] || echo "cache.addAll(['/_app/immutable/chunks/gone.js'])" >>build/service-worker.js
+    [ ! -e odd-link ] || ln -s ../release build/link.txt
+    if [ -e odd-songs ]; then mkdir build/songs; for n in $(seq 30); do echo "$n" >"build/songs/$n.txt"; done; fi
+    if [ -e odd-plain ]; then
+      rm -r build/_app
+      for page in index about help/index; do echo "<!doctype html>$page of $word" >"build/$page.html"; done
+    fi
+    [ ! -e odd-secret ] || echo "key" >build/.env
+    [ ! -e odd-folder ] || { mkdir build/private; echo "key" >build/private/keys.txt; }
+    [ ! -e odd-git ] || { mkdir -p build/copy/.git; echo "url" >build/copy/.git/config; }
+    [ ! -e odd-guide ] || echo "<pre>&lt;script src=&quot;/js/widget.js&quot;&gt; import './sample.js'</pre>
+<!-- <script src=\"/js/old.js\"></script> -->" >>build/about.html
+    [ ! -e odd-stats ] || echo '<script defer src="/stats/script.js?site=1"></script>' >>build/about.html
+    # Helpers of the build that go on after its command has returned, in its process group.
+    [ ! -e odd-helper ] || (sleep 0.5; echo "song" >build/song.txt) >/dev/null 2>&1 &
+    [ ! -e odd-endless-helper ] || sleep 30 >/dev/null 2>&1 & ;;
+  *) echo "npm stub: no such command: $*"; exit 1 ;;
+esac

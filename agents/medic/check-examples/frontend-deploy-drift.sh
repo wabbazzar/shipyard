@@ -1,51 +1,25 @@
 #!/usr/bin/env bash
-# EXAMPLE medic drift check — copy into your project (e.g.
-# scripts/medic-checks/), edit the CONFIG block, then register it.
-# Setting restart_unit lets medic bounce a wedged auto-deployer
-# (classify `restart` when tests are green; notify-only when red):
+# Medic drift check for a site that Shipyard deploys (a [deploy] table in
+# .agents/config.toml). There is nothing to copy or edit; register it as it is:
 #
 #   [[medic.checks]]
-#   name         = "frontend-deploy-drift"
-#   cmd          = "scripts/medic-checks/frontend-deploy-drift.sh"
-#   timeout_sec  = 30
-#   restart_unit = "myproject-frontend-deploy.timer"
+#   name                   = "frontend-deploy-drift"
+#   cmd                    = 'bash "$QUARTET_DIR/agents/medic/check-examples/frontend-deploy-drift.sh"'
+#   timeout_sec            = 60
+#   inconclusive_exit_code = 75
 #
-# Convention this check depends on: your deploy script stamps the
-# deployed commit into a publicly served version.json, e.g.
+# Exit 0 = the newest commit is live, or less than half an hour old.
+# Exit 1 = drift. The first line names both commits and why the newer one is not
+# live; medic quotes it in the incident. Do not set restart_unit: a restart does
+# not fix a red test or a commit on hold.
+# Exit 75 = the remote or the web server gave no answer, so nobody can tell.
 #
-#   jq -n --arg c "$(git rev-parse HEAD)" '{commit: $c}' \
-#     > "$WEBROOT/version.json"
-#
-# The check compares that stamp to origin/<branch> HEAD once HEAD is
-# older than the grace window (auto-deployer poll interval + test-suite
-# runtime). Catches both a silently-skipped deploy (e.g. deployer
-# refuses on dirty tree) and a red test suite stalling the pipeline
-# past the grace window.
-#
-# Exit 0 = deployed or within grace. Exit 1 = drift; stdout names both
-# SHAs and becomes the incident evidence medic quotes verbatim.
+# A site with a deployer of its own needs a check of its own. Have the deploy
+# write the live commit to version.json, read that from the web server on this
+# machine, and ask git whether it contains the branch head: a live site that is
+# ahead of the remote has not drifted.
 set -euo pipefail
-
-# ---- CONFIG (edit after copying; env vars override) -------------------
-VERSION_URL="${DRIFT_VERSION_URL:-https://example.com/version.json}"
-BRANCH="${DRIFT_BRANCH:-main}"
-GRACE_SEC="${DRIFT_GRACE_SEC:-600}"   # deployer poll + test runtime
-# -----------------------------------------------------------------------
-
-git fetch -q origin "$BRANCH"
-
-HEAD_SHA="$(git rev-parse "origin/$BRANCH")"
-HEAD_EPOCH="$(git log -1 --format=%ct "origin/$BRANCH")"
-
-AGE=$(( $(date +%s) - HEAD_EPOCH ))
-[ "$AGE" -lt "$GRACE_SEC" ] && { echo "within deploy grace window (${AGE}s)"; exit 0; }
-
-DEPLOYED="$(curl -fsS --max-time 10 "$VERSION_URL" \
-  | jq -r '.commit' 2>/dev/null || echo "")"
-
-if [ "$DEPLOYED" != "$HEAD_SHA" ]; then
-  echo "FRONTEND DEPLOY DRIFT: $BRANCH HEAD $HEAD_SHA not deployed (live=$DEPLOYED, HEAD age $((AGE/60))m)"
-  exit 1
-fi
-
-echo "frontend deployed commit matches $BRANCH HEAD"
+QUARTET_DIR="${QUARTET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+# shellcheck source=agents/lib/toml-python.sh
+source "$QUARTET_DIR/agents/lib/toml-python.sh"
+exec "$(toml_python_bin)" "$QUARTET_DIR/kit/deploy/static-deploy.py" --project "$PWD" --check

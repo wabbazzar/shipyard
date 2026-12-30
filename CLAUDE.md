@@ -56,6 +56,7 @@ kit/evals/eval-result.py  does an LLM eval's result file count as a pass?
 kit/browser/              layout audit: audit.mjs (rules), layout-audit.mjs (runner)
 kit/gates/                what level 1 copies into a project: the gate script,
                           one shim for every Git hook, the CI workflow
+kit/deploy/               static-deploy.py: publish a static site, verify, roll back
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite

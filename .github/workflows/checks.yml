@@ -78,9 +78,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y bats
           npm install --no-save --prefix "$RUNNER_TEMP/playwright" playwright@1.58.0
           "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps --only-shell chromium
-      - name: layout checks and the public deck in a real browser
+      - name: layout checks, the public deck and the smoke check of a deploy in a real browser
         env:
           PLAYWRIGHT_MODULE_DIR: ${{ runner.temp }}/playwright/node_modules
         run: |
-          bats tests/browser-kit.bats
+          bats tests/browser-kit.bats tests/deploy-smoke.bats
           node scripts/check-deck-render.mjs

@@ -69,6 +69,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/crew-policy.sh"
 _quartet_notification_decision() {
   local class="$1" episode="$2" outcome="$3" policy="$4" reason="$5"
   local root log_event svc
+  QUARTET_NOTIFY_RESULT="$outcome $reason" # for a caller that must know whether its message got out
   root="${QUARTET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
   log_event="$root/agents/lib/log_event.sh"
   svc="${SVC:-${PROJECT_NAME:-notification}}"
