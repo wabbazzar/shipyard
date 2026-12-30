@@ -449,10 +449,10 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   tr '\n' ' ' <"$BATS_TEST_DIRNAME/../skills/gates.md.template" | grep -qE 'Exit 3[^.]*RED'
 }
 
-@test "the audit command in an installed gate file works as it stands" {
+@test "the commands in an installed gate file that are in Shipyard's folder work as they stand" {
   needs_browser
   # Playwright looks for its browsers in the real home folder.
-  local real=(HOME="$HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}") command
+  local real=(HOME="$HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}") command deck
   load helpers
   quartet_setup
   quartet_memory_cache_setup
@@ -464,16 +464,19 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   run env -u QUARTET_DIR bash "$QUARTET_ROOT/install.sh" --project "$P" --level 1
   [ "$status" -eq 0 ]
   command="$(sed -n 's/^ *`\(node .*layout-audit.*\)`$/\1/p' "$P/.agents/gates.md" | sed "s/<PORT>/${BASE##*:}/; s/<route>/docs/")"
+  deck="$(sed -n 's/^| Shipyard deck completeness | `\([^`]*\)`.*/\1/p' "$P/.agents/gates.md")"
   cd "$P"
   # In a person's session nothing sets QUARTET_DIR. A crew's session has it, but its own checkout has no .claude/skills.
   run env -u QUARTET_DIR "${real[@]}" bash -c "$command"
   echo "$output"
   [ "$status" -eq 0 ]
   [[ "$output" == *"0 findings in 12 page views"* ]]
+  env -u QUARTET_DIR bash -c "$deck"
   rm -r .claude
   run env QUARTET_DIR="$QUARTET_ROOT" "${real[@]}" bash -c "$command"
   echo "$output"
   [ "$status" -eq 0 ]
+  QUARTET_DIR="$QUARTET_ROOT" bash -c "$deck"
 }
 
 @test "the build and the release crew tell their session where the gate file's commands are" {

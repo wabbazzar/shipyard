@@ -13,7 +13,7 @@
 #      drawer in a headless browser and asserts the structure and the click
 #      behavior. Skipped when playwright is unavailable; point NODE_PATH or
 #      PLAYWRIGHT_MODULE_DIR at an install to enable it. With the second one set,
-#      as in CI's browser job, a missing browser is a failure.
+#      a missing browser is a failure. CI's browser job runs the script directly.
 
 setup() {
   QUARTET_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
