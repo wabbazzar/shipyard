@@ -1836,7 +1836,10 @@ remove_gate_hooks() { # give git back the hooks folder it had, then remove ours
 # one a line. The gate script answers, so that the two cannot disagree.
 gate_origin() { (cd "$PROJECT_DIR" && "$(toml_python_bin)" "$GATE_KIT/shipyard-gates.py" origin 2>/dev/null); }
 
-gate_ignored() { # the "<file>:<line>:<pattern>" that makes git ignore the project's settings, if one does
+gate_ignored() { # the "<file>:<line>:<pattern>" that makes git ignore the settings that CI reads, if one does
+  local workflows=("$PROJECT_DIR"/.github/workflows/*.y*ml)
+  # A workflow that only scans, like Shipyard's own, reads no settings.
+  if gate_runs "${workflows[@]}" && ! grep -qsE 'shipyard-gates\.py["'\'']? +ci' "${workflows[@]}" "$PROJECT_DIR"/scripts/*.sh; then return 0; fi
   gate_git check-ignore -v .agents/config.toml | cut -f1 | grep -v ':!'
 }
 
