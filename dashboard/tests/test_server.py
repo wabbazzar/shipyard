@@ -1246,6 +1246,19 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(events["count"], 1)
         self.assertEqual(events["events"][0]["event"], "dashboard.truncation")
 
+    def test_events_have_the_newest_row_on_a_slow_machine(self) -> None:
+        with self.today.open("ab") as output:
+            output.write(encode(row("dashboard.late", seconds_ago=0)))
+        refresh = EventReader.refresh
+
+        def slow_refresh(reader: EventReader) -> EventReader:
+            time.sleep(0.6)
+            return refresh(reader)
+
+        with mock.patch.object(EventReader, "refresh", autospec=True, side_effect=slow_refresh):
+            _, _, events = self.json_request("GET", "/api/events?window=24h&event=dashboard.late")
+        self.assertEqual(events["count"], 1)
+
     def test_api_escapes_lone_surrogates_without_crashing(self) -> None:
         hostile = row("dashboard.hostile", seconds_ago=0, detail="\ud800")
         with self.today.open("ab") as output:

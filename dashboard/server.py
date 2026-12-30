@@ -62,6 +62,9 @@ DEFAULT_MAX_STREAM_CLIENTS = 8
 # the request current data; only a full rebuild outlasts this and falls back
 # to the cached document.
 OPERATOR_INDEX_WAIT_SECONDS = 0.25
+# The list of raw events has no such document. The page asks for it when a new row has
+# arrived, so an answer without that row would stand there until the next one.
+EVENTS_INDEX_WAIT_SECONDS = 5
 # Longest a cached operator document is reused while the event index refreshes.
 OPERATOR_DOCUMENT_REUSE_SECONDS = 300
 SECURITY_HEADERS = {
@@ -901,6 +904,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
     def _events(self, query: dict[str, str]) -> None:
         self.dashboard.refresh_index_if_changed()
+        self.dashboard.wait_for_index_refresh(EVENTS_INDEX_WAIT_SECONDS)
         with self.dashboard.reader_lock:
             refs = self.dashboard.reader.query_refs(
                 window=query["window"],
