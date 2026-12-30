@@ -130,7 +130,8 @@ edit it, and leave it out of your formatter and linter.
   tests run elsewhere sets `landing = "push"`. Exit 0 landed, 1 the checks failed
   (it prints why; commit the repair on top and run it again), 2 could not run, or
   `gh` kept failing, 3 still waiting, 4 rebase first. With 4 it also closes the
-  pull request that it had opened for the old version.
+  pull request that it had opened for the old version, unless that one waits for
+  the owner.
 - **Crew pull requests** wait for the owner below level 5, and `land` ends with 3,
   unless they change only documentation: `README.md` and Markdown files under
   `docs/`, but no links, hidden folders or names such as `CLAUDE*`, `AGENTS*` and

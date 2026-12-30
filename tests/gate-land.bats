@@ -359,8 +359,9 @@ head() { git rev-parse HEAD; }
 # Which result counts
 # ---------------------------------------------------------------------------
 
-check() { echo '{"name":"Test","workflowName":"build","conclusion":"'"$1"'",'"$(at "$2")"'}'; }    # <result> <minute>
-ran() { echo '{"workflowDatabaseId":'"$1"',"workflowName":"build","event":"'"$2"'","conclusion":"'"$3"'",'"$(at "$4")"'}'; } # <workflow> <event> <result> <minute>
+check() { echo '{"name":"'"${3:-Test}"'","workflowName":"build","conclusion":"'"$1"'",'"$(at "$2")"'}'; } # <result> <minute> [<name>]
+# ran <workflow> <event> <result> <minute> [<number of the run>]
+ran() { echo '{"databaseId":'"${5:-1}"',"workflowDatabaseId":'"$1"',"workflowName":"build","event":"'"$2"'","conclusion":"'"$3"'",'"$(at "$4")"'}'; }
 app() { echo '{"context":"Vercel","state":"SUCCESS",'"$(at)"'}'; }
 
 # verdict <exit code> <checks> <runs>: how a landing ends when GitHub gives these answers. Each starts afresh.
@@ -393,6 +394,19 @@ verdict() {
   verdict 0 "$(check SUCCESS 1),$(check SKIPPED 2)" "$(ran 1 pull_request success 1),$(ran 1 push skipped 2)"
   # Two workflow files with the same name and job name.
   verdict 1 "$(check SUCCESS 2),$(check FAILURE 1)" "$(ran 1 pull_request success 2),$(ran 2 pull_request failure 1)"
+  # Often a newer run cancels the older one, and the jobs of that one stay on record, some under names of their own.
+  # What was cancelled stands only when the pull request's run of the same workflow did not take its place.
+  local replaced; replaced="$(check CANCELLED 1 'tests ${{ matrix.os }}'),$(check CANCELLED 1 deploy),$(check SKIPPED 3 deploy)"
+  verdict 0 "$replaced,$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 1 push cancelled 1)"
+  verdict 0 "$replaced,$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 1 pull_request cancelled 1)"
+  verdict 3 "$replaced,$(check "" 3)" "$(ran 1 pull_request "" 3),$(ran 1 push cancelled 1)"
+  verdict 1 "$replaced,$(check FAILURE 3)" "$(ran 1 pull_request failure 3),$(ran 1 push cancelled 1)"
+  verdict 1 "$replaced,$(check SUCCESS 1)" "$(ran 1 pull_request cancelled 3),$(ran 1 pull_request success 1)"
+  verdict 1 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 push cancelled 1)"
+  verdict 1 "$(check SUCCESS 3)" "$(ran 1 pull_request success 3),$(ran 2 pull_request cancelled 1)"
+  # Two runs in the same second: the higher number is the newer one, wherever GitHub lists it.
+  verdict 0 "$(check CANCELLED 1),$(check SUCCESS 1)" "$(ran 1 pull_request cancelled 1 7),$(ran 1 pull_request success 1 8)"
+  verdict 1 "$(check SUCCESS 1)" "$(ran 1 pull_request success 1 7),$(ran 1 pull_request failure 1 8)"
   # A check that has not started has no date yet.
   verdict 3 "$(check SUCCESS 2),$(sed 's/2026-01/0001-01/' <<<"$(check "" 0)")" "$(ran 1 pull_request success 2)"
 }

@@ -513,15 +513,19 @@ def checks_of(repo, number, commit):
         return "running", []
     # A workflow counts too: between two of its jobs every check on record can be green. Each event has its own
     # result, because the same workflow can pass for the push and fail for the pull request.
-    fields = "conclusion,event,startedAt,workflowDatabaseId,workflowName"
+    fields = "conclusion,databaseId,event,startedAt,workflowDatabaseId,workflowName"
     runs = json.loads(gh("run", "list", "--repo", repo, "--commit", commit, "--limit", "100", "--json", fields))
-    entries = [((check.get("name") or check.get("context"), check.get("workflowName")), check) for check in pull["statusCheckRollup"] or []]
+    entries = [((check.get("name") or check.get("context"), f"workflow {check.get('workflowName')}"), check) for check in pull["statusCheckRollup"] or []]
     entries += [((f"workflow {run['workflowName']}", run["workflowDatabaseId"], run["event"]), run) for run in runs]
-    results = {}
     # The newest first. That is also what has not started yet: it has no date, or one in the year 1.
-    for key, entry in sorted(entries, key=lambda one: (one[1].get("startedAt") or "9").replace("0001-", "9"), reverse=True):
+    entries.sort(key=lambda one: ((one[1].get("startedAt") or "9").replace("0001-", "9"), one[1].get("databaseId", 0)), reverse=True)
+    results = {}
+    for key, entry in entries:
         if results.get(key, "SKIPPED") == "SKIPPED":  # a run that was skipped takes nothing back
             results[key] = (entry.get("conclusion") or entry.get("state") or "").upper()
+    # A newer run often cancels an older one. That has no say when the workflow runs, or has passed, for the pull request.
+    alive = {part for key, result in results.items() if key[2:] == ("pull_request",) and result in ("", "SUCCESS") for part in key[:2]}
+    results = {key: result for key, result in results.items() if result != "CANCELLED" or key[1] not in alive}
     failed = sorted({key[0] for key, result in results.items() if result not in ("", "PENDING", "EXPECTED", "SUCCESS", "NEUTRAL", "SKIPPED")})
     if failed:
         return "failed", failed
