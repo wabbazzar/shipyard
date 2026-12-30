@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bars that lie over controls, and scrolling frees every one of them</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { padding: 16px; }
+  section { margin-bottom: 24px; }
+  a { display: block; height: 44px; }
+  button { min-width: 44px; }
+  th { position: sticky; z-index: 1; top: 0; height: 44px; background: #eee; }
+  .prices { overflow-x: auto; }
+  .prices table { width: 900px; }
+  .prices td:last-child { position: sticky; right: 0; width: 120px; background: #ddd; }
+  .cart { height: 200px; overflow-y: auto; }
+  .total { position: sticky; bottom: 0; height: 44px; background: #eee; }
+  .wide, .chart, .log { overflow: auto; margin-inline: -16px; }
+  .wide { height: 70vh; }
+  .wide table { width: 1500px; }
+  .chart svg { display: block; width: 1500px; height: 60vh; }
+  .log { height: 120px; white-space: nowrap; }
+  .chat { display: flex; flex-direction: column-reverse; height: 200px; overflow-y: auto; }
+  .chat header { position: sticky; order: 1; top: 0; flex: none; height: 44px; background: #eee; }
+  .chat a { flex: none; }
+  .last { height: 200px; margin: 0 -16px 32px; overflow-y: auto; }
+  .last td { text-align: right; }
+  .last table { width: 100%; }
+  .help { position: fixed; z-index: 2; bottom: calc(100px + env(safe-area-inset-bottom)); right: 0; width: 44px; height: 100px; writing-mode: vertical-rl; }
+</style>
+<main>
+  <section class="prices"><table id="prices"></table></section>
+  <section class="cart" id="cart"></section>
+  <section class="chat" id="chat"></section>
+  <section class="wide"><table><thead><tr><th>Order</th><th>Note</th></tr></thead><tbody id="wide"></tbody></table></section>
+  <section id="list"></section>
+  <section class="chart"><svg viewBox="0 0 1500 600"><path d="M0 600l500-400 1000 300"/></svg></section>
+  <section class="log" id="log"></section>
+  <section class="last"><table><thead><tr><th>Orders</th></tr></thead><tbody id="orders"></tbody></table></section>
+  <p>Version 12</p>
+  <div style="height:0;overflow:hidden"><button>Hidden until opened</button></div>
+</main>
+<button class="help">Help</button>
+<script>
+  const fill = (id, n, row, more = '') => { document.getElementById(id).innerHTML = Array.from({ length: n }, (_, i) => row(i + 1)).join('') + more; };
+  fill('prices', 2, i => `<tr>${'<td><button>Buy</button></td>'.repeat(12)}<td>Total ${i}</td></tr>`);
+  fill('cart', 12, i => `<a href="#item${i}">Item ${i}</a>`, '<div class="total">Total 12</div>');
+  fill('wide', 40, i => `<tr><td><a href="#order${i}">Order ${i}</a></td><td>Ann</td></tr>`);
+  fill('list', 20, i => `<a href="#row${i}">Row ${i}</a>`);
+  fill('log', 30, i => `<div>${i} ${'one long line of a log, '.repeat(9)}</div>`);
+  fill('chat', 30, i => `<a href="#message${i}">Message ${i}</a>`, '<header>Ann</header>');
+  fill('orders', 30, i => `<tr><td><button>Edit ${i}</button></td></tr>`);
+</script>

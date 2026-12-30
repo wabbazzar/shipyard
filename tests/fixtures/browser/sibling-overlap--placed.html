@@ -1,0 +1,11 @@
+<!doctype html>
+<html data-findings="4">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Buttons that overlap: two fixed ones, two at their corners, and one placed over the edge and over the side of another</title>
+<link rel="stylesheet" href="base.css">
+<style>div { position: relative; height: 90px; } .over { position: absolute; width: 100px; }</style>
+<main><button style="position:fixed;bottom:60px;left:20px;width:100px">Back</button><button style="position:fixed;bottom:60px;left:100px;width:100px">Next</button></main>
+<div><button class="over" style="top:0;left:0">Copy</button><button class="over" style="top:30px;left:80px">Paste</button></div>
+<div><button style="width:120px">Cancel</button><button class="over" style="top:30px;left:10px">Save</button></div>
+<div><button style="width:120px">Day</button><button class="over" style="top:0;left:100px">Week</button></div>

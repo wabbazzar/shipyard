@@ -1,0 +1,21 @@
+<!doctype html>
+<html data-findings="2">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>One bar fixed and one placed over the pane that scrolls, between a header and a player that lie beside it</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  body > * { flex: none; height: 56px; background: #ddd; }
+  body > div { flex: 1; position: relative; min-height: 0; background: none; }
+  main { height: 100%; overflow-y: auto; }
+  nav { position: absolute; left: 0; right: 0; height: 60px; background: #eee; }
+</style>
+<header>Settings</header>
+<div>
+  <main><button>Edit</button><p style="height:900px">Long page</p><button>Log out</button></main>
+  <nav style="position:fixed;top:56px">Tabs</nav>
+  <nav style="bottom:0">Home</nav>
+</div>
+<footer>Player</footer>

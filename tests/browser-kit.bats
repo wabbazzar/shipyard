@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
 # tests/browser-kit.bats: the layout audit in kit/browser/.
 #
-# Every rule has a page in tests/fixtures/browser/ that shows that rule and
-# nothing else. clean.html is the opposite: correct layout that simpler checks
-# call broken. Both need a real browser. A developer machine without one skips
-# those cases (without Node, all of them); with CI=true they fail. When
+# Every page in tests/fixtures/browser/ shows the one rule it is named after and
+# nothing else. The clean pages are the opposite: correct layout that simpler
+# checks call broken. Both need a real browser. A developer machine without one
+# skips those cases (without Node, all of them); with CI=true they fail. When
 # Playwright is installed outside this repository's parent folders, point
 # PLAYWRIGHT_MODULE_DIR at its node_modules.
 
@@ -43,13 +43,6 @@ needs_browser() {
   return 1
 }
 
-# shows <page> <rules> [off]: the page reports exactly these rules, as shipped
-# or with its own rule switched off.
-shows() {
-  jq -c --arg page "$1" '.[$page]' "$REPORT"
-  [ "$(jq -r --arg page "$1" --arg run "${3:-found}" '.[$page][$run] | unique | join(" ")' "$REPORT")" = "$2" ]
-}
-
 # audit [args]: the runner on the small test site, at one size and theme.
 audit() {
   run node "$KIT/layout-audit.mjs" --base "$BASE" --sizes 320x568 --themes light "$@"
@@ -66,174 +59,38 @@ config() { # <javascript object>: write it as a settings file, in a folder with 
 # The rules
 # ---------------------------------------------------------------------------
 
-@test "every rule has a page that shows it" {
+@test "every page was opened, and every rule has a page that shows it" {
   needs_browser
+  diff <(ls "$FIXTURES" | grep '\.html$' | sort) <(jq -r 'keys[] | sub("[@#].*"; "")' "$REPORT" | sort -u)
   diff <(node --input-type=module -e 'const { RULES } = await import(process.argv[1]); console.log(Object.keys(RULES).sort().join("\n"))' "$KIT/audit.mjs") \
     <(jq -r '.[].rule // empty' "$REPORT" | sort -u)
 }
 
-@test "page-h-scroll: the page scrolls sideways" {
-  needs_browser
-  shows page-h-scroll--wide.html page-h-scroll
+# pages <jq condition>: the pages it holds for, with what each was meant to show and what was found.
+pages() {
+  jq -r 'to_entries[] | .key as $page | .value | ([.findings[].rule] == [range(.expected) as $_ | .rule]) as $right | select('"$1"')
+    | "\($page): expected \(.expected) x \(.rule // "nothing"), found:", (.findings[] | "    \(.rule) \(.element) \(.detail)")' "$REPORT"
 }
 
-@test "page-h-scroll: the pane that holds the page scrolls sideways" {
+@test "every page shows the rule it is named after, as often as it says, and nothing else" {
   needs_browser
-  shows page-h-scroll--shell.html page-h-scroll
+  run pages '.rule and ($right | not)'
+  echo "$output"
+  [ -z "$output" ]
 }
 
-@test "page-h-scroll: in a mobile context, where such a page moves every fixed box, it is the only finding" {
+@test "every clean page, full of known false alarms, reports nothing at 320, 390 and 1280" {
   needs_browser
-  shows page-h-scroll--wide.html@mobile page-h-scroll
+  run pages '(.rule | not) and ($right | not)'
+  echo "$output"
+  [ -z "$output" ]
 }
 
-@test "page-h-scroll: a page with no viewport tag is drawn 980px wide on a phone" {
+@test "a page reports nothing under its rule once that rule is off" {
   needs_browser
-  shows page-h-scroll--no-viewport.html page-h-scroll
-}
-
-@test "escape-x: a control runs off the edge of the window" {
-  needs_browser
-  shows escape-x--control.html escape-x
-}
-
-@test "escape-x: text is cut off where the page locks sideways scrolling" {
-  needs_browser
-  shows escape-x--text.html escape-x
-}
-
-@test "escape-fixed-y: a fixed sheet hangs below the fold" {
-  needs_browser
-  shows escape-fixed-y.html escape-fixed-y
-}
-
-@test "box-overflow: items too wide for the row that holds them" {
-  needs_browser
-  shows box-overflow--row.html box-overflow
-}
-
-@test "box-overflow: one long word, with no child elements" {
-  needs_browser
-  shows box-overflow--word.html box-overflow
-}
-
-@test "icon-squashed: an icon crushed by the text beside it" {
-  needs_browser
-  shows icon-squashed.html icon-squashed
-}
-
-@test "off-center-fixed: left 50% with nothing moving it back" {
-  needs_browser
-  shows off-center-fixed.html off-center-fixed
-}
-
-@test "covered: a fixed pill under the bottom bar" {
-  needs_browser
-  shows covered--pill.html covered
-}
-
-@test "covered: a last button that no scrolling brings clear of the bottom bar" {
-  needs_browser
-  shows covered--last-button.html covered
-}
-
-@test "covered: an overlay not marked as a dialog is one finding, not one for each control" {
-  needs_browser
-  shows covered--overlay.html covered
-  [ "$(jq '.["covered--overlay.html"].findings | length' "$REPORT")" -eq 1 ]
-}
-
-@test "nested-scroll: a scrolling list inside a scrolling panel" {
-  needs_browser
-  shows nested-scroll.html nested-scroll
-}
-
-@test "scroller-escape: a hidden checkbox laid out far below its list" {
-  needs_browser
-  shows scroller-escape.html scroller-escape
-}
-
-@test "unreachable: a button below the edge of a card that does not scroll" {
-  needs_browser
-  shows unreachable--clipped.html unreachable
-}
-
-@test "unreachable: a button below the fold of a page that cannot scroll" {
-  needs_browser
-  shows unreachable--locked-page.html unreachable
-}
-
-@test "sibling-overlap: two buttons overlap" {
-  needs_browser
-  shows sibling-overlap.html sibling-overlap
-}
-
-@test "safe-area: a button under the status bar" {
-  needs_browser
-  shows safe-area--top.html safe-area
-}
-
-@test "safe-area: a last link that stays under the home bar" {
-  needs_browser
-  shows safe-area--bottom.html safe-area
-}
-
-@test "safe-area: a bottom bar that leaves no room for the home bar" {
-  needs_browser
-  shows safe-area--bar.html safe-area
-}
-
-@test "top-edge-fill: a home-screen app with nothing at its top edge" {
-  needs_browser
-  shows top-edge-fill--missing.html top-edge-fill
-}
-
-@test "top-edge-fill: a status bar strip in another color than the page" {
-  needs_browser
-  shows top-edge-fill--color.html top-edge-fill
-}
-
-@test "top-edge-fill: a white status bar strip above a page that opens in blue" {
-  needs_browser
-  shows top-edge-fill--hero.html top-edge-fill
-}
-
-@test "touch-target: a button too small to tap" {
-  needs_browser
-  shows touch-target.html touch-target
-}
-
-@test "theme-leak: a white card left over in dark mode" {
-  needs_browser
-  shows theme-leak.html theme-leak
-}
-
-@test "a clean page full of known false alarms reports nothing at 320, 390 and 1280" {
-  needs_browser
-  shows clean.html@320 ""
-  shows clean.html@390 ""
-  shows clean.html@1280 ""
-}
-
-@test "the clean page still reports nothing while a tour or a dialog is open" {
-  needs_browser
-  shows clean.html#tour ""
-  shows clean.html#modal ""
-  shows clean.html#dialog ""
-}
-
-@test "switching a rule off makes its test fail" {
-  needs_browser
-  local page rule checked=0
-  while IFS=$'\t' read -r page rule; do
-    shows "$page" "$rule" >/dev/null
-    if shows "$page" "$rule" off >/dev/null; then
-      echo "$page still passes its test with $rule switched off"
-      return 1
-    fi
-    checked=$((checked + 1))
-  done < <(jq -r 'to_entries[] | select(.value.rule) | [.key, .value.rule] | @tsv' "$REPORT")
-  [ "$checked" -ge 15 ]
+  run pages '.rule as $rule | .off | index($rule)'
+  echo "$output"
+  [ -z "$output" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -249,20 +106,14 @@ config() { # <javascript object>: write it as a settings file, in a folder with 
   [[ "$output" == *"0 exempt"* ]]
 }
 
-@test "a page whose body scrolls instead of the window is judged like any other" {
-  needs_browser
-  audit --routes /body-scrolls.html
-  [ "$status" -eq 0 ]
-}
-
 @test "a finding exits 1 and names the page, the size, the rule and the element" {
   needs_browser
   config '{ states: [{ name: "one card removed", route: "/tabs.html", prepare: page => page.click("button") }] }'
   audit --routes /tabs.html --config "$CONFIG"
   [ "$status" -eq 1 ]
-  # The third tab exists only after the click, so the plain route is clean.
+  # The third tab exists only after the click, so the plain route is clean. The button is too wide only while the pointer rests on it.
   [[ "$output" == *"/tabs.html (one card removed)"* ]]
-  [ "$(grep -c box-overflow <<<"$output")" -eq 1 ]
+  [[ "$output" == *": 1 finding in 2 page views"* ]]
   grep -q 'box-overflow.*<div "Ready.*320x568' <<<"$output"
 }
 
@@ -275,11 +126,11 @@ config() { # <javascript object>: write it as a settings file, in a folder with 
   [[ "$output" == *": 1 finding in 4 page views"* ]]
 }
 
-@test "data-audit-allow exempts what is inside it, and the exemption is counted" {
+@test "data-audit-allow exempts what is inside it, on either element of a pair, and the exemptions are counted" {
   needs_browser
   audit --routes /allowed.html
   [ "$status" -eq 0 ]
-  [[ "$output" == *"1 exempt by data-audit-allow"* ]]
+  [[ "$output" == *"3 exempt by data-audit-allow"* ]]
 }
 
 @test "a known gap needs a ticket and is counted" {
@@ -297,30 +148,32 @@ config() { # <javascript object>: write it as a settings file, in a folder with 
   [[ "$output" == *"1 known gap"* ]]
 }
 
-# gap <route> [more settings]: a full run, as the settings file asks for it, with one known gap on /tabs.html
+# gap <where> [more settings]: a full run of /tabs.html, as the settings file asks for it, with one known gap
 gap() {
-  config "{ sizes: ['320x568'], themes: ['light'], routes: ['$1'], knownGaps: [{ rule: 'box-overflow', route: '/tabs.html', ticket: 'docs/tickets/7.md' }] ${2:-} }"
+  config "{ sizes: ['320x568'], themes: ['light'], routes: ['/tabs.html'], knownGaps: [{ rule: 'box-overflow', ticket: 'docs/tickets/7.md', $1 }] ${2:-} }"
   run node "$KIT/layout-audit.mjs" --base "$BASE" --config "$CONFIG"
   echo "$output"
 }
 
 @test "a known gap that matches nothing is reported, but only by a run that looked for it" {
   needs_browser
-  gap /tabs.html
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"docs/tickets/7.md"*"delete the entry"* ]]
+  local where
+  # The second and the third are misspelled, so no run would ever look for them.
+  for where in 'route: "/tabs.html"' 'route: "/tab.html"' 'size: "320x56"'; do
+    gap "$where"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"docs/tickets/7.md"*"delete the entry"* ]]
+  done
 
-  # Not by one that never opened the page, stopped halfway, was sent elsewhere, or was narrowed by hand.
-  gap /
-  [ "$status" -eq 0 ]
-  gap /tabs.html ', states: [{ name: "crash", route: "/tabs.html", prepare: () => { throw new Error("no"); } }]'
+  # Not by one that stopped halfway, was sent elsewhere, or was narrowed by hand.
+  gap 'route: "/tabs.html"' ', states: [{ name: "crash", route: "/tabs.html", prepare: () => { throw new Error("no"); } }]'
   [ "$status" -eq 2 ]
   [[ "$output" != *"delete the entry"* ]]
   config "{ routes: ['/settings.html'], knownGaps: [{ rule: 'box-overflow', route: '/settings.html', ticket: 'docs/tickets/7.md' }] }"
   run node "$KIT/layout-audit.mjs" --base "$BASE" --config "$CONFIG"
   [[ "$output" == *redirect* ]]
   [[ "$output" != *"delete the entry"* ]]
-  gap /tabs.html
+  gap 'route: "/tabs.html"'
   audit --config "$CONFIG"
   [ "$status" -eq 0 ]
   [[ "$output" == *"not checked: known gaps"* ]]
@@ -344,12 +197,22 @@ gap() {
   [[ "$output" == *": 2 findings in"* ]]
 }
 
-@test "a page that sends you elsewhere is a finding, a trailing slash is not" {
+@test "a page that sends you elsewhere is a finding, a trailing slash or a tidied address is not" {
   needs_browser
-  audit --routes /settings.html
+  audit --routes '/settings.html,/router.html#/settings,/router.html?page=settings'
   [ "$status" -eq 1 ]
-  [[ "$output" == *redirect*index.html* ]]
-  audit --routes /docs
+  [[ "$output" == *redirect*index.html*redirect*"#/login"*redirect*"?page=login"* ]]
+  audit --routes '/docs,/router.html#/about,/router.html#news,/router.html?page=about'
+  [ "$status" -eq 0 ]
+}
+
+@test "a page that registers a service worker is not blamed for the browser that refuses it" {
+  needs_browser
+  audit --routes /worker.html
+  [ "$status" -eq 0 ]
+  # Without https a page has no service workers at all.
+  config '{ setup: context => context.route("http://app.test/", route => route.fulfill({ contentType: "text/html", body: "<meta name=viewport content=width=device-width><h1>Home</h1>" })) }'
+  audit --base http://app.test --config "$CONFIG"
   [ "$status" -eq 0 ]
 }
 
@@ -381,22 +244,41 @@ gap() {
   audit --off covered
   [[ "$output" == *"not checked: covered: switched off"* ]]
 
+  # A color mixed with what lies under it, or read above content that has scrolled there, says nothing.
+  config '{ states: [{ name: "scrolled", route: "/bar.html", prepare: page => page.evaluate(() => { document.querySelector("header").style.background = "#fff"; scrollTo(0, 500); }) }] }'
+  audit --routes /bar.html --config "$CONFIG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not checked: top-edge-fill: the color of <header"*"(/bar.html, /bar.html (scrolled))"* ]]
+
+  # A dialog that is there on arrival hides the page from three rules. A state opens its dialog on purpose.
+  config '{ states: [{ name: "asked", route: "/consent.html", prepare: () => {} }] }'
+  audit --routes /consent.html --sizes 320x700 --config "$CONFIG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not checked: covered, safe-area, unreachable: <dialog \"Cookies\"> is open"*"(/consent.html)"* ]]
+
   # What a map moves by itself cannot be judged, even when another size shows all of it.
   audit --routes /map.html --sizes 320x700,1280x900
   [ "$status" -eq 0 ]
   [[ "$output" == *"not checked: covered, safe-area, unreachable: <div#map"*"(/map.html)"* ]]
 
-  # Nor what sits in another document or a shadow root.
-  audit --routes /sealed.html
+  # Nor what sits in another document or a shadow root, open or closed.
+  audit --routes /sealed.html,/component.html
   [ "$status" -eq 0 ]
-  [[ "$output" == *"not checked: frames and web components: "*"<iframe>"*"1 more (/sealed.html)"* ]]
+  [[ "$output" == *"not checked: frames and web components: "*"<iframe>"*"2 more (/sealed.html)"* ]]
+  [[ "$output" == *"not checked: frames and web components: "*"<my-app>"*"(/component.html)"* ]]
 }
 
-@test "a page that shows nothing is not a pass" {
+@test "a page that shows nothing is not a pass, but one picture or button is something" {
   needs_browser
   audit --routes /blank.html
   [ "$status" -eq 2 ]
   [[ "$output" == *"could not check /blank.html"*"shows nothing"* ]]
+
+  config '{ routes: [], states: ["<canvas>", "<img width=99 height=99>", "<video>", "<svg><text y=20>Hi</text></svg>", "<button style=width:44px;height:44px>"]
+    .map(html => ({ name: html, route: "/", prepare: page => page.evaluate(html => { document.body.innerHTML = html; }, html) })) }'
+  audit --config "$CONFIG"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"0 findings in 5 page views"* ]]
 }
 
 @test "setup prepares every page before it opens" {
@@ -439,6 +321,19 @@ gap() {
   [ "$status" -eq 2 ]
 }
 
+@test "only the timeout setting limits how long a page may load" {
+  needs_browser
+  # The page takes longer than Playwright itself would wait, here cut from 30 seconds to 0.3.
+  local slow='setup: async context => { context.setDefaultNavigationTimeout(300); await context.route("**", route => setTimeout(() => route.continue().catch(() => {}), 1000)); }'
+  config "{ $slow }"
+  audit --config "$CONFIG"
+  [ "$status" -eq 0 ]
+  config "{ $slow, timeout: 0.5 }"
+  audit --config "$CONFIG"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"could not check"*"0.5 seconds"* ]]
+}
+
 @test "a browser that goes away in the middle of a run is not a pass" {
   needs_browser
   config '{ states: [{ name: "crash", route: "/", prepare: page => page.context().browser().close() }] }'
@@ -455,7 +350,7 @@ gap() {
   run node "$KIT/layout-audit.mjs"
   [ "$status" -eq 2 ]
   [[ "$output" == *--base* ]]
-  for bad in '--sizes phone' '--themes sepia' '--off covred' '--routes settings' '--base localhost' \
+  for bad in '--sizes phone' '--themes sepia' '--off covred' '--off redirect' '--routes settings' '--base localhost' \
     '--config /nowhere/layout.mjs'; do
     # shellcheck disable=SC2086
     audit $bad
@@ -465,6 +360,11 @@ gap() {
   audit --config "$CONFIG"
   [ "$status" -eq 2 ]
   [[ "$output" == *'"route"'* ]]
+  # A page that sends you elsewhere is never checked, so nothing may turn that into a pass.
+  config '{ knownGaps: [{ rule: "redirect", ticket: "docs/tickets/7.md" }] }'
+  audit --config "$CONFIG"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"List the page it goes to instead"* ]]
 }
 
 # ---------------------------------------------------------------------------

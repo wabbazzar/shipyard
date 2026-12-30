@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Registers a service worker in the two usual ways</title>
+<h1>Offline</h1>
+<script>
+  navigator.serviceWorker.register('sw.js').then(registration => { document.title = registration.scope; });
+  (async () => { (await navigator.serviceWorker.register('sw.js')).addEventListener('updatefound', () => {}); })();
+</script>

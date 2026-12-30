@@ -57,6 +57,7 @@ Exit 0: clean. 1: findings. 2: a bad call, or a page that could not be checked.
 3: no browser. That is not a pass: at level 1 (gates) and above, treat it as a failure.
 
 data-audit-allow="rule-a rule-b" on an element exempts it and everything inside it.
+Where a finding names two elements, the mark counts on either.
 
 Rules:
 ${Object.entries(ALL_RULES).map(([rule, meaning]) => `  ${rule.padEnd(17)} ${meaning}`).join('\n')}`;
@@ -94,6 +95,7 @@ async function readSettings(argv) {
   need(settings.timeout > 0, 'timeout must be a number of seconds');
   need(settings.routes.length + settings.states.length && settings.sizes.length && settings.themes.length, 'routes, sizes and themes must each name at least one');
   for (const rule of [...settings.off, ...settings.knownGaps.map(gap => gap.rule)]) need(rule in ALL_RULES, `"${rule}" is not a rule; --help lists them`);
+  need(![...settings.off, ...settings.knownGaps.map(gap => gap.rule)].includes('redirect'), 'redirect cannot be switched off or accepted: a page that sends you elsewhere is never checked. List the page it goes to instead');
   for (const gap of settings.knownGaps) {
     need(gap.ticket, `the known gap for ${gap.rule} needs a ticket: where is the fix tracked?`);
     for (const key of Object.keys(gap)) need(['rule', 'ticket', 'route', 'size', 'element'].includes(key), `the known gap for ${gap.rule} has an unknown key "${key}"`);
@@ -109,9 +111,12 @@ function insetsFor(width, height) {
 }
 
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const samePage = (a, b) => {
-  const [x, y] = [a, b].map(address => { const url = new URL(address); return url.origin + url.pathname.replace(/\/(index\.html)?$/, ''); });
-  return x === y;
+// Many apps keep the page in a #/hash or in ?page=, so what was asked for there must still be there.
+const samePage = (asked, got) => {
+  const [from, to] = [new URL(asked), new URL(got)];
+  const [x, y] = [from, to].map(url => url.origin + url.pathname.replace(/\/(index\.html)?$/, ''));
+  return x === y && (!from.hash.startsWith('#/') || from.hash === to.hash)
+    && [...from.searchParams].every(([key, value]) => to.searchParams.getAll(key).includes(value));
 };
 
 /** Check one page view in a fresh browser profile, within the time limit. */
@@ -132,6 +137,8 @@ async function look(browser, settings, view) {
 }
 
 async function check(context, settings, view, insets) {
+  // Blocked, register() gives a page nothing to work with, which no real browser does. Here it never answers.
+  await context.addInitScript(() => { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); });
   await settings.setup?.(context);
   const page = await context.newPage();
   const findings = [];
@@ -151,7 +158,7 @@ async function check(context, settings, view, insets) {
   let noInsets = '';
   if (insets) await emulateInsets(page, insets).catch(() => { insets = null; noInsets = 'this Chromium cannot pretend to have a notch'; });
 
-  const response = await page.goto(url, { waitUntil: 'load' });
+  const response = await page.goto(url, { waitUntil: 'load', timeout: 0 }); // look() has the clock
   // Data often arrives after the load event. A page that keeps polling never goes idle.
   await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
   if (!samePage(url, page.url())) found('redirect', 'the page', `sent the browser to ${page.url()}; list that page instead if this is right`);
@@ -160,7 +167,8 @@ async function check(context, settings, view, insets) {
   await view.prepare?.(page);
   const result = await inspectLayout(page, { ...settings, insets });
   if (noInsets) result.skipped['safe-area'] = noInsets;
-  if (view.prepare) delete result.skipped.covered; // the state opened that dialog on purpose
+  // A state opens its dialog on purpose.
+  if (result.dialog && !view.prepare) for (const rule of ['covered', 'safe-area', 'unreachable']) result.skipped[rule] = `${result.dialog} is open, so only its own controls were tried`;
   if (settings.shots) await page.screenshot({ path: join(settings.shots, view.picture), fullPage: true });
   return { ...result, findings: [...findings, ...result.findings] };
 }
@@ -216,10 +224,14 @@ function summarize({ off, knownGaps, narrowed }, views) {
     console.log(`  ${rule.padEnd(17)} ${element} ${detail}  [${[...where].join(', ')}]`);
   }
   // Only a full run that judged the page by this rule can say that a gap is closed. Views without `skipped` were not judged.
-  const unmatched = knownGaps.filter(gap => !matched.has(gap) && !off.includes(gap.rule) && views.some(view => covers(gap, view) && view.skipped && !(gap.rule in view.skipped)));
+  // An entry for a page or a size that is not in the run at all, such as a misspelled one, never matches anything.
+  const unmatched = knownGaps.filter(gap => {
+    const due = views.filter(view => covers(gap, view));
+    return !matched.has(gap) && !off.includes(gap.rule) && (!due.length || due.some(view => view.skipped && !(gap.rule in view.skipped)));
+  });
   for (const gap of narrowed || blocked.length ? [] : unmatched) {
     findings += 1;
-    console.log(`known gap: ${gap.rule} on ${gap.route ?? 'every page'} (${gap.ticket}) matches nothing now; delete the entry`);
+    console.log(`known gap: ${gap.rule} on ${gap.route ?? 'every page'} (${gap.ticket}) matches nothing now; correct or delete the entry`);
   }
   if (narrowed && unmatched.length) console.log('not checked: known gaps: only a run without --routes, --sizes and --themes can tell which are closed');
 

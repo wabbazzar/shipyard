@@ -1,0 +1,11 @@
+<!doctype html>
+<html data-findings="4">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A menu that hangs out of a card and is cut off by it, and plain links cut off by a side bar</title>
+<link rel="stylesheet" href="base.css">
+<style>.menu { position: absolute; top: 100%; } .menu a { display: block; height: 44px; } li { height: 44px; }</style>
+<div style="height:100px;overflow:hidden">
+  <div style="position:relative"><button>More</button><div class="menu"><a href="#1">Open</a><a href="#2">Rename</a><a href="#3">Delete</a></div></div>
+</div>
+<ul style="height:90px;overflow:hidden"><li><a href="#4">Home</a></li><li><a href="#5">Search</a></li><li><a href="#6">Settings</a></li><li><a href="#7">Log out</a></li></ul>

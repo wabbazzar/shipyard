@@ -1,7 +1,11 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Broken, but only where the audit cannot look</title>
+<title>Broken, but only where the audit cannot look: in three of these four</title>
 <iframe title="Map" srcdoc="<div style='width:2000px'>wide</div>"></iframe>
 <my-menu style="display:block">x</my-menu>
-<script>document.querySelector('my-menu').attachShadow({ mode: 'open' }).innerHTML = '<div style="width:100px"><p style="width:200px">wide</p></div>';</script>
+<my-chat style="display:block"></my-chat>
+<my-note>Plain text</my-note>
+<script>
+  for (const [tag, mode] of [['my-menu', 'open'], ['my-chat', 'closed']]) document.querySelector(tag).attachShadow({ mode }).innerHTML = '<div style="width:100px"><p style="width:200px">wide</p></div>';
+</script>

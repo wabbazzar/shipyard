@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>An app shell: a menu open over the pane, bars with room under them, and panels parked beside the window</title>
+<link rel="stylesheet" href="base.css">
+<link rel="manifest" href="app.webmanifest">
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  .app { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+  header { flex: none; display: flex; height: 56px; background: #eee; }
+  header div { position: relative; }
+  .menu { position: absolute; z-index: 1; top: 100%; left: 0; width: 200px; background: #ddd; }
+  a { display: block; height: 44px; }
+  button { min-width: 44px; }
+  .skip { position: absolute; top: -60px; }
+  .left, .right { position: absolute; top: 0; bottom: 0; width: 240px; background: #ddd; }
+  .left { left: -240px; }
+  .right { left: 100%; }
+  .body { flex: 1; position: relative; display: flex; min-height: 0; }
+  .side { flex: none; width: 240px; margin-left: -240px; }
+  .shut { flex: none; width: 0; padding: 0 8px; overflow: hidden; }
+  .rail { flex: none; width: 48px; overflow: hidden; background: #ddd; }
+  .rail a { width: 200px; }
+  .files { flex: none; width: 60px; overflow: auto; white-space: nowrap; background: #eee; }
+  main { position: relative; flex: 1; min-width: 0; padding: 0 16px 80px; overflow-y: auto; }
+  .reader { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  h1 { position: sticky; z-index: 1; top: 0; height: 60px; margin: 0; background: #fff; }
+  main button { position: relative; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .more { position: absolute; margin-top: -76px; left: 0; width: 140px; background: #ddd; }
+  nav { position: absolute; z-index: 1; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; }
+  .search { width: 0; overflow: hidden; }
+  .search a { width: 100px; }
+</style>
+<div class="app">
+  <a class="skip" href="#main">Skip to the list</a>
+  <header><div><button aria-expanded="true">Menu</button><div class="menu"><a href="#1">Profile</a><a href="#2">Help</a><a href="#3">Theme</a><a href="#4">Sign out</a></div></div></header>
+  <div class="body">
+    <aside class="side"><a href="#5">Orders</a></aside>
+    <aside class="shut"><a href="#6" style="width:200px">Filters</a></aside>
+    <aside class="rail"><a href="#7">H Home page</a><a href="#8">S Search</a></aside>
+    <aside class="files" id="files"></aside>
+    <main id="main"></main>
+    <nav><div class="search"><a href="#13">Search</a></div></nav>
+  </div>
+  <aside class="left"><a href="#9">Settings</a></aside>
+  <aside class="right"><a href="#10">Details</a></aside>
+</div>
+<script>
+  document.getElementById('main').innerHTML = '<h1>Orders</h1>' + Array.from({ length: 30 }, (_, i) => `<p><button><span class="reader">Star order ${i}</span><svg viewBox="0 0 24 24"><path d="M2 9h20L6 22l6-20 6 20z"/></svg></button></p>`).join('') + '<div class="more"><a href="#11">Print</a><a href="#12">Archive</a></div>';
+  document.getElementById('files').innerHTML = Array.from({ length: 60 }, (_, i) => `<p>a-long-file-name-${i}.txt</p>`).join('');
+</script>

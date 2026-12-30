@@ -1,5 +1,9 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>A wide word, exempted on purpose</title>
+<title>Exempted on purpose: a wide word, the second of two buttons that overlap, and a box that lies over a button</title>
+<style>button { position: absolute; width: 100px; height: 44px; }</style>
 <section data-audit-allow="box-overflow icon-squashed"><div style="width:80px">WWWWWWWWWWWWWWWW</div></section>
+<div style="position:relative;height:44px"><button style="left:0">Cancel</button><button style="left:80px" data-audit-allow="sibling-overlap">Save</button></div>
+<div><button style="bottom:10px">About</button></div>
+<aside data-audit-allow="covered" style="position:fixed;bottom:0;left:0;right:0;height:60px;background:#eee">We use cookies</aside>

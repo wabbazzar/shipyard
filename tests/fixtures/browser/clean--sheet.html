@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A half-open sheet, which a finger pulls up, and a button that floats over a list until the page has scrolled a little</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { min-height: calc(100vh + 75px); }
+  .sheet { position: fixed; bottom: 0; left: 0; right: 0; height: 80vh; touch-action: none; transform: translate3d(0, 40vh, 0); background: #ddd; }
+  .sheet p { height: 60vh; margin: 0; }
+  a { display: block; height: 44px; }
+  .map { position: fixed; top: 140px; left: calc(50% - 28px); width: 56px; height: 100px; }
+</style>
+<a href="#1">Bakery</a><a href="#2">Lake</a><a href="#3">Mill</a><a href="#4">Harbor</a><button class="map" aria-label="Map">+</button>
+<div class="sheet"><p>12 places near you</p><button>Show all</button></div>

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>The third tab only exists after a card is removed</title>
-<style>div { display: flex; width: 150px; } span { flex: 0 0 70px; }</style>
+<title>The third tab only exists after a card is removed, and the button that removes it is wide only under the pointer</title>
+<style>div { display: flex; width: 150px; } span { flex: 0 0 70px; } button:hover { width: 400px; }</style>
 <div><span>Ready</span><span>Later</span></div>
 <button onclick="document.querySelector('div').insertAdjacentHTML('beforeend', '<span>Removed</span>')">Remove a card</button>

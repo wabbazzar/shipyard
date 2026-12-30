@@ -4,4 +4,4 @@
 <title>Text is cut off by the edge of a page that locks sideways scrolling</title>
 <link rel="stylesheet" href="base.css">
 <style>body { overflow-x: hidden; }</style>
-<div style="overflow-x:hidden"><div style="width:420px"><p>This line is laid out wider than the phone, so its end is never seen.</p></div></div>
+<div style="display:flex;overflow-x:hidden;transition:transform .3s"><nav style="flex:none;width:20px"></nav><main style="flex:none;width:420px"><p>This line is laid out wider than the phone, so its end is never seen.</p><p>Nor is the end of this line, which is in the same box and just as long.</p></main></div>

@@ -1,8 +1,10 @@
 <!doctype html>
+<html data-findings="2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>A Save button below the fold of a page that cannot scroll</title>
+<title>A Save button, in holders that only look closed, and a link below the fold of a page that cannot scroll</title>
 <link rel="stylesheet" href="base.css">
-<style>html, body { height: 100%; overflow: hidden; }</style>
+<style>body { height: 100vh; overflow: hidden; }</style>
 <div style="height:900px">Form</div>
-<button>Save</button>
+<p>You accept <a href="#terms">the terms</a>.</p>
+<div style="height:0"><span style="overflow:hidden"><button>Save</button></span></div>

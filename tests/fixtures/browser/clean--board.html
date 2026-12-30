@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A board, a page made to scroll sideways, with text for screen readers in a list that scrolls</title>
+<link rel="stylesheet" href="base.css">
+<style>html, body { height: 100%; overflow: hidden; } main { height: 100%; overflow-x: auto; } .lists { display: flex; gap: 16px; height: 100%; } section { flex: 0 0 260px; padding-bottom: env(safe-area-inset-bottom); overflow-y: auto; } p { height: 900px; } button { min-width: 44px; } .reader { position: absolute; width: 1px; height: 1px; overflow: hidden; }</style>
+<main><div class="lists"><section><h2>To do</h2><p>Cards</p><button>+<span class="reader">Add a card</span></button></section><section><h2>Doing</h2><p>Cards</p></section><section><h2>Done</h2><p>Cards</p></section><section><h2>Later</h2><p>Cards</p></section><section><h2>Never</h2><p>Cards</p></section></div></main>

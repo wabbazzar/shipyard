@@ -242,13 +242,24 @@ export default {
 ```
 
 - `data-audit-allow="covered"` on an element exempts it, and everything in it,
-  from that rule. Use it where the layout is meant to be that way.
+  from that rule. Use it where the layout is meant to be that way. Where a
+  finding names two elements, such as a button and the bar over it, the mark
+  counts on either.
 - A known gap is a real finding that waits for its ticket. Once a full run (one
   without `--routes`, `--sizes` or `--themes`) finds that an entry matches
-  nothing, it fails until the entry is deleted.
+  nothing, or names a page or a size that is not in the run, it fails until the
+  entry is corrected or deleted.
 - The last line always counts both. Whatever could not be checked is printed as
   `not checked`, with the reason. Frames and web components always are: the audit
   does not look inside them.
+- `redirect` cannot be accepted or switched off: a page that sends the visitor
+  elsewhere, for example to a login, is never checked. Where an app keeps its
+  pages behind a `#`, a bare `/` fits all of them, the login too, so list
+  routes like `/#/settings`.
+- `top-edge-fill` runs only on a page with an `apple-mobile-web-app-capable` or
+  `mobile-web-app-capable` tag. A manifest link alone does not count.
+- `box-overflow` looks at the right edge only, so it finds little on pages that
+  run from right to left.
 - The browser is the project's own Playwright, or else the one in
   `PLAYWRIGHT_MODULE_DIR`, `NODE_PATH` or a `node_modules` folder above
   Shipyard. Shipyard never installs it. Only Chromium is supported.

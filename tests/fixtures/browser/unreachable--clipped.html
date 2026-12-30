@@ -1,6 +1,10 @@
 <!doctype html>
+<html data-findings="3">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>A Save button below the edge of a card that does not scroll</title>
+<title>Cut off by a box that does not scroll: below a text, below a slide, and most of a tall card</title>
 <link rel="stylesheet" href="base.css">
-<div style="height:120px;overflow:hidden"><p style="height:200px;margin:0">Details</p><button>Save</button></div>
+<style>.cut { height: 120px; margin-bottom: 8px; overflow: hidden; }</style>
+<div class="cut" style="touch-action:pan-y">Details<p style="height:200px;margin:0">More</p><button>Save</button></div>
+<div class="cut"><div style="display:flex;transform:translateX(0)"><div style="flex:0 0 100%"><p style="height:200px;margin:0">First</p><button>Open</button></div><div style="flex:0 0 100%">Second</div></div></div>
+<div class="cut"><a href="#card" style="display:block;height:300px;background:#eee">Card</a></div>

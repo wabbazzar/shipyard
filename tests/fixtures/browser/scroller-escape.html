@@ -1,11 +1,15 @@
 <!doctype html>
+<html data-findings="3">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>A hidden checkbox laid out far below its own list</title>
+<title>Two hidden checkboxes and a note laid out far below their own list; text for screen readers there does no harm</title>
 <link rel="stylesheet" href="base.css">
 <div style="position:relative;overflow:hidden;height:200px">
   <div style="height:200px;overflow-y:auto">
     <div style="height:600px">Decks</div>
     <label><input type="checkbox" style="position:absolute;opacity:0">Last deck</label>
+    <label><input type="checkbox" style="position:absolute;width:1px;height:1px;overflow:hidden">Deleted deck</label>
+    <i style="position:absolute">Empty</i>
+    <button>+<span style="position:absolute;width:1px;height:1px;overflow:hidden">Add a deck</span></button>
   </div>
 </div>

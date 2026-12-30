@@ -7,8 +7,8 @@
 // them come from a bug an owner saw on a phone while the unit tests passed.
 // layout-audit.mjs, beside this file, runs them over a whole site.
 //
-// data-audit-allow="rule-a rule-b" (or "all") on an element exempts it and
-// everything inside it.
+// data-audit-allow="rule-a rule-b" on an element exempts it and everything
+// inside it.
 
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -21,13 +21,13 @@ export const RULES = {
   'box-overflow': 'content is wider than the box that holds it',
   'icon-squashed': 'an icon is squeezed by what sits beside it',
   'off-center-fixed': 'a fixed box starts at the middle of the window instead of being centered',
-  covered: 'a fixed or sticky box covers a control and scrolling does not free it',
+  covered: 'a bar or another box fixed in its place covers a control and scrolling does not free it',
   'nested-scroll': 'a scrolling box sits inside another scrolling box',
   'scroller-escape': 'a box is placed outside the scroller it sits in, so it does not scroll with it',
   unreachable: 'a control is cut off and nothing scrolls to it',
   'sibling-overlap': 'two neighboring controls overlap',
   'safe-area': 'a control or heading is under the status bar, the notch or the home bar',
-  'top-edge-fill': 'a home-screen app has no bar, or the wrong color, behind the status bar',
+  'top-edge-fill': 'a page with a mobile-web-app-capable tag has no bar, or the wrong color, behind the status bar',
   'touch-target': 'a control is smaller than touchTarget pixels',
   'theme-leak': 'a large surface keeps a lightPalette color in dark mode',
 };
@@ -42,7 +42,7 @@ export async function auditLayout(page, options) {
   return (await inspectLayout(page, options)).findings;
 }
 
-/** auditLayout, plus what was exempted and what was not checked and why ('' = not at this window size). */
+/** auditLayout, plus what was exempted, what was not checked and why ('' = not at this window size), and which dialog is open. */
 export async function inspectLayout(page, { off = [], insets = null, touchTarget = 0, lightPalette = [] } = {}) {
   await page.mouse.move(1, 1); // so that nothing is measured as it looks under the pointer
   await page.evaluate(standStill);
@@ -105,7 +105,8 @@ export async function launchBrowser(project) {
 async function standStill() {
   for (let last, still = 0, tries = 30; still < 5 && tries; tries--) {
     await new Promise(done => setTimeout(done, 100));
-    const fading = document.getAnimations().some(a => a.playState === 'running' && a.timeline === document.timeline && a.effect?.getComputedTiming().endTime !== Infinity);
+    // An endless animation never finishes, and neither does one that scrolling drives, whose end is a percentage.
+    const fading = document.getAnimations().some(a => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
     const places = [...document.body.querySelectorAll('*')].map(el => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }).join();
     still = places === last && !fading ? still + 1 : 0;
     last = places;
@@ -116,9 +117,11 @@ async function standStill() {
 function measure({ off, insets, touchTarget, lightPalette }) {
   const root = document.documentElement;
   const { body } = document;
-  // Never innerWidth: in a mobile context it grows to fit whatever overflows, and hides the overflow.
-  const vw = root.clientWidth;
-  const vh = root.clientHeight;
+  // Without a doctype, <body> stands for the window. Never innerWidth: in a mobile context it grows to fit whatever
+  // overflows, and hides the overflow.
+  const view = document.compatMode === 'BackCompat' ? body : root;
+  const vw = view.clientWidth;
+  const vh = view.clientHeight;
   const findings = [];
   const allowed = [];
   const skipped = {};
@@ -137,6 +140,7 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // What the stylesheet asked for ("50%", "auto"), where getComputedStyle gives the pixels it became.
   const asked = (el, property) => String(el.computedStyleMap().get(property));
   const moved = el => ['transform', 'translate', 'rotate', 'scale'].some(property => style(el)[property] !== 'none');
+  const pulled = (el, sides = ['Left', 'Right', 'Top', 'Bottom']) => sides.some(side => parseFloat(style(el)[`margin${side}`]) < 0);
 
   const name = el => {
     if (el === body || el === root) return 'the page';
@@ -148,17 +152,17 @@ function measure({ off, insets, touchTarget, lightPalette }) {
 
   const exempt = (rule, el) => {
     for (let n = el; n; n = n.parentElement) {
-      const rules = (n.getAttribute('data-audit-allow') ?? '').split(/\s+/);
-      if (rules.includes(rule) || rules.includes('all')) return true;
+      if ((n.getAttribute('data-audit-allow') ?? '').split(/\s+/).includes(rule)) return true;
     }
     return false;
   };
-  const report = (rule, el, detail) => {
-    if (!off.includes(rule)) (exempt(rule, el) ? allowed : findings).push({ rule, element: name(el), detail });
+  // `other` is the second element of a pair, such as the bar that covers a control. A mark on either exempts it.
+  const report = (rule, el, detail, other = el) => {
+    if (!off.includes(rule)) (exempt(rule, el) || exempt(rule, other) ? allowed : findings).push({ rule, element: name(el), detail });
   };
 
   // An endless animation is measured at its first frame, so a spinner is not caught mid-turn.
-  const spinning = document.getAnimations().filter(a => a.timeline === document.timeline && a.effect?.getComputedTiming().endTime === Infinity).map(a => [a, a.currentTime]);
+  const spinning = document.getAnimations().filter(a => a.effect?.getComputedTiming().endTime === Infinity).map(a => [a, a.currentTime]);
   for (const [animation] of spinning) animation.currentTime = 0;
   const endless = el => spinning.some(([animation]) => animation.effect.target?.contains(el));
 
@@ -174,16 +178,29 @@ function measure({ off, insets, touchTarget, lightPalette }) {
     }
     return b.width > 0 && b.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   });
-  if (!shown.length) throw new Error('the page shows nothing, so there was nothing to check');
-  const sealed = shown.filter(el => el.matches('iframe, frame') || el.shadowRoot);
-  if (sealed.length) skipped['frames and web components'] = `the audit does not look inside ${name(sealed[0])}${sealed.length > 1 ? ` and ${sealed.length - 1} more` : ''}`;
 
-  const isControl = el => el.matches('button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], [role=link]')
-    && !el.closest('[aria-hidden=true], [inert]');
+  const outOfUse = el => el.closest('[aria-hidden=true], [inert]');
+  const isControl = el => !outOfUse(el) && el.matches('button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], '
+    + '[role=link], [role=switch], [role=checkbox], [role=radio], [role=option], [role^=menuitem]');
   const controls = shown.filter(isControl);
+  const textBox = node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect();
+  };
+  // What a reader must be able to see: a control's own box, or else the text directly in an element.
+  const content = el => isControl(el) ? [box(el)] : [...el.childNodes].filter(n => n.nodeType === Node.TEXT_NODE && n.data.trim()).map(textBox);
 
-  // An open dialog hides the page behind it on purpose, so only its own controls are tried.
-  let dialog = [...document.querySelectorAll('[aria-modal=true], dialog:modal')].filter(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })).pop();
+  // An empty element with a hyphen in its name is a web component that keeps its content to itself.
+  const sealed = all.filter(el => (el.shadowRoot || el.matches('iframe, frame') || (el.localName.includes('-') && !el.childElementCount && !el.textContent.trim()))
+    && (shown.includes(el) || style(el).display === 'contents'));
+  if (sealed.length) skipped['frames and web components'] = `the audit does not look inside ${name(sealed[0])}${sealed.length > 1 ? ` and ${sealed.length - 1} more` : ''}`;
+  else if (!shown.some(el => content(el).length || el.matches('img, canvas, video, svg:has(text)'))) throw new Error('the page shows nothing, so there was nothing to check');
+
+  const screenBox = { left: 0, top: 0, right: vw, bottom: vh };
+  const beyond = (b, edge = screenBox) => b.right <= edge.left + 1 || b.left >= edge.right - 1 || b.bottom <= edge.top + 1 || b.top >= edge.bottom - 1;
+  // An open dialog hides the page behind it on purpose, so only its own controls are tried. A drawer parked out of sight is closed.
+  let dialog = [...document.querySelectorAll('[aria-modal=true], dialog:modal')].filter(el => shown.some(n => el.contains(n) && !beyond(box(n)))).pop();
   const usable = el => !dialog || dialog.contains(el);
 
   // ---- how boxes hold, clip and scroll each other ----
@@ -200,14 +217,29 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   const clips = value => /hidden|clip/.test(value);
   // The window takes its overflow from <html>, or from <body> when <html> sets none. When it does, <body> may scroll by itself.
   const windowOverflow = axis => style(root)[axis] === 'visible' ? style(body)[axis] : style(root)[axis];
-  const pageScrolls = (root.scrollHeight > vh + 1 && !clips(windowOverflow('overflowY'))) || scrollsY(body);
+  const pageTravel = scrollsY(body) ? body.scrollHeight - body.clientHeight : clips(windowOverflow('overflowY')) ? 0 : view.scrollHeight - vh;
+  const pageScrolls = pageTravel > 1;
   const fixedTo = el => [el, ...holders(el)].find(n => style(n).position === 'fixed');
-  const movesByScroll = el => holders(el).some(scrollsY) || (!fixedTo(el) && pageScrolls);
+  // How far scrolling can move a control up or down.
+  const travel = el => holders(el).filter(scrollsY).reduce((sum, n) => sum + n.scrollHeight - n.clientHeight, fixedTo(el) ? 0 : pageTravel);
+  // Closed to no height or no width, whatever its padding leaves of it.
+  const closed = n => {
+    const s = style(n);
+    return s.overflow !== 'visible' && s.display !== 'inline' && (n.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom) <= 1 || n.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) <= 1);
+  };
 
-  // A map or a carousel holds more than it shows and turns the browser's own panning off: it moves its content by script.
+  // The items of a row, or of the only row in a box, lie beside each other.
+  const sideBySide = el => (el.childElementCount === 1 ? sideBySide(el.firstElementChild) : el.childElementCount > 1 && box(el.children[1]).left >= box(el.children[0]).right - 1);
+  // Some boxes hold more than they show and move it by script. A map or a half-open sheet turns the browser's own
+  // panning off; a carousel shifts a row sideways inside a box that clips it.
+  const slides = (n, pan) => {
+    const { touchAction, transitionProperty } = style(n);
+    const takesTouch = !/auto|manipulation/.test(touchAction) && !touchAction.includes(pan);
+    return (takesTouch && (n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1 || (moved(n) && box(n).bottom > vh + 1)))
+      || (pan === 'pan-x' && n.parentElement !== body && clips(style(n.parentElement).overflowX) && (moved(n) || /^trans/.test(transitionProperty)) && sideBySide(n));
+  };
   const dragged = (rule, el, pan) => {
-    const surface = [el, ...holders(el)].find(n => !/auto|manipulation/.test(style(n).touchAction) && !style(n).touchAction.includes(pan)
-      && (n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1));
+    const surface = [el, ...holders(el)].find(n => slides(n, pan));
     if (surface) skipped[rule] = `${name(surface)} moves its content by script, so what lies past its edge or under a bar was not judged`;
     return surface;
   };
@@ -221,20 +253,16 @@ function measure({ off, insets, touchTarget, lightPalette }) {
     }
     return { left, top, right, bottom };
   };
-  const textBox = node => {
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    return range.getBoundingClientRect();
-  };
-  // What a reader must be able to see: a control's own box, or else the text directly in an element.
-  const content = el => isControl(el) ? [box(el)] : [...el.childNodes].filter(n => n.nodeType === Node.TEXT_NODE && n.data.trim()).map(textBox);
 
   // ---- page-h-scroll, escape-x ----
 
-  if (root.scrollWidth > vw + 1 && !clips(windowOverflow('overflowX'))) report('page-h-scroll', body, `is ${root.scrollWidth}px wide in a ${vw}px window`);
+  // An app may scroll in one large pane instead of the window: the one with <main> or the title in it, or else one that
+  // also scrolls down. A pane made to scroll sideways is not that: a board of columns, a table or code.
+  const holdsPage = el => el === body || (box(el).width >= vw * 0.9 && box(el).height >= vh * 0.5
+    && (el.matches('main, :has(main, h1)') ? scrollsY(el) || !sideBySide(el) : scrollsY(el) && !el.matches('pre, :has(table, pre)')));
+  if (view.scrollWidth > vw + 1 && !clips(windowOverflow('overflowX'))) report('page-h-scroll', body, `is ${view.scrollWidth}px wide in a ${vw}px window`);
   else {
-    // An app may scroll in one large pane instead. A pane that scrolls both ways and fills the window holds the page.
-    const pane = [body, ...all].find(el => scrollsX(el) && scrollsY(el) && box(el).width >= vw * 0.9 && box(el).height >= vh * 0.5);
+    const pane = [body, ...all].find(el => scrollsX(el) && holdsPage(el));
     if (pane) report('page-h-scroll', pane, `scrolls sideways: it holds ${pane.scrollWidth}px in ${pane.clientWidth}px`);
   }
   const viewportTag = document.querySelector('meta[name=viewport]')?.content ?? '';
@@ -266,17 +294,17 @@ function measure({ off, insets, touchTarget, lightPalette }) {
 
     if (el.clientWidth && s.overflowX === 'visible' && el.scrollWidth > el.clientWidth + 2) {
       // scrollWidth also counts badges hung outside on purpose, so look for a child or text that is really too wide.
-      const left = b.left + el.clientLeft - 2;
-      const right = left + el.clientWidth + 4;
+      const right = b.left + el.clientLeft + el.clientWidth + 2;
       const tooWide = [...el.childNodes].some(node => {
         if (node.nodeType === Node.TEXT_NODE) return node.data.trim() && textBox(node).right > right;
         if (node.nodeType !== Node.ELEMENT_NODE) return false;
-        const c = style(node);
-        const placed = /absolute|fixed/.test(c.position) || moved(node) || parseFloat(c.marginLeft) < 0 || parseFloat(c.marginRight) < 0;
-        return !placed && box(node).width > 0 && (box(node).right > right || box(node).left < left);
+        return !/absolute|fixed/.test(style(node).position) && !moved(node) && !pulled(node, ['Left', 'Right']) && box(node).right > right;
       });
-      const onlyRow = scrollsX(el.parentElement) && el.parentElement.childElementCount === 1; // it scrolls, and there is nothing to run into
-      if (tooWide && !onlyRow && !dragged('box-overflow', el, 'pan-x')) report('box-overflow', el, `holds ${el.scrollWidth}px of content in ${el.clientWidth}px`);
+      // A row of tabs or a line of code fills a box made to scroll sideways, with only its like above and below it.
+      const scroller = holders(el).find(scrollsX);
+      const lane = scroller && b.width >= scroller.clientWidth * 0.8 && [el.previousElementSibling, el.nextElementSibling]
+        .every(n => !n || style(n).position === 'absolute' || (n.localName === el.localName && box(n).left < b.right - 1));
+      if (tooWide && !lane && !slides(el, 'pan-x')) report('box-overflow', el, `holds ${el.scrollWidth}px of content in ${el.clientWidth}px`);
     }
 
     if (s.position === 'fixed') {
@@ -284,7 +312,7 @@ function measure({ off, insets, touchTarget, lightPalette }) {
         // A bar may reach past the edge to fill it; what counts is whether anything in it is lost there.
         const inside = shown.filter(n => el.contains(n)).flatMap(n => content(n).map(part => visiblePart(n, part)));
         const [above, below] = [Math.max(...inside.map(part => -part.top)), Math.max(...inside.map(part => part.bottom - vh))];
-        if (Math.max(above, below) > 1) report('escape-fixed-y', el, `holds something that hangs ${above > below ? `${px(above)} past the top` : `${px(below)} past the bottom`} edge of the window`);
+        if (Math.max(above, below) > 1 && !dragged('escape-fixed-y', el, 'pan-y')) report('escape-fixed-y', el, `holds something that hangs ${above > below ? `${px(above)} past the top` : `${px(below)} past the bottom`} edge of the window`);
       }
 
       if (asked(el, 'left') === '50%' && asked(el, 'right') === 'auto' && Math.abs(b.left - vw / 2) <= 1 && b.width > 8 && b.right < vw - 1) {
@@ -295,10 +323,12 @@ function measure({ off, insets, touchTarget, lightPalette }) {
     if (el.localName === 'svg' && el.viewBox.baseVal?.width && Math.max(b.width, b.height) <= 64 && !/none/.test(el.getAttribute('preserveAspectRatio'))) {
       const [width, height] = [parseFloat(s.width), parseFloat(s.height)]; // not the box, which turns with the icon
       const shape = width / height / (el.viewBox.baseVal.width / el.viewBox.baseVal.height);
-      const [side, size] = shape < 1 ? ['width', width] : ['height', height];
-      // A stylesheet may ask for an odd shape; the drawing then just sits centered in it.
-      const wanted = /px$/.test(asked(el, side)) ? parseFloat(asked(el, side)) : Infinity;
-      if ((shape < 0.75 || shape > 1.33) && size < wanted * 0.75) report('icon-squashed', el, `is squeezed to ${px(width)} by ${px(height)}`);
+      const side = shape < 1 ? 'width' : 'height';
+      // A stylesheet may ask for an odd shape; the drawing then just sits centered in it. A percentage asks for the size of a box around it.
+      let sized = el;
+      while (/%$/.test(asked(sized, side)) && sized !== root) sized = sized.parentElement;
+      const wanted = /px$/.test(asked(sized, side)) ? parseFloat(asked(sized, side)) : sized === el ? Infinity : 0;
+      if ((shape < 0.75 || shape > 1.33) && parseFloat(style(sized)[side]) < wanted * 0.75) report('icon-squashed', el, `is squeezed to ${px(width)} by ${px(height)}`);
     }
 
     if (scrollsY(el) && !el.matches('textarea, select') && !el.isContentEditable) {
@@ -315,6 +345,7 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // Hidden boxes too: a visually hidden checkbox is the usual offender.
   for (const el of all) {
     if (style(el).position !== 'absolute' || !el.offsetParent) continue;
+    if (readerOnly.has(el) && !isControl(el) && !pageScrolls) continue; // 1px of text that can neither be seen nor make a page longer
     const inside = [];
     for (let n = el.parentElement; n && n !== el.offsetParent && n !== body; n = n.parentElement) inside.push(n);
     const scroller = inside.find(scrollsY);
@@ -327,16 +358,19 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // ---- one control at a time ----
 
   // A negative margin is a stack of faces or a joined pair, overlapped on purpose.
-  const stacked = el => ['marginLeft', 'marginRight', 'marginTop', 'marginBottom'].some(side => parseFloat(style(el)[side]) < 0);
-  const families = Map.groupBy(controls.filter(el => style(el).display !== 'inline' && !stacked(el)), el => el.parentElement);
+  const families = Map.groupBy(controls.filter(el => style(el).display !== 'inline' && !pulled(el)), el => el.parentElement);
   for (const family of families.values()) {
     family.forEach((a, i) => family.slice(i + 1).forEach(b => {
       const [p, q] = [box(a), box(b)];
       const wide = Math.min(p.right, q.right) - Math.max(p.left, q.left);
       const tall = Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top);
+      if (wide <= 1 || tall <= 1) return;
       // One wholly inside the other is a clear button in its field, or a card that is one big link.
       const within = (wide >= Math.min(p.width, q.width) - 1) && (tall >= Math.min(p.height, q.height) - 1);
-      if (wide > 1 && tall > 1 && !within) report('sibling-overlap', a, `overlaps ${name(b)} by ${px(wide)} by ${px(tall)}`);
+      // One of them placed on a corner of the other is an edit button on a picture. One fixed over a list is for `covered`.
+      const oneIs = position => position.test(style(a).position) !== position.test(style(b).position);
+      const corner = oneIs(/absolute/) && wide < Math.max(p.width, q.width) / 2 && tall < Math.max(p.height, q.height) / 2;
+      if (!within && !corner && !oneIs(/fixed|sticky/)) report('sibling-overlap', a, `overlaps ${name(b)} by ${px(wide)} by ${px(tall)}`, b);
     }));
   }
 
@@ -352,6 +386,15 @@ function measure({ off, insets, touchTarget, lightPalette }) {
 
   // ---- what a finger would touch, with everything scrolled to its start and then to its end ----
 
+  // The bar that a finger meets at a point in place of the control: a box that is fixed or sticky, or that is placed over
+  // the pane the control scrolls in.
+  const barAt = (x, y, el) => {
+    const pane = holders(el).find(scrollsY);
+    const isBar = n => /fixed|sticky/.test(style(n).position) || (style(n).position === 'absolute' && pane && n.offsetParent?.contains(pane.parentElement));
+    let n = document.elementFromPoint(x, y);
+    while (n && !n.contains(el) && !isBar(n)) n = n.parentElement;
+    return n && !n.contains(el) ? n : null;
+  };
   const coverOf = el => {
     const b = el.getClientRects()[0];
     const part = visiblePart(el);
@@ -360,18 +403,14 @@ function measure({ off, insets, touchTarget, lightPalette }) {
     // A toast lets touches through to what is under it, and must still count as being on top.
     const [letsThrough, { pointerEvents }] = [style(el).pointerEvents === 'none', el.style];
     if (letsThrough) el.style.pointerEvents = 'auto';
-    const hit = document.elementFromPoint(x, y);
+    const cover = barAt(x, y, el);
     if (letsThrough) el.style.pointerEvents = pointerEvents;
-    if (!hit || hit.contains(el) || el.contains(hit)) return null;
-    let cover = hit;
-    while (cover && !/fixed|sticky/.test(style(cover).position)) cover = cover.parentElement;
-    return cover && !cover.contains(el) ? cover : null;
+    return cover;
   };
-  const targets = new Set([...controls, ...shown.filter(el => style(el).position === 'fixed' && el.innerText.trim())]);
-  const reported = new Set();
+  const targets = new Set([...controls, ...shown.filter(el => style(el).position === 'fixed' && el.innerText.trim() && !outOfUse(el))]);
   const tryCovers = atStart => {
     for (const el of targets) {
-      const cover = usable(el) && !reported.has(el) && coverOf(el);
+      const cover = usable(el) && coverOf(el);
       if (!cover) continue;
       const { top, bottom, width } = box(cover);
       if (width >= vw * 0.9 && bottom - top >= vh * 0.9) {
@@ -379,22 +418,28 @@ function measure({ off, insets, touchTarget, lightPalette }) {
         dialog = cover; // judge it as one from here on
         continue;
       }
-      // Scrolling down frees what a bottom bar covers, except at the end; a top bar, except at the start.
-      const middle = (top + bottom) / 2;
-      if (movesByScroll(el) && (atStart ? middle > vh / 2 : middle < vh / 2)) continue;
+      if (holders(el).some(n => scrollsX(n) && n.contains(cover))) continue; // a pinned column: scrolling sideways frees it
+      // From the start a control can only move up, and from the end only down. That frees it if there is room for a finger
+      // past the cover, up to the edge of its pane or to another bar at that edge. A page that scrolls takes the pane along.
+      const b = el.getClientRects()[0];
+      const pane = pageScrolls && !fixedTo(el) && style(cover).position === 'fixed' ? null : holders(el).find(scrollsY);
+      const edge = pane ? box(pane) : screenBox;
+      const outer = barAt(b.left + b.width / 2, atStart ? edge.top + 1 : edge.bottom - 1, el);
+      const room = atStart ? top - (outer ? box(outer).bottom : edge.top) : (outer ? box(outer).top : edge.bottom) - bottom;
+      // What cannot scroll far enough from the start is still covered at the end.
+      if (room >= Math.min(b.height, 44) && (atStart || travel(el) >= bottom - b.top)) continue;
       if (dragged('covered', el.parentElement, 'pan-y')) continue;
-      reported.add(el);
-      report('covered', el, `is under ${name(cover)}, and scrolling does not free it`);
+      targets.delete(el);
+      report('covered', el, `is under ${name(cover)}, and scrolling does not free it`, cover);
     }
   };
   const readable = shown.filter(el => isControl(el) || el.matches('h1, h2, h3, label'));
   const trySafeArea = sides => {
-    for (const el of readable.filter(usable)) {
+    for (const el of readable) {
       const s = style(el);
       const b = visiblePart(el);
       const inner = { top: b.top + parseFloat(s.paddingTop), bottom: b.bottom - parseFloat(s.paddingBottom), left: b.left + parseFloat(s.paddingLeft), right: b.right - parseFloat(s.paddingRight) };
-      if (inner.bottom - inner.top < 1 || inner.right - inner.left < 1 || inner.bottom <= 0 || inner.top >= vh || inner.right <= 0 || inner.left >= vw) continue;
-      const hit = document.elementFromPoint(Math.min(Math.max((inner.left + inner.right) / 2, 0), vw - 1), Math.min(Math.max((inner.top + inner.bottom) / 2, 0), vh - 1));
+      const hit = inner.right > inner.left && inner.bottom > inner.top && document.elementFromPoint((inner.left + inner.right) / 2, (inner.top + inner.bottom) / 2);
       if (!hit || !(hit.contains(el) || el.contains(hit))) continue;
       const depth = { top: insets.top - inner.top, bottom: inner.bottom - (vh - insets.bottom), left: insets.left - inner.left, right: inner.right - (vw - insets.right) };
       const side = sides.find(side => insets[side] && depth[side] > 0.5);
@@ -402,7 +447,7 @@ function measure({ off, insets, touchTarget, lightPalette }) {
     }
   };
 
-  const scrollers = [document.scrollingElement, body, ...all].filter((el, i, list) => el && list.indexOf(el) === i && (el === document.scrollingElement ? pageScrolls : scrollsY(el)));
+  const scrollers = [document.scrollingElement, body, ...all].filter(el => el && (el === document.scrollingElement ? pageScrolls : scrollsY(el)));
   const positions = scrollers.map(el => el.scrollTop);
   const scrollAll = top => scrollers.forEach((el, i) => el.scrollTo({ top: top ?? positions[i], behavior: 'instant' }));
   if (!insets) skipped['safe-area'] = '';
@@ -411,26 +456,31 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // Only a black-translucent home-screen app runs under the status bar; elsewhere iOS starts the page below it.
   const underStatusBar = document.querySelector('meta[name=apple-mobile-web-app-status-bar-style]')?.content === 'black-translucent';
   insets = { top: 0, bottom: 0, left: 0, right: 0, ...insets };
-  scrollAll(0);
+  scrollAll(-1e9); // below 0, because a chat laid out from the bottom up starts there
   tryCovers(true);
   if (notch) trySafeArea(underStatusBar ? ['top', 'left', 'right'] : ['left', 'right']);
   scrollAll(1e9);
   tryCovers(false);
   if (notch) trySafeArea(['bottom']);
   scrollAll();
-  if (dialog) skipped.covered = `${name(dialog)} is open, so only its own controls were tried`;
 
-  for (const el of controls.filter(usable)) {
-    const middle = box(el).top + box(el).height / 2;
+  const axes = [['top', 'bottom', 'overflowY', scrollsY, 'pan-y'], ['left', 'right', 'overflowX', scrollsX, 'pan-x']];
+  for (const el of controls.filter(el => usable(el) && !holders(el).some(closed))) {
+    const b = el.getClientRects()[0];
     const chain = holders(el);
-    const scroller = chain.findIndex(scrollsY);
-    const cut = chain.slice(0, scroller < 0 ? undefined : scroller).find(n => clips(style(n).overflowY) && box(n).height > 1 && (middle > box(n).bottom || middle < box(n).top));
-    if (!cut && !(scroller < 0 && !fixedTo(el) && !pageScrolls && middle > vh)) continue;
-    const edge = cut ? box(cut) : { top: 0, bottom: vh };
-    // A panel shifted wholly out of sight is closed, and a clamped text is cut on purpose.
-    if ([el, ...chain].some(n => moved(n) && (box(n).top >= edge.bottom - 1 || box(n).bottom <= edge.top + 1))) continue;
-    if ((cut && style(cut).webkitLineClamp !== 'none') || dragged('unreachable', el.parentElement, 'pan-y')) continue;
-    report('unreachable', el, cut ? `is cut off by ${name(cut)}, which does not scroll` : 'is below the window on a page that does not scroll');
+    for (const [from, to, overflow, scrolls, pan] of axes) {
+      const middle = (b[from] + b[to]) / 2;
+      // A side menu may cut its links down to their icons.
+      const lost = edge => (middle < edge[from] || middle > edge[to]) && (pan === 'pan-y' || Math.min(b.right, edge.right) - Math.max(b.left, edge.left) < 44);
+      const scroller = chain.findIndex(scrolls);
+      const cut = chain.slice(0, scroller < 0 ? undefined : scroller).find(n => clips(style(n)[overflow]) && lost(box(n)));
+      // The left and right edges of the window are for escape-x.
+      if (!cut && !(pan === 'pan-y' && scroller < 0 && (fixedTo(el) || !pageScrolls) && lost(screenBox))) continue;
+      // A panel put wholly out of sight is closed, and a link in a text is cut together with it.
+      const parked = n => beyond(box(n), cut ? box(cut) : screenBox) && (moved(n) || pulled(n) || /absolute|fixed/.test(style(n).position));
+      if (dragged('unreachable', el.parentElement, pan) || [el, ...chain].some(parked) || (cut && style(el).display === 'inline' && content(el.parentElement).length)) continue;
+      report('unreachable', el, cut ? `is cut off by ${name(cut)}, which does not scroll` : `is ${b.top < 0 ? 'above' : 'below'} the window, and nothing scrolls to it`);
+    }
   }
 
   // ---- top-edge-fill: the bar iOS takes the status bar color from ----
@@ -444,9 +494,8 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   // A see-through layer over the whole window: a tour or a menu is open, and the page under it is not in its own colors.
   const dims = el => box(el).height >= vh * 0.9 && ![0, 255].includes(rgba(style(el).backgroundColor)[3]);
   let bar = null;
-  const homeScreen = document.querySelector('link[rel~=manifest], meta[name=apple-mobile-web-app-capable], meta[name=mobile-web-app-capable]');
   if (vw >= 600) skipped['top-edge-fill'] = '';
-  else if (!homeScreen) skipped['top-edge-fill'] = 'the page has no manifest link, so it is not a home-screen app';
+  else if (!document.querySelector('meta[name$=mobile-web-app-capable]')) skipped['top-edge-fill'] = 'the page has no mobile-web-app-capable tag, so it is not a home-screen app';
   else if (dialog?.matches(':modal')) skipped['top-edge-fill'] = `${name(dialog)} is open and hides the top edge from this check`;
   else if (!off.includes('top-edge-fill')) {
     // The same probe as WebKit's: the middle of the top edge, 4px down, whatever pointer-events says.
@@ -463,14 +512,16 @@ function measure({ off, insets, touchTarget, lightPalette }) {
       const s = style(node);
       if (s.backdropFilter !== 'none') blur = node;
       const color = rgba(s.backgroundColor);
-      if (!declared && color[3] > 12) declared = color;
+      if (!declared && color[3]) declared = color;
       if (/fixed|sticky/.test(s.position) && box(node).width >= vw * 0.9) break;
     }
     if (!node) report('top-edge-fill', body, 'has no full-width fixed or sticky bar at its top edge, so iOS blurs it behind the status bar');
     else if (blur) report('top-edge-fill', blur, 'has a backdrop-filter, so iOS cannot read a color for the status bar');
     else if (box(node).height <= 10) report('top-edge-fill', node, `is ${px(box(node).height)} tall; iOS reads its color only above 10px`);
     else if (!declared) report('top-edge-fill', node, 'has no background color for iOS to paint the status bar with');
-    else if (declared[3] === 255 && !document.scrollingElement.scrollTop && !below.some(dims)) {
+    else if (declared[3] < 255 || scrollY || below.some(dims)) {
+      skipped['top-edge-fill'] = `the color of ${name(node)} was not compared with the page below it, because it is see-through or the page is scrolled or dimmed`;
+    } else {
       // Where only the page's own padding lies under the bar, its first row of content is what must match.
       const beneath = below.find(el => !node.contains(el));
       const padding = !beneath || beneath === body || beneath === root ? Math.ceil(parseFloat(style(root).paddingTop)) : 0;
@@ -479,5 +530,5 @@ function measure({ off, insets, touchTarget, lightPalette }) {
   }
 
   for (const [animation, time] of spinning) animation.currentTime = time;
-  return { findings, allowed, skipped, bar };
+  return { findings, allowed, skipped, bar, dialog: dialog && name(dialog) };
 }

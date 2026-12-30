@@ -1,0 +1,14 @@
+<!doctype html>
+<html data-findings="2">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A dialog taller than the window, centered, so that both its ends are lost</title>
+<link rel="stylesheet" href="base.css">
+<div style="height:900px">Long page</div>
+<div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.5)">
+  <div role="dialog" aria-modal="true" style="width:280px;background:#fff">
+    <button aria-label="Close">x</button>
+    <p style="height:900px">Long text</p>
+    <button>Deactivate</button>
+  </div>
+</div>

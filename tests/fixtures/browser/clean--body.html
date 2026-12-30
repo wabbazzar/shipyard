@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>The body scrolls, not the window, and frees a button and a tall card from under the bar</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  html { height: 100%; overflow: hidden; }
+  body { height: 100%; overflow-y: auto; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; height: calc(60px + env(safe-area-inset-bottom)); background: #eee; }
+  a { display: block; height: 700px; background: #ddd; }
+  button { width: 100%; }
+</style>
+<div style="height:180px">Long page</div>
+<a href="#card">Card</a>
+<div style="height:600px">Longer</div>
+<button>Log out</button>
+<div style="height:calc(80px + env(safe-area-inset-bottom))"></div>
+<nav></nav>

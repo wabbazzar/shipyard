@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>An open dialog whose marked element has no size of its own: the panels in it are fixed</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; }
+  .back { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); }
+  .scroll { position: fixed; inset: 0; overflow-y: auto; }
+  .middle { display: flex; min-height: 100%; align-items: center; justify-content: center; padding-bottom: env(safe-area-inset-bottom); }
+  .panel { width: 280px; background: #fff; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; }
+</style>
+<button>Search</button>
+<div style="height:900px">Long page</div>
+<nav>Home</nav>
+<div role="dialog" aria-modal="true" style="position:relative"><div class="back"></div><div class="scroll"><div class="middle"><div class="panel"><p style="height:900px">Long text</p><button>Deactivate</button></div></div></div></div>

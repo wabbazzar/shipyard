@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>An app that keeps its page in the address and sends visitors to a login</title>
+<h1>Welcome</h1>
+<script>
+  if (location.hash === '#/settings') location.hash = '#/login';
+  if (location.hash === '#news') history.replaceState(null, '', location.pathname);
+  if (location.search === '?page=settings') history.replaceState(null, '', '?page=login');
+  if (location.search === '?page=about') history.replaceState(null, '', '?lang=en&page=about');
+</script>

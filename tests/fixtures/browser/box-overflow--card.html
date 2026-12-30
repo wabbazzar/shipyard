@@ -1,0 +1,10 @@
+<!doctype html>
+<html data-findings="2">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A row and a word too wide for the card that clips them, in boxes that move under the pointer</title>
+<link rel="stylesheet" href="base.css">
+<div style="width:120px;overflow:hidden">
+  <div style="display:flex;transition:opacity .3s,transform .3s"><span style="flex:0 0 70px">One</span><span style="flex:0 0 70px">Two</span></div>
+  <div style="transition:transform .3s">WWWWWWWWWWWWWWWW</div>
+</div>

@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>A closed drawer that is marked as an open dialog does not hide the page behind it</title>
+<link rel="stylesheet" href="base.css">
+<aside role="dialog" aria-modal="true" style="position:fixed;top:0;bottom:0;left:0;width:280px;transform:translateX(-100%);background:#ddd"><button>Settings</button></aside>
+<div style="height:900px">Long page</div>
+<button>Log out</button>
+<nav style="position:fixed;bottom:0;left:0;right:0;height:60px;background:#eee">Home</nav>

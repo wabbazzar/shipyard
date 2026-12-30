@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>An open dialog that hides the page with aria-hidden instead of marking itself</title>
+<link rel="stylesheet" href="base.css">
+<main aria-hidden="true"><h1>Account</h1><div style="height:900px">Long page</div><button>Delete</button></main>
+<nav aria-hidden="true" style="position:fixed;bottom:0;left:0;right:0;height:60px;background:#eee">Home</nav>
+<div aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div>
+<div role="dialog" style="position:fixed;top:50%;left:50%;width:280px;transform:translate(-50%,-50%);background:#fff"><h2>Delete it?</h2><button>Delete</button> <button>Keep</button></div>
