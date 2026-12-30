@@ -10,6 +10,7 @@ install, so do not edit the copy. Settings go under [gates] in .agents/config.to
   push [REMOTE URL]    scan every commit the remote lacks, then run typecheck and test_cmd
   ci [--base REV]      scan every tracked file and every commit since REV, then the same
   land                 send HEAD to the trunk: open a pull request, wait for its checks, move the trunk
+  origin               print the name of the trunk, then owner/name when origin is on GitHub
   self-test            plant one example of each rule and check that it is found
   hook NAME [ARG...]   what the installed Git hooks run
 
@@ -185,17 +186,34 @@ def committed_files(commits):
     return changed_files("diff-tree", "--stdin", "-r", "-c", "--root", data=b"".join(commit + b"\n" for commit in commits))
 
 
-def open_project(profile=None):
+def trunk_of(config, ask):
+    """The trunk, found in this order: `branch` in the config, origin/HEAD, main, master, the current branch.
+    With `ask`, origin itself is asked before that last guess, which is wrong on a topic branch."""
+    trunk = str(config.get("branch") or "") or git_path("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", otherwise=b"")
+    for name in ("main", "master"):
+        trunk = trunk or (name if commit_id(f"refs/heads/{name}") else "")
+    if not trunk and ask:
+        said = git("ls-remote", "--symref", "origin", "HEAD", otherwise=b"").decode(errors="replace")
+        trunk = "".join(re.findall(r"^ref: refs/heads/(\S+)\tHEAD$", said, re.M))
+    return (trunk or git_path("symbolic-ref", "-q", "--short", "HEAD", otherwise=b"") or "main").removeprefix("origin/")
+
+
+def open_project(profile=None, ask=False):
     """Go to the top of the project and read [gates]. typecheck and test_cmd fall back to [release]."""
     top = git_path("rev-parse", "--show-toplevel", otherwise=b"")
     if not top:
         raise CannotRun("no Git working copy here; run it inside the project")
     os.chdir(top)
-    file = Path(CONFIG)
-    if not file.exists():  # a linked worktree of a project that does not track its config
+    file, text = Path(CONFIG), b""
+    if not file.exists():
+        # A branch from before the install takes the settings of the trunk. One that removed them has none.
+        trunk = trunk_of({}, ask)
+        for place in (f"refs/remotes/origin/{trunk}", f"refs/heads/{trunk}"):
+            text = text or (b"" if has("HEAD", place) else git("show", f"{place}:{CONFIG}", otherwise=b""))
+        # A linked worktree of a project that does not track its config has that of the main checkout.
         file = Path(git_path("rev-parse", "--git-common-dir")).parent / CONFIG
     try:
-        config = tomllib.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+        config = tomllib.loads((text or (file.read_bytes() if file.exists() else b"")).decode())
     except ValueError:
         raise CannotRun(f"{CONFIG} is not valid TOML; fix it first") from None
     gates, release = config.get("gates", {}), config.get("release", {})
@@ -210,8 +228,7 @@ def open_project(profile=None):
     for key in ("typecheck", "test_cmd"):
         commands = [table[key] for table in (gates, release) if isinstance(table.get(key), str) and table[key].strip()]
         settings[key] = commands[0] if commands else None
-    trunk = config.get("branch") or git_path("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", otherwise=b"")
-    return {**settings, "profile": profile or settings["profile"], "trunk": str(trunk or "main").removeprefix("origin/")}
+    return {**settings, "profile": profile or settings["profile"], "trunk": trunk_of(config, ask)}
 
 
 class Scan:
@@ -331,19 +348,22 @@ def push(settings, target, lines):
     sent = scan.push(target, lines)
     if scan.finish():
         return 1
-    verdict = to_trunk(settings, target, lines)
+    names = [line.rsplit(b" ", 2)[1].decode(errors="replace") for line in lines.splitlines()]
+    to_origin = bool(target and origin()) and pushed_to(target).lower() == origin().lower()
+    verdict = to_trunk(settings, lines) if to_origin else ""
     if verdict == "refuse":
         print(f"gates: blocked. Commits reach {settings['trunk']} only after CI has passed. Keep your commit where it is "
               "and run this, in the background because it waits for the checks:\n    python3 scripts/shipyard-gates.py land")
         return 1
-    if verdict == "revert":
+    if verdict == "revert" and len(names) == 1:
         print("gates: this only takes back what an earlier commit did, so it may go straight to the trunk")
         return 0
     if not sent:
         print("gates: no new commits to push, so typecheck and test_cmd did not run")
         return 0
-    landing = all(b" refs/heads/land/" in line for line in lines.splitlines() or [b""])
-    if github("origin") and (landing or os.environ.get("QUARTET_ROLE")):  # the crew publishes through pull requests
+    # The crew publishes through pull requests. An empty list can hold anything, the trunk too.
+    if to_origin and names and f"refs/heads/{settings['trunk']}" not in names and (
+            os.environ.get("QUARTET_ROLE") or all(name.startswith("refs/heads/land/") for name in names)):
         print("gates: this goes to a pull request, so CI runs typecheck and test_cmd")
         return 0
     if git("status", "--porcelain", "--untracked-files=no") or commit_id("HEAD") not in sent:
@@ -352,15 +372,40 @@ def push(settings, target, lines):
     return run_commands(settings)
 
 
-def github(remote):
-    """owner/name of a remote on GitHub. Read from the config, because Git hands hooks a rewritten address."""
-    found = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", git_path("config", f"remote.{remote}.url", otherwise=b""))
-    return found[1] if found else ""
+@functools.cache
+def github(address):
+    """owner/name of a repository address on GitHub, else nothing. The host of an SSH address can be an alias."""
+    found = re.fullmatch(r"(?:([a-z+]+)://)?(?:[^/@]*@)?([^/:@]+)(?(1)(?::\d+)?/|:)/*([\w.-]+/[\w.-]+?)(?:\.git)?/*", address, re.I)
+    if not found:
+        return ""
+    scheme, host, name = found.groups()
+    known = ("github.com", "www.github.com", "ssh.github.com")
+    if host.lower() not in known and (not scheme or "ssh" in scheme.lower()):
+        with contextlib.suppress(OSError):  # no ssh here
+            said = subprocess.run(["ssh", "-G", "--", host], stdin=subprocess.DEVNULL, capture_output=True, errors="replace").stdout
+            host = "".join(re.findall(r"^hostname (\S+)$", said, re.M))
+    return name if host.lower() in known else ""
 
 
-def to_trunk(settings, target, lines):
-    """What a push means for the trunk: "refuse", "revert" (may go at once), or nothing."""
-    if settings["landing"] == "push" or not target or target[0] != "origin" or not github("origin"):
+def origin():
+    """owner/name of origin on GitHub: as the config has it, or with Git's insteadOf rules, such as gh:owner/name."""
+    return github(git_path("config", "remote.origin.url", otherwise=b"")) or github(git_path("remote", "get-url", "origin", otherwise=b""))
+
+
+def pushed_to(target):
+    """owner/name where a push goes. Git gives hooks the address after its insteadOf rules. When that is not on
+    GitHub, the one that it stands for counts: in the config, or as typed when the remote has no name."""
+    def lines(*command):
+        return git(*command, otherwise=b"").decode(errors="replace").splitlines()
+    name, address = target[0], target[-1]
+    written = lines("config", "--get-all", f"remote.{name}.pushurl") or lines("config", "--get-all", f"remote.{name}.url")
+    used = lines("remote", "get-url", "--push", "--all", name)
+    return github(address) or github(dict(zip(used, written)).get(address, (written or [name])[-1]))
+
+
+def to_trunk(settings, lines):
+    """What a push to origin means for the trunk: "refuse", "revert" (may go at once), or nothing."""
+    if settings["landing"] == "push":
         return ""
     for line in lines.splitlines():
         _, new, name, old = line.decode(errors="replace").rsplit(" ", 3)
@@ -371,6 +416,8 @@ def to_trunk(settings, target, lines):
 
 def only_takes_back(old, new):
     """Whether each commit from old to new puts files back exactly as they were before one commit that old has."""
+    if not has(new, old):  # it also drops commits
+        return False
     commits = git("rev-list", f"{old}..{new}", otherwise=b"").split()
     for commit in commits:
         undone = re.search(rb"\nThis reverts commit ([0-9a-f]{40,64})", read(commit))
@@ -453,43 +500,56 @@ def gh(*args, otherwise=None):
         raise CannotRun("landing needs gh, the GitHub CLI, signed in (gh auth login). A project without it can set "
                         f'landing = "push" under [gates] in {CONFIG}') from None
     if done.returncode and otherwise is None:
-        raise CannotRun(f"gh {args[0]} {args[1]}: {(done.stderr.strip().splitlines() or ['failed'])[-1]}")
+        raise CannotRun(f"gh {' '.join(args[:2])}: {(done.stderr.strip().splitlines() or ['failed'])[-1]}")
     return otherwise if done.returncode else done.stdout
 
 
 def checks_of(repo, number, commit):
     """One word for where a commit's checks are (passed, failed, running, none, over), and the names that failed."""
-    pull = json.loads(gh("pr", "view", number, "--repo", repo, "--json", "state,headRefOid,statusCheckRollup", otherwise="{}"))
-    if pull.get("state") in ("CLOSED", "MERGED"):
+    pull = json.loads(gh("pr", "view", number, "--repo", repo, "--json", "state,headRefOid,statusCheckRollup"))
+    if pull["state"] != "OPEN":
         return "over", []
-    if pull.get("headRefOid") != commit:  # GitHub is behind, or a newer commit joined
+    if pull["headRefOid"] != commit:  # GitHub is behind, or a newer commit joined
         return "running", []
-    # A workflow counts too: between two of its jobs every check on record can be green.
-    runs = json.loads(gh("run", "list", "--repo", repo, "--commit", commit, "--json", "status,conclusion,workflowName", otherwise="[{}]"))
-    results = {check.get("name") or check.get("context"): check.get("conclusion") or check.get("state") or "" for check in pull["statusCheckRollup"]}
-    results |= {f"workflow {run.get('workflowName')}": (run.get("conclusion") or "").upper() for run in runs}
-    failed = [name for name, result in results.items() if result not in ("", "PENDING", "EXPECTED", "SUCCESS", "NEUTRAL", "SKIPPED")]
+    # A workflow counts too: between two of its jobs every check on record can be green. Each event has its own
+    # result, because the same workflow can pass for the push and fail for the pull request.
+    fields = "conclusion,event,startedAt,workflowDatabaseId,workflowName"
+    runs = json.loads(gh("run", "list", "--repo", repo, "--commit", commit, "--limit", "100", "--json", fields))
+    entries = [((check.get("name") or check.get("context"), check.get("workflowName")), check) for check in pull["statusCheckRollup"] or []]
+    entries += [((f"workflow {run['workflowName']}", run["workflowDatabaseId"], run["event"]), run) for run in runs]
+    results = {}
+    # The newest first. That is also what has not started yet: it has no date, or one in the year 1.
+    for key, entry in sorted(entries, key=lambda one: (one[1].get("startedAt") or "9").replace("0001-", "9"), reverse=True):
+        if results.get(key, "SKIPPED") == "SKIPPED":  # a run that was skipped takes nothing back
+            results[key] = (entry.get("conclusion") or entry.get("state") or "").upper()
+    failed = sorted({key[0] for key, result in results.items() if result not in ("", "PENDING", "EXPECTED", "SUCCESS", "NEUTRAL", "SKIPPED")})
     if failed:
         return "failed", failed
-    if not results:
+    tested = {result for key, result in results.items() if key[2:] == ("pull_request",)}
+    if not tested & {"", "SUCCESS"}:
         return "none", []
     done = all(result in ("SUCCESS", "NEUTRAL", "SKIPPED") for result in results.values())
-    return ("passed" if done and "SUCCESS" in results.values() else "running"), []
+    return ("passed" if done and "SUCCESS" in tested else "running"), []
 
 
-def pull_request(repo, trunk, role, commit):
+def open_pulls(repo, trunk):
+    """(number, branch, commit) of the open pull requests from this repository. A fork's branch can have any name."""
+    pulls = json.loads(gh("pr", "list", "--repo", repo, "--base", trunk, "--state", "open", "--limit", "200",
+                          "--json", "number,headRefName,headRefOid,isCrossRepository"))
+    return [(str(pull["number"]), pull["headRefName"], pull["headRefOid"]) for pull in pulls if not pull["isCrossRepository"]]
+
+
+def pull_request(repo, trunk, prefix, commit):
     """Push the commit and return the number and branch of its pull request."""
     # One that this commit builds on is reused, so a repair joins it. A commit that
     # the crew has up for the owner to merge still waits for that, whoever runs this.
-    prefix, number, branch = f"crew/{role}/" if role else "land/", "", ""
-    where = ("--repo", repo, "--base", trunk)
-    for pull in json.loads(gh("pr", "list", *where, "--state", "open", "--limit", "200", "--json", "number,headRefName,headRefOid")):
-        name, tip = pull["headRefName"], pull["headRefOid"]
+    number, branch = "", ""
+    for pull, name, tip in open_pulls(repo, trunk):
         if not name.startswith("land/") and tip == commit:
-            number, branch = str(pull["number"]), name
+            number, branch = pull, name
             break
         if not number and name.startswith(prefix) and has(commit, tip):
-            number, branch = str(pull["number"]), name
+            number, branch = pull, name
     branch = branch or prefix + commit[:10]
     if subprocess.run(["git", "push", "--quiet", "origin", f"{commit}:refs/heads/{branch}"]).returncode:
         print(f"land: {branch} was not pushed, for the reason above")
@@ -497,7 +557,7 @@ def pull_request(repo, trunk, role, commit):
     if not number:
         title, *_ = git("log", "-1", "--format=%s", commit).decode(errors="replace").splitlines() or ["Land a commit"]
         commits = git("log", "--reverse", "--format=- %h %s", f"origin/{trunk}..{commit}").decode(errors="replace")
-        number = gh("pr", "create", *where, "--head", branch, "--title", title[:200],
+        number = gh("pr", "create", "--repo", repo, "--base", trunk, "--head", branch, "--title", title[:200],
                     "--body", f"Lands when its checks pass:\n\n{commits[:5000]}").strip().rpartition("/")[2]
     print(f"land: {commit[:10]} is in {repo}#{number}; waiting for its checks")
     return number, branch
@@ -505,13 +565,18 @@ def pull_request(repo, trunk, role, commit):
 
 def land(settings, asked):
     """Push HEAD to a branch, open or reuse its pull request, wait for the checks, then move the trunk to that same commit."""
-    repo, trunk, role, commit = github("origin"), settings["trunk"], os.environ.get("QUARTET_ROLE", ""), commit_id("HEAD").decode()
+    repo, trunk, role, commit = origin(), settings["trunk"], os.environ.get("QUARTET_ROLE", ""), commit_id("HEAD").decode()
     if not repo:
         raise CannotRun("origin is not on GitHub, so there is no pull request to land through. Use git push")
     if not commit:
         raise CannotRun("there is no commit to land")
     if not re.fullmatch("[a-z]*", role):
         raise CannotRun("QUARTET_ROLE is not the name of a crew role. When a person lands, it is not set")
+    prefix = f"crew/{role}/" if role else "land/"
+
+    def without_owner(branch):
+        """Whether what is on this branch may land without the owner."""
+        return branch.startswith("land/") or trunk_level(trunk) == 5 or documentation(trunk, commit)
 
     def moved():
         """0 when the trunk has the commit, 4 when it has others that the commit lacks, else nothing."""
@@ -521,29 +586,50 @@ def land(settings, asked):
             print(f"land: {trunk} has {commit[:10]}")
             return 0
         if not has(commit, f"origin/{trunk}"):
+            try:  # what this command opened for this work would stay green, so somebody could still merge it
+                for number, name, tip in open_pulls(repo, trunk) if without_owner(prefix) else ():
+                    if re.fullmatch(prefix + "[0-9a-f]{10}", name) and has(commit, tip):
+                        gh("pr", "close", number, "--repo", repo, "--delete-branch")
+                        print(f"land: closed {repo}#{number}, because {trunk} has moved on")
+            except CannotRun as error:
+                print(f"land: a pull request with this version may still be open. Close it on GitHub ({error})")
             print(f"land: {trunk} has commits that yours lacks. Run git pull --rebase origin {trunk}, then land again.")
             return 4
         return None
 
     if (stop := moved()) is not None:
         return stop
+    version = re.search(r"(\d+)\.(\d+)", gh("--version"))  # one that was built from source has none
+    if version and (int(version[1]), int(version[2])) < (2, 40):
+        raise CannotRun(f"landing needs gh 2.40 or newer, and this is {version[0]}. See https://github.com/cli/cli#installation")
     scan = Scan(settings)  # again in the pre-push hook, which a fresh clone does not have
     scan.push(["origin", "origin"], b"refs/heads/x %b refs/heads/x %b\n" % (commit.encode(), b"0" * len(commit)))
     if scan.findings:
         return scan.finish()
 
-    number, branch = pull_request(repo, trunk, role, commit)
+    number, branch = pull_request(repo, trunk, prefix, commit)
     if not number:
         return 1
-    started, before = time.monotonic(), ""
+    started = answered = time.monotonic()
+    before, fault = "", None
     while time.monotonic() - started < asked.minutes * 60:
         time.sleep(asked.poll)
-        state, failed = checks_of(repo, number, commit)
+        try:
+            state, failed = checks_of(repo, number, commit)
+            answered, fault = time.monotonic(), None
+        except CannotRun as error:  # a short outage passes, a missing permission does not
+            fault = error
+            if time.monotonic() - answered > asked.no_checks_after:
+                break
+            continue
         # Twice in a row: right after a push GitHub can still show what it knew before.
         settled, before = state == before, state
-        if state == "none" and time.monotonic() - started > asked.no_checks_after:
-            raise CannotRun(f"no check ran on {repo}#{number}. Landing needs a workflow that runs on pull requests")
-        if not settled or state in ("none", "running"):
+        if not settled or state == "running":
+            continue
+        if state == "none":
+            if time.monotonic() - started > asked.no_checks_after:
+                raise CannotRun(f"no check ran on {repo}#{number} as a pull request. Landing needs a GitHub workflow that runs on "
+                                "pull requests; checks of pushes and of other services do not count")
             continue
         if state == "over":
             if (stop := moved()) is None:
@@ -556,25 +642,35 @@ def land(settings, asked):
                     log = gh("run", "view", str(run["databaseId"]), "--repo", repo, "--log-failed", otherwise="").splitlines()
                     print(*(line.split("\t")[-1][:240] for line in log[-60:]), sep="\n")
             return 1
-        if not (branch.startswith("land/") or trunk_level(trunk) == 5 or documentation(trunk, commit)):
+        if not without_owner(branch):
             print(f"land: {repo}#{number} passed its checks and waits for the owner to merge it on GitHub.")
             return 3
         if (stop := moved()) is not None:
             return stop
-        gh("api", "--method", "PATCH", f"repos/{repo}/git/refs/heads/{trunk}", "-f", f"sha={commit}", "-F", "force=false", otherwise="")
+        refused = ""
+        try:
+            gh("api", "--method", "PATCH", f"repos/{repo}/git/refs/heads/{trunk}", "-f", f"sha={commit}", "-F", "force=false")
+        except CannotRun as error:
+            refused = f" ({error})"
         if (stop := moved()) is None:
-            raise CannotRun(f"GitHub did not move {trunk}, although the checks of {repo}#{number} passed. Its rules may ask for a review")
+            raise CannotRun(f"GitHub did not move {trunk}, although the checks of {repo}#{number} passed{refused}. Its rules may ask for a review")
         if stop == 0:
             clean_up(repo, number, branch)
         return stop
+    if fault:
+        raise CannotRun(f"{fault}. {repo}#{number} stays open; when gh works, land again")
     print(f"land: {repo}#{number} is still waiting for its checks after {asked.minutes:g} minutes. Run this again to go on.")
     return 3
 
 
 def documentation(trunk, commit):
-    """Whether a commit changes only documentation. What steers agents, such as CLAUDE.md, is not that."""
-    names = git("diff", "--no-renames", "--name-only", "-z", f"origin/{trunk}...{commit}").decode(errors="replace").split("\0")[:-1]
-    return bool(names) and all(re.fullmatch(r"README\.md|docs/(?:.+/)?(?!CLAUDE\.md|AGENTS\.md)[^/]+\.md", name) for name in names)
+    """Whether a commit changes only documentation: plain Markdown files, but none that steers agents, such as CLAUDE.md."""
+    parts = git("diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", f"origin/{trunk}...{commit}").decode(errors="replace").split("\0")
+    changes = list(zip(parts[::2], parts[1::2]))  # ":<mode before> <mode after> <ids> <letter>" and the path
+    return bool(changes) and all(
+        {*modes.lstrip(":").split()[:2]} <= {"100644", "000000"}  # 000000: there was, or is, no such file
+        and re.fullmatch(r"README\.md|(?!.*/(?:CLAUDE|AGENTS|GEMINI|(?i:claude|agents|gemini)(?:\.\w+)?\.md$))docs(?:/[^./\n][^/\n]*)+\.md", name)
+        for modes, name in changes)
 
 
 def clean_up(repo, number, branch):
@@ -637,13 +733,13 @@ def run(argv, lines=None):
         return hook(*argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    parsers = {name: commands.add_parser(name) for name in ("secrets", "commit", "message", "push", "ci", "land", "self-test")}
+    parsers = {name: commands.add_parser(name) for name in ("secrets", "commit", "message", "push", "ci", "land", "origin", "self-test")}
     parsers["message"].add_argument("file", type=os.path.abspath)
     parsers["push"].add_argument("target", nargs="*", metavar="REMOTE URL")
     parsers["ci"].add_argument("--base", default="")
     parsers["land"].add_argument("--minutes", type=float, default=45, help="how long to wait for the checks (45)")
     parsers["land"].add_argument("--poll", type=float, default=20, help="seconds between two looks (20)")
-    parsers["land"].add_argument("--no-checks-after", type=float, default=300, help="seconds until no check at all is an error (300)")
+    parsers["land"].add_argument("--no-checks-after", type=float, default=300, help="seconds until no check, or no answer, is an error (300)")
     parsers["secrets"].add_argument("--profile", choices=("secrets", "public"))
     scope = parsers["secrets"].add_mutually_exclusive_group()
     for flag in ("--tree", "--staged"):
@@ -652,13 +748,16 @@ def run(argv, lines=None):
     asked = parser.parse_args(argv)
     if asked.command == "self-test":
         return self_test()
-    settings = open_project(getattr(asked, "profile", None))
+    settings = open_project(getattr(asked, "profile", None), ask=asked.command in ("push", "land"))
     if asked.command == "message":
         return message(settings, asked.file)
     if asked.command == "ci":
         return ci(settings, asked.base)
     if asked.command == "land":
         return land(settings, asked)
+    if asked.command == "origin":
+        print(settings["trunk"], origin(), sep="\n")
+        return 0
     scan = Scan(settings)
     if asked.command == "commit" or getattr(asked, "staged", False):
         scan.staged()

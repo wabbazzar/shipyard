@@ -532,6 +532,50 @@ push_head() { gates push origin "$O" <<<"refs/heads/main $(git rev-parse HEAD) r
   done
 }
 
+@test "a branch from before the install has the settings of the trunk; one that removes them has none" {
+  commit base a.txt one
+  git branch feature
+  commit "install" .agents/config.toml $'[gates]\nallow = ["private-file:cert.pem"]\ntypecheck = "echo types-ran"\ntest_cmd = "echo tests-ran"'
+  git switch -q feature
+  commit "work" cert.pem x
+  put cert.pem renewed; git add cert.pem
+  gates commit
+  clean
+  git reset -q --hard
+  # The install is on the trunk of this clone, then only on the remote's.
+  local step
+  for step in local remote; do
+    [ ! -e .agents/config.toml ]
+    push_head
+    clean
+    [[ "$output" == *"types-ran"*"tests-ran"* && "$output" == *"allowed: 1"* ]]
+    if [ "$step" = local ]; then seed_remote main; git branch -qD main; fi
+  done
+  # From a linked worktree too, whatever the main checkout has.
+  git worktree add -q -b old "$BATS_TEST_TMPDIR/old tree" feature
+  put .agents/config.toml $'[gates]\ntypecheck = "true"\ntest_cmd = "exit 1"'
+  cd "$BATS_TEST_TMPDIR/old tree"
+  push_head
+  clean
+  [[ "$output" == *"tests-ran"* ]]
+  cd "$R"; rm .agents/config.toml
+  git switch -q -c remove origin/main
+  git rm -q .agents/config.toml; commit "remove the settings"
+  push_head
+  cannot "typecheck"
+}
+
+@test "a linked worktree of a project that ignores its settings has those of the main checkout" {
+  commit base .gitignore .agents/ a.txt one
+  config $'[gates]\ntypecheck = "true"\ntest_cmd = "echo tests-ran"'
+  git worktree add -q -b side "$BATS_TEST_TMPDIR/side tree"
+  cd "$BATS_TEST_TMPDIR/side tree"
+  [ ! -e .agents ]
+  push_head
+  clean
+  [[ "$output" == *"tests-ran"* ]]
+}
+
 @test "test_cmd and typecheck fall back to [release]; [gates] wins" {
   commit base a.txt one
   config $'[release]\ntypecheck = "echo release-types"\ntest_cmd = "echo release-tests"\n[gates]\ntest_cmd = "echo gate-tests"'

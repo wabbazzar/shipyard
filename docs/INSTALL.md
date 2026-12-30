@@ -109,18 +109,28 @@ edit it, and leave it out of your formatter and linter.
   ```
 
   It opens a pull request, waits for the checks and moves the trunk to that same
-  commit. It needs `gh`, the GitHub CLI, signed in. Exit 0 landed, 1 the checks
-  failed (it prints why; commit the repair on top and run it again), 2 could not
-  run, 3 still waiting, 4 rebase first. Below level 5 a pull request that the crew
-  opened waits for the owner, and `land` ends with 3, unless it changes only
-  documentation: `README.md` and Markdown files under `docs/`.
+  commit. It needs `gh`, the GitHub CLI, version 2.40 or newer and signed in, and
+  a green run of a GitHub workflow for the pull request. Checks of pushes and of
+  other services can stop a landing but are not enough for one: a project whose
+  tests run elsewhere sets `landing = "push"`. Exit 0 landed, 1 the checks failed
+  (it prints why; commit the repair on top and run it again), 2 could not run, or
+  `gh` kept failing, 3 still waiting, 4 rebase first. With 4 it also closes the
+  pull request that it had opened for the old version.
+- **Crew pull requests** wait for the owner below level 5, and `land` ends with 3,
+  unless they change only documentation: `README.md` and Markdown files under
+  `docs/`, but no links, hidden folders or names such as `CLAUDE*`, `AGENTS*` and
+  `GEMINI*`. A document that `CLAUDE.md` includes still counts, so keep what steers
+  agents out of `docs/`.
 - **Straight to the trunk** may go the first push of a new repository and a push
   that only takes back earlier commits (`git revert`). `landing = "push"` under
   `[gates]` allows all of them, and so does a remote that is not on GitHub. The
   hook stops accidents: protect the branch on GitHub too, if your plan has that.
+- **The trunk** is `branch` in the config, or else what `origin/HEAD` names, `main`,
+  `master` or, as a last guess, the current branch. Set `branch` if it is another.
 - **A check that cannot run blocks**, like one that fails. A missing `test_cmd`
   or `typecheck` counts as one. A project with nothing to run says so:
-  `typecheck = "true"`.
+  `typecheck = "true"`. A branch from before the install has the settings of the
+  trunk.
 - **Findings** name the file, line and rule, never the text. To make an
   exception, put `leak-allow` on the line, or add an entry such as
   `"private-file:config/dev.pem"` to `[gates] allow`. The output counts
