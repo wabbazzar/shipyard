@@ -1351,6 +1351,7 @@ class ServerTest(unittest.TestCase):
 
         digest_paths = set(server_module._SOURCE_DIGEST_PATHS)
         for relative in (
+            "agents/lib/work-items.py",
             "dashboard/static/index.html",
             "dashboard/static/favicon.svg",
             "dashboard/static/styles.css",

@@ -401,11 +401,13 @@ git clone -q "'"$BATS_TEST_TMPDIR"'/origin.git" copy; git -C copy push -q origin
   for level in 3 4; do
     rm -rf "$BATS_TEST_TMPDIR/projects"
     project "$level"
-    fixture_replace_in_place "$P/.agents/config.toml" '^\[build\]$' '[build]\nticket_mode = true'
-    mkdir -p "$P/data"; : >"$P/data/work-items.jsonl"
+    fixture_replace_in_place "$P/.agents/config.toml" '^\[build\]$' '[build]\nticket_mode = true\nticket_trigger = "approval"'
+    mkdir -p "$P/docs/tickets/pending"
+    printf '# One\n\n- **Status**: Ready\n- **Item**: `mentat:crew:aaaaaaaa`\n' >"$P/docs/tickets/pending/one.md"
+    python3 "$QUARTET_ROOT/agents/lib/work-items.py" append --project "$P" --id mentat:crew:aaaaaaaa --event approved
     run env XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR" python3 "$QUARTET_ROOT/agents/build/work-queue.py" \
       --root "$BATS_TEST_TMPDIR/projects" --dry-run
     echo "level $level: $output"
-    [ "$(jq -r 'select(.event == "pass").projects' <<<"$output")" = "$((level - 3))" ]
+    [ "$(jq -r 'select(.event == "pass") | "\(.projects) \(.builds)"' <<<"$output")" = "1 $((level - 3))" ]
   done
 }

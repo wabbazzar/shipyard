@@ -32,7 +32,7 @@
 # One open item per failing unit (work-item ledger). When the project keeps a
 # ledger (<project>/data/work-items.jsonl, beside <decisions_file>) a same-key
 # proposal is also a duplicate while the earlier one is still in flight:
-# approved, ticketed, queued, building, blocked or failed. That covers the
+# approved, ticketed, building, blocked or failed. That covers the
 # whole time a fix is being built, with no clock to tune. Every duplicate of a
 # keyed proposal appends one `seen_again` event to that item, so a repeat
 # failure is counted on the item instead of opening a new row.
@@ -47,8 +47,9 @@ mentat_merge_proposal() {
   local result_file="$1" project="$2" ts="$3" proposal_json="$4"
   RESULT_FILE="$result_file" PROJECT_NAME="$project" TS="$ts" PROPOSAL="$proposal_json" \
   DECISIONS_FILE="${5:-}" HOLD_HOURS="${6:-0}" LAST_PASS_TS="${7:-}" \
+  WORK_ITEMS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/work-items.py" \
   python3 - <<'PY'
-import os, sys, json, hashlib
+import os, sys, json, hashlib, importlib.util
 from datetime import datetime, timedelta, timezone
 
 
@@ -89,27 +90,17 @@ df = os.environ.get("DECISIONS_FILE", "")
 ledger = os.path.join(os.path.dirname(df), "work-items.jsonl") if df else ""
 
 
-def ledger_states():
-    """item id -> current coarse state, from the work-item ledger (if any)."""
-    states = {}
-    if not ledger or not os.path.exists(ledger):
-        return states
-    moves = {"proposed": "proposed", "approved": "approved", "denied": "denied",
-             "superseded": "superseded", "ticketed": "ticketed", "queued": "queued",
-             "build_started": "building", "shipped": "shipped", "failed": "failed",
-             "blocked": "blocked", "reopened": "approved", "unblocked": "ticketed"}
-    with open(ledger) as f:
-        for line in f:
-            try:
-                ev = json.loads(line)
-            except Exception:
-                continue
-            if ev.get("event") == "build_finished":
-                ok = (ev.get("data") or {}).get("outcome") == "ok"
-                states[ev.get("id")] = "ticketed" if ok else "failed"
-            elif ev.get("event") in moves:
-                states[ev.get("id")] = moves[ev["event"]]
-    return states
+def in_flight():
+    """The items that somebody is still working on, by the rules of the work board."""
+    try:
+        spec = importlib.util.spec_from_file_location("work_items", os.environ["WORK_ITEMS"])
+        wi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wi)
+        return {i["id"] for i in wi.reduce_events(wi.read_events(ledger), project)["items"]
+                if i["state"] != "proposed" and i["state"] not in wi.TERMINAL}
+    except Exception as err:        # one proposal too many is better than a failure that nobody hears of
+        print("the work-item ledger cannot be read: %r" % err, file=sys.stderr)
+        return set()
 
 
 def seen_again(pid):
@@ -136,10 +127,9 @@ if title in existing_titles:
 # Dedup by dedup_key against proposals the owner has not decided yet.
 if dk:
     decided = {}
-    in_flight = {i for i, st in ledger_states().items()
-                 if st in ("approved", "ticketed", "queued", "building", "blocked", "failed")}
+    working_on = in_flight()
     if df and os.path.exists(df):
-        with open(df) as f:
+        with open(df, errors="replace") as f:
             for line in f:
                 try:
                     d = json.loads(line)
@@ -159,7 +149,7 @@ if dk:
             seen_again(p.get("id"))
             sys.exit(0)
         # Still being worked: the item on file already covers this failure.
-        if p.get("id") in in_flight:
+        if p.get("id") in working_on:
             seen_again(p.get("id"))
             sys.exit(0)
         # Decided recently: the verdict covers this failure for the hold window.
@@ -270,7 +260,7 @@ except Exception:
 decided = {}
 df = os.environ.get("DECISIONS_FILE", "")
 if df and os.path.exists(df):
-    with open(df) as f:
+    with open(df, errors="replace") as f:
         for line in f:
             try:
                 d = json.loads(line)

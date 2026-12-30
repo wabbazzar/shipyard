@@ -128,6 +128,7 @@ PY
   grep -Fq 'ExecStart=' "$unit"
   grep -Fq -- '--host 127.0.0.1 --port 8766' "$unit"
   grep -Fq "Environment=\"QUARTET_EVENTS_DIR=$EVENTS_DIR\"" "$unit"
+  grep -Fxq "Environment=\"PATH=$DASH_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin\"" "$unit"  # the python3 of the crews
   grep -Fq "Environment=\"SHIPYARD_DASHBOARD_SOURCE=$QUARTET_ROOT/dashboard/server.py\"" "$unit"
   grep -Eq 'Environment="SHIPYARD_DASHBOARD_ASSET_DIGEST=[0-9a-f]{64}"' "$unit"
   grep -Fq 'root / "dashboard" / "operator.py",' "$INSTALLER"
@@ -186,6 +187,8 @@ with open(sys.argv[1], "rb") as source:
     manifest = plistlib.load(source)
 assert manifest["Label"] == "com.shipyard.dashboard"
 assert manifest["EnvironmentVariables"]["QUARTET_EVENTS_DIR"] == sys.argv[2]
+# launchd gives a job /usr/bin first, and Apple's Python there cannot read a project's settings.
+assert "/opt/homebrew/bin:/usr/bin" in manifest["EnvironmentVariables"]["PATH"]
 PY
 }
 

@@ -296,7 +296,7 @@ separate compatibility migration is implemented.
 | `SHIPYARD_DASHBOARD_PORT` | loopback dashboard port; default `8765` |
 | `SHIPYARD_WORK_ROOT` | directory of project checkouts for the dashboard's Work view; unset hides it |
 | `SHIPYARD_DASHBOARD_ACTIONS` | `1` lets the dashboard record owner actions; unset refuses every write |
-| `QUARTET_SESSIONS_CMD` | optional command printing `NAME<TAB>STATE<TAB>DIR` per live agent session |
+| `QUARTET_SESSIONS_CMD` | optional command printing `NAME<TAB>STATE<TAB>DIR` per live agent session. While it does not start or does not answer within 30 seconds, the work queue starts only builds that the owner has asked for; any other exit code counts as an answer |
 | `QUARTET_SCRIBE_PRE_HOOK` | optional executable before a Scribe pass |
 | `CODE_ROOT` | root scanned by the fleet overseer; default `~/code` |
 | `OVERSEER_HARNESS`, `OVERSEER_MODEL`, `OVERSEER_WALL_CLOCK` | fleet-overseer judge selection and cap |

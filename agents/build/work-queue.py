@@ -1,33 +1,12 @@
 #!/usr/bin/env python3
 """work-queue.py — turn approved work items into tickets, and tickets into builds.
 
-One pass over every project under --root that has `[build] ticket_mode = true`:
-
-  1. sync the project's work-item ledger from the evidence on disk;
-  2. write the ticket for an approval that nobody ticketed (after a grace
-     period, once), and verify a ticket citing the item id now exists;
-  3. build the oldest Ready ticket, when the project's trigger allows it.
-
-`[build] ticket_trigger`:
-    "nightly"  (default, also when unset) build only inside the nightly window
-               ([build] ticket_nightly_hour, default 2, three hours long);
-    "approval" build as soon as an item is ticketed.
-An item the owner marked "build now" is built on the next pass either way.
-
-A build never starts on a dirty checkout, and waits while a live session is
-busy in the project (QUARTET_SESSIONS_CMD prints NAME<TAB>STATE<TAB>DIR per
-session; unset = no such check). "Build now" skips the busy-session wait only.
-At [install] level 4 and 5 the runner builds in a worktree of its own, so the
-state of the checkout does not matter and nothing is ever parked from it. There
-nobody has to pull that checkout after a merge either, so the remote trunk says
-whether a change has merged.
-
-At most --max-builds builds and --max-tickets ticket runs per pass, fleet-wide,
-so an unattended queue cannot pile work onto the box. Run it from a timer.
+One pass over the projects under --root. docs/work-items.md, "The queue", says what it does and when it does nothing.
 
     work-queue.py --root ~/code [--snapshot FILE] [--dry-run] [--project NAME]
 """
 import argparse
+import contextlib
 import fcntl
 import functools
 import importlib.util
@@ -36,7 +15,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUARTET_DIR = os.environ.get("QUARTET_DIR") or os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -46,24 +25,9 @@ _spec = importlib.util.spec_from_file_location("work_items", os.path.join(LIB, "
 wi = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wi)
 
-# A built item whose change has not merged after this long is flagged.
-BUILT_UNMERGED_H = 72
-
 
 def log(**row):
     print(json.dumps({"ts": wi.now_iso(), **row}), flush=True)
-
-
-def load_config(project_dir):
-    cfg = os.path.join(project_dir, ".agents", "config.toml")
-    if not os.path.isfile(cfg):
-        return None
-    script = 'source "%s/load-config.sh"; load_config_json "$1"' % LIB
-    out = subprocess.run(["bash", "-c", script, "_", cfg], capture_output=True, text=True)
-    try:
-        return json.loads(out.stdout)
-    except Exception:
-        return None
 
 
 def checkout_dirty(project_dir):
@@ -80,10 +44,7 @@ def park_leftovers(project_dir, item, cfg):
         return subprocess.run(["git", "-C", project_dir, *a], capture_output=True, text=True)
     if not checkout_dirty(project_dir):
         return None
-    trunk = (cfg.get("project") or {}).get("branch") or (cfg.get("build") or {}).get("branch")
-    if not trunk:
-        head = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
-        trunk = head.split("/", 1)[1] if "/" in head else "main"
+    trunk = wi.trunk_of(project_dir, cfg) or "main"
     stem = re.sub(r"[^A-Za-z0-9]+", "-", os.path.basename(item["ticket"]["path"]))[:40].strip("-")
     branch = "wip/%s-%s" % (stem, datetime.now(timezone.utc).strftime("%Y%m%d-%H%M"))
     if git("switch", "-c", branch).returncode != 0:
@@ -98,35 +59,44 @@ def park_leftovers(project_dir, item, cfg):
 
 
 def busy_sessions(project_dir):
+    """The live sessions at work in the project. None: the command that should tell does not run."""
     cmd = os.environ.get("QUARTET_SESSIONS_CMD", "")
     if not cmd:
         return []
     try:
-        out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30).stdout
-    except Exception:
-        return []
+        done = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
     names = []
-    for line in out.splitlines():
+    for line in done.stdout.splitlines():
         parts = line.split("\t")
         if len(parts) >= 3 and parts[1] == "busy" and \
                 os.path.realpath(parts[2]) == os.path.realpath(project_dir):
             names.append(parts[0])
-    return names
+    return None if done.returncode in (126, 127) else names     # no such command; others are its own business
 
 
 def in_nightly_window(cfg, now_local):
-    hour = int((cfg.get("build") or {}).get("ticket_nightly_hour", 2))
-    return hour <= now_local.hour < hour + 3
+    """Three hours from the hour that is set, past midnight if need be."""
+    return (now_local.hour - int(cfg.get("build", {}).get("ticket_nightly_hour", 2))) % 24 < 3
 
 
-def append(project_dir, item_id, event, actor, data=None, dry=False):
+def in_worktree(cfg):
+    """Whether a build gets a worktree of its own, so that the state of the shared checkout does not matter."""
+    return bool((cfg.get("_shipyard_level") or {}).get("crew_commits"))
+
+
+def append(project_dir, item_id, event, actor, data=None, dry=False, ts=None):
     if not dry:
-        wi.append_events(project_dir, [wi.make_event(item_id, event, actor, data)])
+        wi.append_events(project_dir, [wi.make_event(item_id, event, actor, data, ts)])
     log(project=os.path.basename(project_dir), item=item_id, event=event, **(data or {}))
 
 
-def raw_events_for(project_dir, item_id):
-    return [e for e in wi.load_events(project_dir) if e["id"] == item_id]
+def look(project_dir, cfg, dry):
+    """The project's items as its files are now. A ticket run or a build may have taken an hour since the last look."""
+    new = wi.sync(project_dir, dry=dry, cfg=cfg)
+    return wi.reduce_events(wi.load_events(project_dir) + (new if dry else []), os.path.basename(project_dir),
+                            cfg=cfg)["items"]
 
 
 # ------------------------------------------------------------ ticket step ---
@@ -165,52 +135,29 @@ def write_ticket(project_dir, item, cfg, dry):
     # With a level, what this run lands is crew work, so the level decides who merges it.
     by_level = bool(cfg.get("_shipyard_level"))
     rc = spawn(project_dir, ticket_prompt(item, by_level), logfile, 1500, "build" if by_level else None)
-    wi.sync(project_dir)
-    state = {i["id"]: i for i in wi.reduce_events(
-        wi.load_events(project_dir), os.path.basename(project_dir))["items"]}
-    if not (state.get(item["id"]) or {}).get("ticket"):
+    now = next(i for i in look(project_dir, cfg, dry) if i["id"] == item["id"])
+    if now["state"] == "approved":          # the owner may have dropped it meanwhile
         append(project_dir, item["id"], "failed", "queue", {
-            "step": "ticket", "reason": "no ticket cites this item after the ticket run "
+            "step": "ticket", "reason": "no ticket names this item after the ticket run "
                                         "(exit %s)" % rc})
 
 
-def ticket_candidates(project_dir, items, cfg, now):
-    grace = float((cfg.get("build") or {}).get("ticket_write_grace_min", 20))
-    out = []
-    for item in items:
-        if item["state"] != "approved" or item["legacy"] or item["ticket"]:
-            continue
-        if item["age_in_state_h"] * 60 < grace:
-            continue            # the session the approval was sent to still has time
-        if any(e["event"] == "ticket_attempted" for e in raw_events_for(project_dir, item["id"])):
-            continue
-        out.append(item)
-    return out
+def ticket_candidates(items, cfg):
+    grace = float(cfg.get("build", {}).get("ticket_write_grace_min", 20))
+    # Until then the session the approval was sent to still has time.
+    return [item for item in items if item["state"] == "approved" and not item["legacy"] and not item["ticket_run"]
+            and item["age_in_state_h"] * 60 >= grace] if wi.builds_tickets(cfg) else []
 
 
 # ------------------------------------------------------------- build step ---
-def build_candidates(project_dir, items, cfg, cutover, now_local):
-    trigger = (cfg.get("build") or {}).get("ticket_trigger", "nightly")
-    cut = wi.parse_ts(cutover) if cutover else None
-    out = []
-    for item in items:
-        blocked_auto = item["state"] == "blocked" and item.get("auto_blocked")
-        if item["state"] not in ("ticketed", "queued") and not blocked_auto:
-            continue
-        if wi.waits_for_owner(item, cut):       # the board says why
-            continue
-        now_flag = bool(item.get("build_now"))
-        if not now_flag:
-            if trigger != "approval" and not in_nightly_window(cfg, now_local):
-                continue
-            last = item["builds"][-1] if item["builds"] else None
-            if last and last.get("start") and \
-                    (wi.parse_ts(last["start"]) or datetime.min.replace(tzinfo=timezone.utc)) \
-                    > datetime.now(timezone.utc) - timedelta(hours=20):
-                continue        # one automatic attempt a day
-        out.append((0 if now_flag else 1, item))
-    out.sort(key=lambda pair: (pair[0], pair[1].get("opened") or ""))
-    return [item for _, item in out]
+def build_candidates(items, cfg):
+    """The items to build now, the oldest first, as the reducer sorts them."""
+    def due(item):
+        return item["build_now"] or cfg.get("build", {}).get("ticket_trigger", "nightly") == "approval" \
+            or in_nightly_window(cfg, datetime.now())
+    if any(item["state"] == "building" for item in items):
+        return []               # its runner outlived the queue that started it
+    return [item for item in items if item["to_build"] and due(item)]
 
 
 def block(project_dir, item, reason, dry):
@@ -219,111 +166,144 @@ def block(project_dir, item, reason, dry):
     append(project_dir, item["id"], "blocked", "queue", {"reason": reason, "auto": True}, dry)
 
 
+def same_ticket(items, item):
+    """The items that a build of this one's ticket counts for. A repeated proposal often ends in an existing ticket."""
+    return [i for i in items if (i["state"] in ("ticketed", "failed") or i["auto_blocked"])     # not one that a person holds
+            and (i["ticket"] or {}).get("path") == item["ticket"]["path"]]
+
+
 @functools.lru_cache(maxsize=None)      # one fetch for each project in a pass
 def remote_trunk(project_dir, branch, dry):
     """The remote trunk as it is now, or "" when the remote cannot be asked."""
-    branch = branch or wi.git(project_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").partition("/")[2]
     ref = "refs/remotes/origin/" + branch
     try:
         if not dry:
-            subprocess.run(["git", "-C", project_dir, "fetch", "-q", "origin", "+refs/heads/%s:%s" % (branch, ref)],
-                           capture_output=True, timeout=60, check=True)
+            # No housekeeping: it would go on in the background, and the end of the timer's job would kill it.
+            subprocess.run(["git", "-C", project_dir, "fetch", "-q", "--no-auto-gc", "origin",
+                            "+refs/heads/%s:%s" % (branch, ref)], capture_output=True, timeout=60, check=True)
     except subprocess.SubprocessError:
         return ""
     return ref
 
 
 def finished_on_trunk(project_dir, item, cfg, dry):
-    """Where the remote trunk has this ticket as finished: {"path", "commit"}, {} if it has not, None if unknown."""
-    ref = remote_trunk(project_dir, cfg.get("branch"), dry)
-    if not ref:
-        return None
-    folder, name = os.path.split(item["ticket"]["path"])
-    done = (cfg.get("write_ticket") or {}).get("archive_dir") or os.path.join(os.path.dirname(folder), "complete")
-    path = os.path.normpath(os.path.join(done, name))
-    if not wi.git(project_dir, "ls-tree", "--name-only", ref, "--", path):
+    """What finished this item's ticket on the remote trunk, {} if nothing did, None if the remote cannot be asked."""
+    trunk, path = wi.trunk_of(project_dir, cfg), item["ticket"]["path"]
+    finished = os.path.join(wi.archive_of(cfg), os.path.basename(path))
+    if not trunk or not wi.git(project_dir, "remote", "get-url", "origin"):
         return {}
-    return {"path": path, "commit": wi.git(project_dir, "log", "-1", "--diff-filter=A", "--format=%H", ref, "--", path)[:9]}
+    ref = remote_trunk(project_dir, trunk, dry)
+    if ref and path != finished and os.path.exists(os.path.join(project_dir, finished)):    # an older one, the same name
+        return {}
+    return wi.landing(project_dir, finished, ref) if ref else None
 
 
-def runner_alive(project_dir, item_id):
-    """Whether a build of this item is at work. If ps cannot say, assume that one is."""
+def ship(project_dir, item, done, cfg, dry):
+    """Close the item if the remote trunk has its ticket as finished, and say whether that closed it."""
+    if not done or not wi.is_news(item, done):
+        return False
+    here = wi.find_ticket(project_dir, item, wi.scan_tickets(project_dir, cfg))     # now: asking took a moment
+    if here and here["path"] != done["path"] and not wi.git(project_dir, "rev-list", "-1", done["commit"], "^HEAD"):
+        return False            # the checkout knows that landing and has taken the ticket back since
+    append(project_dir, item["id"], "shipped", "queue", done, dry)
+    return True
+
+
+def runner_alive(project_dir, item):
+    """Whether a build of this item's ticket is at work. If ps cannot say, assume that one is."""
+    ticket = os.path.basename((item["ticket"] or {}).get("path") or item["id"])     # the build moves it
     try:
         ps = subprocess.run(["ps", "-A", "-ww", "-o", "args="], capture_output=True, text=True, errors="replace")
     except OSError:
         return True
-    return ps.returncode != 0 or any(project_dir in line and item_id in line.split() for line in ps.stdout.splitlines())
+    return ps.returncode != 0 or any(
+        all(part in line for part in ("runner.sh", project_dir, ticket)) for line in ps.stdout.splitlines())
 
 
-def build(project_dir, item, cfg, dry, snapshot):
-    project = os.path.basename(project_dir)
-    isolated = bool((cfg.get("_shipyard_level") or {}).get("crew_commits"))
-    if item["builds"] and item["builds"][-1].get("outcome") == "ok":
-        # A finished build has opened its PR; the item ships when that merges.
-        # Only call it blocked once the merge is clearly not coming. Asked for
-        # again, it is built again: the owner did not want that change.
-        again = item.get("build_now")
-        ended = item["builds"][-1].get("end") or item["builds"][-1].get("start") or ""
-        try:
-            age_h = (datetime.now(timezone.utc) -
-                     datetime.fromisoformat(ended.replace("Z", "+00:00"))).total_seconds() / 3600
-        except ValueError:
-            age_h = 0
-        done = None
-        if again or age_h >= BUILT_UNMERGED_H:
-            done = finished_on_trunk(project_dir, item, cfg, dry) if isolated else {}
-            if done and (again or not any(e["event"] == "shipped" for e in raw_events_for(project_dir, item["id"]))):
-                append(project_dir, item["id"], "shipped", "queue", done, dry)
-            elif done == {} and item["state"] != "blocked" and not again:
-                data = {"reason": "built %d days ago but its change has not merged" % (age_h // 24)}
-                if isolated:
-                    data["auto"] = True         # look again on every pass: it may merge later
-                append(project_dir, item["id"], "blocked", "queue", data, dry)
-        if not again or done != {}:
-            return False
-    if not isolated and checkout_dirty(project_dir):
-        block(project_dir, item, "checkout has uncommitted changes", dry)
+def reconcile(project_dir, cfg, dry):
+    """Bring the ledger up to date. Only the pass that starts a step records its end, and this pass holds the lock."""
+    items = look(project_dir, cfg, dry)
+    for item in items:
+        if item["state"] == "building" and not runner_alive(project_dir, item):
+            append(project_dir, item["id"], "build_finished", "build", {
+                "outcome": "fail", "reason": "the build was cut off before it ended; look for a branch or a "
+                                             "pull request that it left, then build again"}, dry)
+            item["state"] = "failed"
+        elif item["state"] == "approved" and item["ticket_run"]:
+            append(project_dir, item["id"], "failed", "queue", {
+                "step": "ticket", "reason": "the ticket run was cut off before it ended"}, dry)
+    for item in items:      # a build that ended badly can have left something that merges, too, and so can a person
+        path = (item["ticket"] or {}).get("path")
+        if path and item["state"] in wi.BUILDABLE and (
+                item["builds"] or item["built"] or os.path.dirname(path) == wi.archive_of(cfg)):
+            ship(project_dir, item, finished_on_trunk(project_dir, item, cfg, dry), cfg, dry)
+
+
+def hindrance(project_dir, done, busy, cfg):
+    """What stands in the way of a build right now, or ""."""
+    if done:
+        return "the remote trunk still has its ticket as finished; it has to be back in pending/ there"
+    if done is None:
+        return "the remote cannot be asked whether its ticket is finished already"
+    trunk, branch = wi.trunk_of(project_dir, cfg), wi.git(project_dir, "branch", "--show-current")
+    if not trunk:
+        return "its trunk is not known: set `branch` in .agents/config.toml"
+    if not in_worktree(cfg) and branch != trunk:
+        return "the checkout is on %s, not on %s" % (branch or "no branch", trunk)
+    if not in_worktree(cfg) and checkout_dirty(project_dir):
+        return "checkout has uncommitted changes"
+    if busy is None:
+        return "QUARTET_SESSIONS_CMD does not run, so nobody knows whether a live session is busy here"
+    return "a live session is busy here (%s)" % ", ".join(busy[:3]) if busy else ""
+
+
+def build(project_dir, item, cfg, dry, snap):
+    """Build the item's ticket, or have the board say what stands in the way. True if a build ran."""
+    done = finished_on_trunk(project_dir, item, cfg, dry)
+    busy = [] if item["build_now"] else busy_sessions(project_dir)
+    # Those questions can take a minute, and what the owner did in it counts: a pause, a drop, a request taken back.
+    cfg = wi.load_config(project_dir)
+    items = look(project_dir, cfg, dry)
+    now = next((i for i in build_candidates(items, cfg) if i["id"] == item["id"]), None)
+    if not now or now["ticket"]["path"] != item["ticket"]["path"] or item["build_now"] and not now["build_now"]:
         return False
-    busy = busy_sessions(project_dir)
-    if busy and not item.get("build_now"):
-        block(project_dir, item, "a live session is busy here (%s)" % ", ".join(busy[:3]), dry)
+    if ship(project_dir, now, done, cfg, dry):
         return False
-    trigger = "now" if item.get("build_now") else \
-        (cfg.get("build") or {}).get("ticket_trigger", "nightly")
-    if item["state"] == "blocked":
-        append(project_dir, item["id"], "unblocked", "queue", {}, dry)
-    append(project_dir, item["id"], "build_started", "build",
-           {"trigger": trigger, "path": item["ticket"]["path"]}, dry)
+    reason = hindrance(project_dir, done, busy, cfg)
+    if reason:
+        block(project_dir, now, reason, dry)
+        return False
+    trigger = "now" if now["build_now"] else cfg.get("build", {}).get("ticket_trigger", "nightly")
+    same, start = same_ticket(items, now), wi.now_iso()         # one start: for a board it is one build
+    for one in same:
+        append(project_dir, one["id"], "build_started", "build",
+               {"trigger": trigger, "path": now["ticket"]["path"]}, dry, start)
     if dry:
         return True
-    if snapshot:
-        wi.fleet(snapshot[0], snapshot[1])
-    runner = os.path.join(QUARTET_DIR, "agents", "build", "runner.sh")
-    ran = subprocess.run(["bash", runner, "--project", project_dir, "--mode", "ticket",
-                          "--ticket-file", item["ticket"]["path"],
-                          "--upstream-work-id", item["id"]], cwd=project_dir,
-                         stdout=subprocess.PIPE if isolated else None, text=True, errors="replace")
+    snap()
+    isolated = in_worktree(cfg)
+    ran = subprocess.run(["bash", os.path.join(QUARTET_DIR, "agents", "build", "runner.sh"), "--project", project_dir,
+                          "--mode", "ticket", "--ticket-file", now["ticket"]["path"], "--upstream-work-id", now["id"]],
+                         cwd=project_dir, stdout=subprocess.PIPE if isolated else None, text=True, errors="replace")
     rc = ran.returncode
-    outcome = "ok" if rc == 0 else "fail"
-    data = {"outcome": outcome, "exit_code": rc}
+    data = {"outcome": "ok" if rc == 0 else "fail", "exit_code": rc}
     if rc != 0:
         data["reason"] = "the build ran out of time" if rc == 124 else "the build run exited %s" % rc
         if isolated:            # the runner prints the reason, with the branch it kept
             data["reason"] = " ".join(ran.stdout.split()) or data["reason"]
-        parked = None if isolated else park_leftovers(project_dir, item, cfg)
+        parked = None if isolated else park_leftovers(project_dir, now, cfg)
         if parked:
             data["parked"] = parked
             data["reason"] += "; unfinished work is on branch %s" % parked
-    append(project_dir, item["id"], "build_finished", "build", data)
-    wi.sync(project_dir)
-    log(project=project, item=item["id"], event="build_done", outcome=outcome)
+    for one in same:
+        append(project_dir, one["id"], "build_finished", "build", data)
+    wi.sync(project_dir, cfg=cfg)
     return True
 
 
 # -------------------------------------------------------------------- pass --
 def run(args):
     root = os.path.expanduser(args.root)
-    snapshot = (root, args.snapshot) if args.snapshot else None
     lock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "shipyard-work-queue.lock")
     lock = open(lock_path, "w")
     try:
@@ -332,53 +312,62 @@ def run(args):
         log(event="skip", reason="another pass is running")
         return 0
 
-    builds = tickets = 0
-    now_local = datetime.now()
-    names = [args.project] if args.project else sorted(os.listdir(root))
-    plans = []
-    for name in names:
+    broken = set()
+
+    @contextlib.contextmanager
+    def apart(name):
+        """What goes wrong in one project does not stop the others. The pass still ends with exit 1."""
+        try:
+            yield
+        except Exception as err:
+            log(project=name, event="error", reason=repr(err))
+            broken.add(name)
+
+    def snap():
+        if args.snapshot and not args.dry_run:
+            with apart("the snapshot"):
+                wi.fleet(root, args.snapshot)
+
+    tickets, built, plans = 0, set(), {}
+    for name in [args.project] if args.project else sorted(os.listdir(root)):
         pdir = os.path.join(root, name)
-        cfg = load_config(pdir) if os.path.isdir(pdir) else None
-        if not cfg:
-            continue
-        build_cfg = cfg.get("build") or {}
-        if build_cfg.get("ticket_mode") is not True or (cfg.get("install") or {}).get("paused"):
-            continue
-        if "build" not in cfg.get("_shipyard_level", {"roles": ["build"]})["roles"]:
-            continue            # this project's level runs no build crew
         if not os.path.isfile(wi.ledger_path(pdir)):
             continue            # never initialised: `work-items.py sync --init` first
-        if not args.dry_run:
-            wi.sync(pdir)
-        reduced = wi.reduce_events(wi.load_events(pdir), name)
-        for item in reduced["items"]:
-            # Only the pass that starts a build records its end, and this pass holds the lock.
-            if item["state"] == "building" and not runner_alive(pdir, item["id"]):
-                append(pdir, item["id"], "build_finished", "build", {
-                    "outcome": "fail", "reason": "the build was cut off before it ended; look for a branch or a "
-                                                 "pull request that it left, then build again"}, args.dry_run)
-        plans.append((pdir, cfg, reduced))
-    if snapshot and not args.dry_run:
-        wi.fleet(*snapshot)
-
-    for pdir, cfg, reduced in plans:
-        if tickets < args.max_tickets:
-            for item in ticket_candidates(pdir, reduced["items"], cfg, None)[:1]:
-                write_ticket(pdir, item, cfg, args.dry_run)
-                tickets += 1
-    for pdir, cfg, reduced in plans:
-        if builds >= args.max_builds:
+        with apart(name):
+            cfg = wi.load_config(pdir)
+            if not cfg:
+                log(project=name, event="skip", reason="its settings, .agents/config.toml, cannot be read")
+                continue
+            reconcile(pdir, cfg, args.dry_run)
+            plans[name] = pdir
+    snap()
+    for name, pdir in plans.items():
+        with apart(name):
+            if tickets < args.max_tickets:
+                cfg = wi.load_config(pdir)      # the remotes were asked meanwhile, and that took time
+                for item in ticket_candidates(look(pdir, cfg, args.dry_run), cfg)[:1]:
+                    tickets += 1
+                    write_ticket(pdir, item, cfg, args.dry_run)
+    while len(built) < args.max_builds:
+        if tickets or built:
+            remote_trunk.cache_clear()          # that took a while, and something may have merged
+        waiting = []
+        for name in sorted(set(plans) - built):
+            with apart(name):
+                cfg = wi.load_config(plans[name])
+                waiting += [(not item["build_now"], name, k, item, cfg)
+                            for k, item in enumerate(build_candidates(look(plans[name], cfg, args.dry_run), cfg))]
+        for _, name, _, item, cfg in sorted(waiting, key=lambda w: w[:3]):          # what was asked for comes first
+            if name not in broken:
+                with apart(name):
+                    if build(plans[name], item, cfg, args.dry_run, snap):
+                        built.add(name)
+                        break
+        else:
             break
-        if tickets and not args.dry_run:
-            reduced = wi.reduce_events(wi.load_events(pdir), os.path.basename(pdir))
-        for item in build_candidates(pdir, reduced["items"], cfg, reduced["cutover"], now_local):
-            if build(pdir, item, cfg, args.dry_run, snapshot):
-                builds += 1
-                break
-    if snapshot and not args.dry_run:
-        wi.fleet(*snapshot)
-    log(event="pass", projects=len(plans), builds=builds, tickets=tickets, dry=args.dry_run)
-    return 0
+    snap()
+    log(event="pass", projects=len(plans), builds=len(built), tickets=tickets, dry=args.dry_run)
+    return 1 if broken else 0
 
 
 def main(argv=None):

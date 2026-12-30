@@ -967,7 +967,6 @@ const work = {
   denyId: null, confirmDropId: null, timer: null, parkedFocus: false,
 };
 const WORK_CLOSED = ["shipped", "denied", "superseded"];
-const WORK_BUILDABLE = ["ticketed", "queued", "failed", "blocked"];
 const WORK_REOPENABLE = ["shipped", "superseded", "failed", "blocked"];
 const WORK_NOT_DROPPABLE = ["shipped", "denied", "superseded", "building"];
 const WORK_CLOSED_LIMIT = 50;
@@ -984,7 +983,7 @@ function workActionsFor(item) {
   const itemState = item.state;
   if (itemState === "proposed") return ["approve", "approve_build", "deny"];
   const actions = [];
-  if (item.ticket?.path && WORK_BUILDABLE.includes(itemState) && !item.build_now) actions.push("build_now");
+  if (item.can_build && !item.build_now) actions.push("build_now");
   if (WORK_REOPENABLE.includes(itemState)) actions.push("reopen");
   if (!WORK_NOT_DROPPABLE.includes(itemState)) actions.push("drop");
   return actions;

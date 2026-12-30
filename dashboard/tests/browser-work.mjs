@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import {spawn, execFileSync} from "node:child_process";
-import {existsSync} from "node:fs";
+import {existsSync, mkdirSync, writeFileSync} from "node:fs";
 import {mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from "node:fs/promises";
 import {homedir, tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
@@ -231,9 +231,23 @@ const IDS = {
   hostile: "mentat:beta:bbbbbbbb", building: "mentat:beta:bbbbbbbc", deny: "mentat:beta:bbbbbbbd",
 };
 
+function ticket(projectDir, folder, name, id, status) {
+  const directory = join(projectDir, "docs", "tickets", folder);
+  mkdirSync(directory, {recursive: true});
+  writeFileSync(join(directory, name), `# ${name}\n\n- **Status**: ${status}\n- **Item**: \`${id}\`\n`);
+}
+
 function seedFleet(fleet) {
   const alpha = join(fleet, "alpha");
   const beta = join(fleet, "beta");
+  for (const project of [alpha, beta]) {
+    mkdirSync(join(project, ".agents"), {recursive: true});
+    writeFileSync(join(project, ".agents", "config.toml"), "[build]\nticket_mode = true\n");
+  }
+  ticket(alpha, "pending", "cache-fleet-snapshot.md", IDS.ticketed, "Ready");
+  ticket(alpha, "pending", "incident-scan-cadence.md", IDS.failed, "Ready");
+  ticket(alpha, "complete", "work-ledger-docs.md", IDS.shipped, "Complete");
+  ticket(beta, "pending", "split-on-call-scan.md", IDS.building, "Ready");
   seed(alpha, IDS.stale, "proposed", {title: "Tighten the retry budget for flaky deploys", severity: "high"}, 120);
   seed(alpha, IDS.approve, "proposed", {title: "Add a dry-run flag to the release battery"}, 5);
   seed(alpha, IDS.ticketed, "proposed", {title: "Cache the fleet snapshot between ticks"}, 60);
@@ -545,9 +559,12 @@ async function main() {
     await clickSelector(browser, "#work-closed-group > summary");
     await waitFor(browser, "document.getElementById('work-closed-group').open", "Closed group opened");
     await clickSelector(browser, actionSelector(IDS.shipped, "reopen"));
-    await waitFor(browser, rowIn(IDS.shipped, "crew"), "reopened row moved");
+    await waitFor(browser, rowIn(IDS.shipped, "needs"), "reopened row moved");
     await waitFor(browser, idle, "controls re-enabled after reopen");
-    verify.deepEqual((await ledger(alpha)).filter(row => row.id === IDS.shipped).at(-1).event, "reopened", "reopen ledger event");
+    verify.deepEqual((await ledger(alpha)).filter(row => row.id === IDS.shipped && row.actor === "owner").at(-1).event, "reopened", "reopen ledger event");
+    verify.match(byId((await board()).needs)[IDS.shipped].reason, /^Its ticket is in complete\/, but the trunk has no commit that moved it there since the item was reopened\./, "a reopened item does not say what it waits for");
+
+    verify.deepEqual(byId((await board()).needs)[IDS.shipped].actions, ["Drop"], "Build now is offered though it can only be refused");
 
     // ---- A refusal: the item was decided elsewhere while this board was open. ----
     execFileSync("python3", ["agents/lib/work-items.py", "decide", "--root", fleet, "--id", IDS.stale, "--decision", "deny", "--reason", "decided elsewhere"], {cwd: root});
@@ -564,7 +581,7 @@ async function main() {
     await waitFor(browser, "document.getElementById('work-flash').hidden", "refusal notice withdrawn once its row is visible");
     verify.deepEqual(await evaluate(browser, `(() => { const item = document.querySelector('.work-row[data-item-id="${IDS.stale}"] .work-error'); return [item.getAttribute('role'), item.textContent]; })()`),
       ["alert", "This item is already denied; only a proposed item can be decided. Nothing was changed."], "row error is not announced next to its row");
-    verify.equal((await board()).summary, "1 needs you · 5 with the crew · 2 closed", "summary after all actions");
+    verify.equal((await board()).summary, "2 need you · 4 with the crew · 2 closed", "summary after all actions");
     layout = await evaluate(browser, LAYOUT);
     verify.deepEqual([layout.overflow <= 0, layout.small, layout.outside], [true, [], 0], "final board breaks the layout");
     await shoot("work-after-actions");
@@ -583,7 +600,7 @@ async function main() {
     verify.equal(view.actionButtons, 0, "action buttons exist while actions are off");
     verify.equal(await evaluate(browser, "document.querySelectorAll('#mode-work button, #mode-work input').length"), 0, "controls exist in the read-only board");
     verify.match(view.note || "", /^Actions are off, so this board is read-only\. Start the dashboard with --actions /, "read-only explanation");
-    verify.deepEqual(view.counts, ["1", "5", "2"], "read-only counts reflect the same fleet");
+    verify.deepEqual(view.counts, ["2", "4", "2"], "read-only counts reflect the same fleet");
     verify.equal(view.sessions, null, "sessions strip shown without a configured command");
     verify.deepEqual(await evaluate(browser, "fetch('/api/session').then(response => response.json()).then(body => [body.actions, body.token, body.work])"), [false, null, true], "session with actions off");
     verify.equal(await evaluate(browser, `fetch('/api/decision', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: ${JSON.stringify(IDS.failed)}, decision: 'approve'})}).then(response => response.status)`), 405, "write was not refused with actions off");

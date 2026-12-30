@@ -1378,7 +1378,7 @@ queue() {
 
 @test "queue: a dirty checkout does not hold up an isolated build, and a failed one parks nothing there" {
   project 4; publish_config 'ticket_trigger = "approval"'
-  echo mine >>"$P/README.md"; echo mine >"$P/new"; BEFORE="$(snapshot)"
+  git -C "$P" switch -qc mine; echo mine >>"$P/README.md"; echo mine >"$P/new"; BEFORE="$(snapshot)"
   model 'echo 2 >>server/auth.py; save'
   queue
   [ "$(jq -r '.state' <<<"$ITEM")" = failed ]
@@ -1391,6 +1391,7 @@ queue() {
 
 work_items() { python3 "$QUARTET_ROOT/agents/lib/work-items.py" "$@"; }
 item() { jq -r "$1" <<<"$ITEM"; }
+states() { work_items reduce --project "$P" | jq -r '[.items[].state] | join(" ")'; }
 
 @test "queue: a build that died is marked failed and can be tried again; one that still runs is left alone" {
   local level started=(--id mentat:crew:aaaaaaaa --event build_started --actor build --data '{"trigger":"approval"}')
@@ -1399,6 +1400,8 @@ item() { jq -r "$1" <<<"$ITEM"; }
     model 'echo 1 >src/widget.js; save'
     work_items append --project "$P" "${started[@]}" # then something killed the queue and its runner
     queue --dry-run
+    [ "$(item .state)" = building ]
+    make_stub ps 1; queue; rm "$SHIM_BIN/ps"            # nobody can say whether it still runs
     [ "$(item .state)" = building ]
     queue
     [ "$(item .state)" = failed ]
@@ -1409,16 +1412,21 @@ item() { jq -r "$1" <<<"$ITEM"; }
     queue
     [ "$(item '.builds[-1].outcome')" = ok ]
   done
-  # The queue died, its runner did not.
+  # The queue died, its runner did not. The build is of the ticket, so of every item that this answers.
   project 4; publish_config 'ticket_trigger = "approval"'; ledger
-  work_items append --project "$P" "${started[@]}"
+  work_items append --project "$P" --id mentat:crew:bbbbbbbb --event approved
+  work_items append --project "$P" --id mentat:crew:bbbbbbbb --event ticketed --data '{"path":"'"$TICKET"'","status":"Ready"}'
+  work_items append --project "$P" "${started[@]}"; started[1]=mentat:crew:bbbbbbbb; work_items append --project "$P" "${started[@]}"
   model 'echo $$ >"$SHIM_LOG/started"; while [ ! -e "$SHIM_LOG/go" ]; do sleep 0.1; done; echo 1 >src/widget.js; save'
   start_build --mode ticket --ticket-file "$P/$TICKET" --upstream-work-id mentat:crew:aaaaaaaa
   queue
-  [ "$(item .state)" = building ]
+  [ "$(states)" = "building building" ]
   touch "$SHIM_LOG/go"; wait "$PID"
-  queue
-  [ "$(item .state)" = failed ]
+  # Somebody who reads the ticket is no build of it, nor is the build of another ticket.
+  bash -c 'exec -a "less $0" sleep 60' "$P/$TICKET" 3>&- & PID=$!
+  bash -c 'exec -a "bash runner.sh --project $0 --mode ticket --ticket-file docs/tickets/pending/other.md" sleep 60' "$P" 3>&- & PID="$PID $!"
+  sleep 0.3; queue; kill $PID
+  [ "$(states)" = "failed failed" ]
 }
 
 # days_ago N: move everything in the ledger N days back.
@@ -1433,84 +1441,473 @@ open(sys.argv[1], "w").write("".join(json.dumps(row) + "\n" for row in rows))
 PY
 }
 
+# A person reopens an item at least a second after something has finished it: git and the ledger count in seconds.
+press() { [ "$1" != reopen ] || sleep 1; work_items act --root "$BATS_TEST_TMPDIR/projects" --action "$1" --id "${2:-mentat:crew:aaaaaaaa}"; }
+builds() { item '.state + " " + (.builds | map(.outcome) | join(" "))'; }
+# merge BRANCH: the owner merges it on GitHub and touches nothing here.
+merge() { git -C "$ORIGIN" update-ref refs/heads/main "refs/heads/$1"; }
+# finishes [ARCHIVE] [FIRST]: a model that builds the ticket. Without a level nobody gives it a branch or pushes that.
+finishes() {
+  local work="${2:-:}; mkdir -p '${1:-docs/tickets/complete}'; git mv '$TICKET' '${1:-docs/tickets/complete}/'; echo 1 >src/widget.js; save"
+  [ -n "$LEVEL" ] || work="git switch -qC build/add-widget; $work; git push -qf origin build/add-widget; git switch -q main"
+  model "$work"
+}
+
 @test "queue: a change that merged on GitHub is shipped, also when nobody pulled the shared checkout" {
-  local archive done_ticket
+  local LEVEL=4 archive
   for archive in docs/tickets/complete docs/done; do
     project 4; publish_config 'ticket_trigger = "approval"'
-    [ "$archive" = docs/tickets/complete ] || { printf '\n[write_ticket]\narchive_dir = "%s"\n' "$archive" >>"$P/.agents/config.toml"; publish archive; }
-    model "mkdir -p '$archive'; git mv '$TICKET' '$archive/'; echo 1 >src/widget.js; save"
+    if [ "$archive" != docs/tickets/complete ]; then
+      printf '\n[write_ticket]\narchive_dir = "%s"\n' "$archive" >>"$P/.agents/config.toml"
+      # Nor does it name its trunk: that is the remote's default.
+      fixture_replace_in_place "$P/.agents/config.toml" '^branch .*$' ''; git -C "$P" remote set-head origin main
+      publish archive
+    fi
+    finishes "$archive"
     queue
-    [ "$(item '.state + " " + .builds[-1].outcome')" = "ticketed ok" ]
-    days_ago 4
-    # Nobody merged it: that is for the owner, as before.
-    queue
-    [ "$(item '.state + " " + .waiting_on')" = "blocked owner" ]
-    [[ "$(item .reason)" == *"has not merged"* ]]
-    # The owner merges it on GitHub and touches nothing here.
-    git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget
-    queue
+    [ "$(builds)" = "ticketed ok" ]
+    # At level 4 the merge is for the owner from the start.
+    [[ "$(item '.waiting_on + " " + .reason')" == "owner Built. Its pull request waits for you."* ]]
+    merge build/add-widget; queue
     [ "$(item .state)" = shipped ]
     [ "$(item .shipped.path)" = "$archive/add-widget.md" ]
     git -C "$ORIGIN" rev-parse --verify "$(item .shipped.commit)^{commit}"
     [ "$(git -C "$P" rev-parse HEAD)" = "$(cut -d' ' -f1 <<<"$REMOTE")" ]
     queue
     [ "$(item '.state + " " + .ticket.path')" = "shipped $archive/add-widget.md" ]
-    # Reopened by the owner, it is not closed again behind their back.
-    work_items act --root "$BATS_TEST_TMPDIR/projects" --action reopen --id mentat:crew:aaaaaaaa
-    days_ago 4
+    # Reopened by the owner, it is not closed again behind their back, nor built again by itself.
+    days_ago 4; press reopen; queue
+    [ "$(builds) $(item .waiting_on)" = "ticketed ok owner" ]
+    # What the trunk has as finished is not built. A pull says nothing new, but the board can say what is missing.
+    press build_now; queue
+    [ "$(builds)" = "blocked ok" ]
+    [[ "$(item .reason)" == "the remote trunk still has its ticket as finished"* ]]
+    git -C "$P" pull -q; queue
+    [[ "$(builds) $(item .reason)" == "blocked ok Its ticket is in $(basename "$archive")/, but the trunk has no commit that moved it there since "* ]]
+    # Back there, the build that was asked for starts, and this change closes the item, also when somebody has pulled
+    # it and thrown the finished ticket away.
+    mkdir -p "$P/docs/tickets/pending"; git -C "$P" mv "$archive/add-widget.md" "$TICKET"; publish again; queue
+    [ "$(builds)" = "ticketed ok ok" ]
+    merge build/add-widget-2; git -C "$P" pull -q; rm "$P/$archive/add-widget.md"; queue
+    [ "$(builds)" = "shipped ok ok" ]
+  done
+}
+
+@test "queue: a change that has not merged after three days waits for the owner until it has" {
+  local LEVEL
+  for LEVEL in 4 5 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes
+    queue; days_ago 2
+    # Meanwhile the checkout can be on the branch that has finished the ticket, or have lost the file.
+    case "$LEVEL" in 5) rm "$P/$TICKET" ;; "") git -C "$P" switch -q build/add-widget ;; esac
     queue
-    [ "$(item '.state + " " + (.builds | length | tostring)')" = "ticketed 1" ]
+    [[ "$(builds) $(item '.waiting_on + " " + .reason')" == "ticketed ok $([ "$LEVEL" = 4 ] && echo owner || echo crew) Built. "* ]]
+    git -C "$P" switch -q main; days_ago 2; queue
+    [ "$(builds) $(item .waiting_on)" = "ticketed ok owner" ]
+    [[ "$(item .reason)" == "Built on 20"*"has not merged"* ]]
+    merge build/add-widget; queue
+    [ "$(builds)" = "shipped ok" ]
   done
 }
 
 @test "queue: a build that ended well is built again when the owner asks for it, unless it has merged" {
-  build_now() { work_items act --root "$BATS_TEST_TMPDIR/projects" --action build_now --id mentat:crew:aaaaaaaa; }
-  builds() { item '.state + " " + (.builds | map(.outcome) | join(" "))'; }
-  project 4; publish_config 'ticket_trigger = "approval"'
-  model "mkdir -p docs/tickets/complete; git mv '$TICKET' docs/tickets/complete/; echo 1 >src/widget.js; save"
-  queue
-  [ "$(builds)" = "ticketed ok" ]
-  # The owner turned the pull request down and wants another one.
-  build_now; queue
-  [ "$(builds)" = "ticketed ok ok" ]
-  git -C "$ORIGIN" rev-parse --verify refs/heads/build/add-widget-2
-  # One request is one build.
-  queue
-  [ "$(builds)" = "ticketed ok ok" ]
-  # The same once the queue has said that nothing merged.
-  days_ago 4; queue
-  [ "$(builds)" = "blocked ok ok" ]
-  build_now; queue
-  [ "$(builds)" = "ticketed ok ok ok" ]
-  [ "$(item '[.history[] | select(.event == "blocked")] | length')" = 1 ]
-  # Merged after all: there is nothing left to build.
-  git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget
-  build_now; queue
-  [ "$(builds)" = "shipped ok ok ok" ]
-  [ "$(item .build_now)" = false ]
-  # Nor after it was reopened, as long as the shared checkout still has the old ticket.
-  work_items act --root "$BATS_TEST_TMPDIR/projects" --action reopen --id mentat:crew:aaaaaaaa
-  build_now; queue
-  [ "$(builds)" = "shipped ok ok ok" ]
+  local LEVEL
+  for LEVEL in 4 5 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes
+    queue
+    [ "$(builds)" = "ticketed ok" ]
+    # The owner turned the pull request down and wants another one. One request is one build.
+    press build_now; queue; queue
+    [ "$(builds)" = "ticketed ok ok" ]
+    [ -z "$LEVEL" ] || git -C "$ORIGIN" rev-parse --verify refs/heads/build/add-widget-2
+    # The same days later, whatever the queue has said by then.
+    days_ago 4; queue; press build_now; queue
+    [ "$(builds)" = "ticketed ok ok ok" ]
+    # Merged after all: there is nothing left to build.
+    merge build/add-widget; press build_now; queue
+    [ "$(builds) $(item .build_now)" = "shipped ok ok ok false" ]
+  done
 }
 
-@test "queue: nothing is said about a merge when the remote cannot be asked" {
-  project 4; publish_config 'ticket_trigger = "approval"'
-  model "mkdir -p docs/tickets/complete; git mv '$TICKET' docs/tickets/complete/; echo 1 >src/widget.js; save"
-  queue; days_ago 4
-  git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget
-  mv "$ORIGIN" "$ORIGIN.away"
-  queue
-  [ "$(item .state)" = ticketed ]
-  # Nor is it built again before that is known.
-  work_items act --root "$BATS_TEST_TMPDIR/projects" --action build_now --id mentat:crew:aaaaaaaa
-  queue
-  [ "$(item '"\(.state) \(.build_now) \(.builds | length)"')" = "ticketed true 1" ]
-  mv "$ORIGIN.away" "$ORIGIN"
-  queue --dry-run
-  [ "$(item .state)" = ticketed ]
-  queue
+@test "queue: a built item offers Build now only where that is accepted" {
+  local LEVEL
+  for LEVEL in 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; queue
+    [[ "$(item .reason)" == "Built. "*' If it has merged, "Build now" goes on with the ticket.' ]]
+    grep -qx '\[install\]' "$P/.agents/config.toml" || printf '\n[install]\n' >>"$P/.agents/config.toml"
+    fixture_replace_in_place "$P/.agents/config.toml" '^\[install\]$' '[install]'$'\n''paused = true'; queue
+    [[ "$(item .reason)" == "Built. "*"." && "$(item .reason)" != *"Build now"* ]]
+  done
+}
+
+@test "queue: the merge of a first build closes the item after whatever came next" {
+  local LEVEL=4 next
+  for next in "press build_now; model 'exit 1'; queue; press reopen; queue; [[ \"\$(item .reason)\" == 'Its last build began '* ]]" "press build_now; press drop; press reopen" cut_off; do
+    project 4; publish_config 'ticket_trigger = "approval"'; finishes; queue
+    [ "$(builds)" = "ticketed ok" ]
+    if [ "$next" = cut_off ]; then      # the machine went down after the pull request was open
+      grep -v build_finished "$P/data/work-items.jsonl" >"$P/tmp/l"; cp "$P/tmp/l" "$P/data/work-items.jsonl"
+    else eval "$next"; fi
+    merge build/add-widget; queue
+    [ "$(item .state)" = shipped ]
+  done
+  # Dropped, it closes nothing, and nobody asks the remote about it. Undo that, and the item closes.
+  project 4; publish_config 'ticket_trigger = "approval"'; finishes; queue; press drop; merge build/add-widget; queue
+  [ "$(item .state) $(git -C "$P" rev-parse origin/main)" = "superseded $(git -C "$P" rev-parse HEAD)" ]
+  press reopen; queue
   [ "$(item .state)" = shipped ]
+}
+
+@test "queue: what somebody else finished on the trunk is not built, also when this checkout is behind" {
+  local LEVEL=""
+  project ""; publish_config 'ticket_trigger = "nightly"' "ticket_nightly_hour = $(( ( $(date +%-H) + 12 ) % 24 ))"; finishes; ledger
+  git clone -q "$ORIGIN" "$BATS_TEST_TMPDIR/other"
+  ( cd "$BATS_TEST_TMPDIR/other" && mkdir -p docs/tickets/complete && git mv "$TICKET" docs/tickets/complete/ && git commit -qm "done elsewhere" && git push -q )
+  # Nothing was built and nothing is due: the remote is left in peace.
+  queue
+  [ "$(item .state) $(git -C "$P" rev-parse origin/main)" = "ticketed $(git -C "$P" rev-parse HEAD)" ]
+  press build_now; queue
+  [ "$(item '"\(.state) \(.builds | length)"')" = "shipped 0" ]
+}
+
+@test "queue: what a person finishes on a branch closes its item when that has merged, and promises no build" {
+  local LEVEL
+  for LEVEL in 3 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "nightly"' "ticket_nightly_hour = $(( ( $(date +%-H) + 12 ) % 24 ))"; ledger
+    [ "$LEVEL" = 3 ] || press build_now
+    git -C "$P" switch -qc mine; mkdir -p "$P/docs/tickets/complete"; git -C "$P" mv "$TICKET" docs/tickets/complete/
+    git -C "$P" commit -qm "by hand"; git -C "$P" push -q origin mine; queue
+    [ "$(item '"\(.state): \(.reason)"')" = "ticketed: Its ticket is finished in the project's checkout, but not on the trunk. The item closes when it is." ]
+    merge mine; queue
+    [ "$(item '"\(.state) \(.builds | length)"')" = "shipped 0" ]
+    # Reopened, and finished once more in the same way.
+    press reopen; queue
+    [ "$(item .state)" = ticketed ]
+    mkdir -p "$P/docs/tickets/pending"; git -C "$P" mv docs/tickets/complete/add-widget.md "$TICKET"; git -C "$P" commit -qm "open again"
+    git -C "$P" mv "$TICKET" docs/tickets/complete/; git -C "$P" commit -qm "by hand again"; queue
+    [ "$(item .state)" = ticketed ]
+    git -C "$P" push -q origin mine; merge mine; queue
+    [ "$(item '"\(.state) \(.builds | length)"')" = "shipped 0" ]
+  done
+}
+
+@test "queue: what the owner drops while the remote is asked stays dropped, though it has merged" {
+  local LEVEL
+  for LEVEL in 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; queue; merge build/add-widget
+    meanwhile "$(by drop)"; queue; rm "$SHIM_BIN/git"
+    [ -e "$SHIM_LOG/once" ]
+    [ "$(item '[.history[].event][-2:] | join(" ")')" = "superseded shipped" ]
+    [ "$(builds)" = "superseded ok" ]
+  done
+}
+
+@test "queue: a person's block stays while the same ticket is built for another item, and until the ticket is finished" {
+  local LEVEL how other=mentat:crew:bbbbbbbb
+  held() { work_items reduce --project "$P" | jq -r --arg i "$other" '.items[] | select(.id == $i) | "\(.state) \(.reason)"'; }
+  for LEVEL in 4 ""; do for how in reopened unblocked; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'
+    printf -- '- **Item**: `%s`\n' "$other" >>"$P/$TICKET"; publish "two items"; ledger
+    work_items append --project "$P" --id "$other" --event approved; work_items sync --project "$P"
+    # One is held before the build begins, the other one while it runs.
+    work_items append --project "$P" --id "$other" --event blocked --actor owner --data '{"reason":"wait for me"}'
+    finishes "" "python3 '$QUARTET_ROOT/agents/lib/work-items.py' append --project '$P' --id mentat:crew:aaaaaaaa --event blocked --actor owner --data '{\"reason\":\"wait\"}'"
+    queue
+    [ "$(held)" = "blocked wait for me" ]
+    [ "$(builds) $(item .reason)" = "blocked ok wait" ]
+    # Taken up again, it does not get a second build beside the pull request of the first.
+    work_items append --project "$P" --id mentat:crew:aaaaaaaa --event "$how" --actor owner; queue
+    [ "$(builds)" = "ticketed ok" ]
+    merge build/add-widget; queue
+    [ "$(builds) $(held)" = "shipped ok shipped null" ]
+  done; done
+}
+
+# second_part STATUS: another ticket for the same item.
+second_part() {
+  printf '# 012: The second part\n\n- **Status**: %s\n- **Item**: `mentat:crew:aaaaaaaa`\n' "$1" >"$P/docs/tickets/pending/012-second-part.md"
+  publish "second part, $1"
+}
+
+@test "queue: a second ticket is built after the first one, whose build ended well, was put away or deleted" {
+  local LEVEL how
+  for LEVEL in 4 ""; do for how in mv rm; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; model 'echo 1 >src/widget.js; save'; queue
+    # A ticket with another name is still the one that was built, also when it is rewritten, and before that is committed.
+    git -C "$P" mv "$TICKET" docs/tickets/pending/011-add-widget.md; days_ago 2
+    printf '# 011: Add the widget\n\n- **Status**: Ready\n- **Item**: `mentat:crew:aaaaaaaa`\n\n## Plan\n%s\n' "$(seq 99)" >"$P/docs/tickets/pending/011-add-widget.md"; queue
+    [ "$(builds) $(item .ticket.number)" = "ticketed ok 11" ]
+    publish renamed; queue
+    [ "$(builds)" = "ticketed ok" ]
+    [[ "$(item .reason)" == "Built. "* ]]
+    ( cd "$P"; mkdir -p docs/tickets/freezer; mv docs/tickets/pending/011-add-widget.md docs/tickets/freezer/; [ "$how" = mv ] || rm docs/tickets/freezer/* )
+    publish "$how"; queue; queue
+    [ "$(grep -c '"missing": *true' "$P/data/work-items.jsonl")" = "$([ "$how" = rm ] && echo 1 || echo 0)" ]
+    # That one is not built yet, whatever happens to it before it is Ready.
+    second_part Draft; queue; second_part Ready; model 'echo 2 >src/widget.js; save'; queue
+    [ "$(builds) $(item .ticket.number)" = "ticketed ok ok 12" ]
+    [ "$how" != rm ] || continue
+    # The first one again: it was built, whatever came after it.
+    ( cd "$P"; git mv docs/tickets/pending/012-second-part.md docs/tickets/freezer/; git mv docs/tickets/freezer/011-add-widget.md docs/tickets/pending/ )
+    publish "the first one after all"; days_ago 2; queue
+    [ "$(builds) $(item .ticket.number)" = "ticketed ok ok 11" ]
+  done; done
+}
+
+@test "queue: a ticket that shipped and comes back with another name is not built by itself, nor one that had that name on a branch" {
+  local LEVEL new=docs/tickets/pending/012-add-widget.md
+  for LEVEL in 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; queue
+    merge build/add-widget; git -C "$P" pull -q; queue
+    [ "$(builds)" = "shipped ok" ]
+    days_ago 2; press reopen; mkdir -p "$P/docs/tickets/pending"; git -C "$P" mv docs/tickets/complete/add-widget.md "$new"; publish again; queue
+    [ "$(builds)" = "ticketed ok" ]
+    [[ "$(item .reason)" == "It was shipped before."* ]]
+  done
+  project 4; publish_config 'ticket_trigger = "approval"'; model 'echo 1 >src/widget.js; save'; ledger
+  git -C "$P" switch -qc mine; git -C "$P" mv "$TICKET" "$new"; git -C "$P" commit -qm "new name"; queue
+  git -C "$P" switch -q main; days_ago 2; queue
+  [ "$(builds) $(item .ticket.path)" = "ticketed ok $TICKET" ]
+}
+
+@test "queue: a new ticket for an item from long before the queue is built by itself, an old one is not" {
+  local LEVEL written old=docs/tickets/complete/add-widget.md
+  for LEVEL in 4 ""; do for written in "" 2025-07-03T00:00:00Z; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'
+    mkdir -p "$P/docs/tickets/complete"; git -C "$P" mv "$TICKET" "$old"; publish "in the summer"
+    work_items append --project "$P" --id mentat:crew:aaaaaaaa --event proposed --ts 2025-07-01T00:00:00Z
+    work_items append --project "$P" --id mentat:crew:aaaaaaaa --event approved --ts 2025-07-01T00:30:00Z
+    work_items append --project "$P" --id mentat:crew:aaaaaaaa --event ticketed --ts 2025-07-01T01:00:00Z --data "{\"path\":\"$old\"}"
+    work_items append --project "$P" --id mentat:crew:aaaaaaaa --event shipped --ts 2025-07-02T00:00:00Z --data "{\"path\":\"$old\"}"
+    ledger; press reopen; model 'echo 2 >src/widget.js; save'
+    GIT_COMMITTER_DATE="$written" second_part Ready; queue
+    [ "$(item .ticket.number)" = 12 ]
+    if [ -n "$written" ]; then
+      [ "$(builds)$(item .waiting_on)" = "ticketed owner" ]
+      # It stays old when somebody takes it out of freezer/ again.
+      mkdir -p "$P/docs/tickets/freezer"; git -C "$P" mv docs/tickets/{pending,freezer}/012-second-part.md; publish away; queue
+      mkdir -p "$P/docs/tickets/pending"; git -C "$P" mv docs/tickets/{freezer,pending}/012-second-part.md; publish back; queue
+      [ "$(builds)$(item .waiting_on)" = "ticketed owner" ]
+      [[ "$(item .reason)" == "This ticket is much older than the build queue."* ]]
+    else
+      [ "$(builds)" = "ticketed ok" ]
+    fi
+  done; done
+}
+
+@test "queue: a build does not start while the remote cannot be asked" {
+  local LEVEL old
+  for LEVEL in 4 ""; do for old in "" "last year"; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; model 'echo 1 >src/widget.js; save'
+    # An old finished ticket with the same file name is no answer to the question.
+    [ -z "$old" ] || { mkdir -p "$P/docs/tickets/complete"; echo "# Add another" >"$P/docs/tickets/complete/add-widget.md"; publish "$old"; }
+    ledger; mv "$ORIGIN" "$ORIGIN.away"; queue
+    [ "$(item '"\(.state) \(.reason)"')" = "blocked the remote cannot be asked whether its ticket is finished already" ]
+    mv "$ORIGIN.away" "$ORIGIN"; queue
+    [ "$(builds)" = "ticketed ok" ]
+  done; done
+}
+
+@test "queue: what merges while the queue has another ticket written is not built again" {
+  local LEVEL=4 other=mentat:crew:bbbbbbbb
+  project 4; publish_config 'ticket_trigger = "approval"' 'ticket_write_grace_min = 0'; finishes; queue; press build_now
+  work_items append --project "$P" --id "$other" --event approved
+  model 'git -C "$ORIGIN" update-ref refs/heads/main refs/heads/build/add-widget'
+  queue
+  [[ "$output" == *'"ticket_attempted"'* ]]
+  [ "$(builds)" = "shipped ok" ]
+}
+
+@test "queue: when the remote cannot be asked, the owner hears of it and nothing is built again" {
+  local LEVEL
+  for LEVEL in 5 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes
+    queue; days_ago 4; merge build/add-widget
+    mv "$ORIGIN" "$ORIGIN.away"; queue
+    [ "$(builds) $(item .waiting_on)" = "ticketed ok owner" ]
+    [[ "$(item .reason)" == *"the remote cannot be asked"* ]]
+    press build_now; queue; queue
+    [ "$(builds) $(item .build_now)" = "blocked ok true" ]
+    [[ "$(item .reason)" == "the remote cannot be asked whether its ticket is finished already"* ]]
+    mv "$ORIGIN.away" "$ORIGIN"
+    queue --dry-run
+    [ "$(builds)" = "blocked ok" ]
+    queue
+    [ "$(builds)" = "shipped ok" ]
+  done
+}
+
+@test "queue: every item that a ticket answers follows its build and its merge" {
+  local LEVEL=4 other=mentat:crew:bbbbbbbb
+  other() { work_items reduce --project "$P" | jq -r --arg i "$other" '.items[] | select(.id == $i) | .state + " " + (.builds | map(.outcome) | join(" "))'; }
+  project 4; publish_config 'ticket_trigger = "approval"'; finishes; ledger
+  work_items append --project "$P" --id "$other" --event approved
+  # The ledger found this one by its title: the ticket does not name it.
+  work_items append --project "$P" --id "$other" --event ticketed --data '{"path":"'"$TICKET"'","status":"Ready"}'
+  queue; queue
+  [ "$(builds), $(other)" = "ticketed ok, ticketed ok" ]
+  [ "$(opened)" -eq 1 ]
+  merge build/add-widget; queue
+  [ "$(builds), $(other)" = "shipped ok, shipped ok" ]
+  # Pulled at last, the finished ticket says nothing new.
+  git -C "$P" pull -q; queue
+  [ "$(work_items reduce --project "$P" | jq '[.items[].history[] | select(.event == "shipped")] | length')" -eq 2 ]
+  # One that is approved after the build follows that, too.
+  project 4; publish_config 'ticket_trigger = "approval"'; finishes; queue
+  work_items append --project "$P" --id "$other" --event approved
+  work_items append --project "$P" --id "$other" --event ticketed --data '{"path":"'"$TICKET"'","status":"Ready"}'
+  queue
+  [ "$(opened) $(states)" = "1 ticketed ticketed" ]
+  [[ "$(work_items reduce --project "$P" | jq -r '.items[1] | .waiting_on + " " + .reason')" == "owner Built. "* ]]
+  # The merge closes both, whoever builds here by then.
+  fixture_replace_in_place "$P/.agents/config.toml" '^\[install\]$' '[install]'$'\n''paused = true'
+  merge build/add-widget; queue
+  [ "$(states)" = "shipped shipped" ]
+}
+
+# meanwhile COMMAND...: the owner does this while the queue waits for an answer of the remote, once.
+meanwhile() {
+  export REAL_GIT="${REAL_GIT:-$(command -v git)}"; rm -f "$SHIM_LOG/once"
+  printf '%s\n' "$@" >"$SHIM_LOG/meanwhile"
+  make_stub_script git 'case "$*" in *" fetch "*) [ -e "$SHIM_LOG/once" ] || { : >"$SHIM_LOG/once"; bash -e "$SHIM_LOG/meanwhile" >&2; } ;; esac
+exec "$REAL_GIT" "$@"'
+}
+# by ACTION [ITEM]: the command behind a button of the board.
+by() { echo "python3 '$QUARTET_ROOT/agents/lib/work-items.py' act --root '$BATS_TEST_TMPDIR/projects' --action $1 --id ${2:-mentat:crew:aaaaaaaa}"; }
+
+@test "queue: what the owner takes back while the remote is asked is not built" {
+  local LEVEL
+  for LEVEL in 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; ledger
+    # Dropped, and then the remote does not answer. That is no news about an item that is dropped.
+    meanwhile "$(by drop)" "exit 0"; mv "$ORIGIN" "$ORIGIN.away"; queue; mv "$ORIGIN.away" "$ORIGIN"
+    [ -e "$SHIM_LOG/once" ]
+    [ "$(item '"\(.state) \(.builds | length)"')" = "superseded 0" ]
+    # A pause.
+    press reopen; meanwhile "printf '\n[install]\npaused = true\n' >>'$P/.agents/config.toml'"
+    [ -z "$LEVEL" ] || meanwhile "sed 's/^\[install\]/[install]\npaused = true/' '$P/.agents/config.toml' >'$P/tmp/paused' && cp '$P/tmp/paused' '$P/.agents/config.toml'"
+    queue
+    [ "$(item '.builds | length')" -eq 0 ]
+    [[ "$(item .reason)" == "No crew builds tickets here"* ]]
+    git -C "$P" checkout -q .agents/config.toml
+    # "Build now" skips the wait for a busy session. Taken back, it does not.
+    press build_now; meanwhile "$(by drop)" "$(by reopen)"
+    QUARTET_SESSIONS_CMD="printf 'dev\tbusy\t$P\n'" queue
+    [ "$(item '.builds | length')" -eq 0 ]
+    # Another ticket takes over. Nobody has asked the remote about that one yet, so it is for the next pass.
+    meanwhile "cd '$P'; mkdir -p docs/tickets/freezer; git mv '$TICKET' docs/tickets/freezer/; mkdir -p docs/tickets/pending
+      printf '# Add half a widget\n\n- **Status**: Ready\n- **Item**: \`mentat:crew:aaaaaaaa\`\n' >docs/tickets/pending/half.md; git add docs; git commit -qm half"
+    queue
+    [ "$(item '.builds | length')" -eq 0 ]
+    git -C "$P" push -q; rm "$SHIM_BIN/git"; queue
+    [ "$(item '"\(.builds | length) \(.ticket.path)"')" = "1 docs/tickets/pending/half.md" ]
+  done
+}
+
+@test "queue: an approval that is dropped while the remote is asked about another item gets no ticket" {
+  local LEVEL=4 other=mentat:crew:bbbbbbbb
+  project 4; publish_config 'ticket_trigger = "approval"' 'ticket_write_grace_min = 0'; finishes; queue
+  work_items append --project "$P" --id "$other" --event approved
+  meanwhile "$(by drop "$other")"; queue
+  [ -e "$SHIM_LOG/once" ]
+  [[ "$output" != *ticket_attempted* ]]
+  # Nor does one in a project that is paused meanwhile.
+  press reopen "$other"; meanwhile "sed 's/^\[install\]/[install]\npaused = true/' '$P/.agents/config.toml' >'$P/tmp/paused' && cp '$P/tmp/paused' '$P/.agents/config.toml'"; queue
+  [ -e "$SHIM_LOG/once" ]
+  [[ "$output" != *ticket_attempted* ]]
+}
+
+@test "queue: an old landing of a ticket closes nothing that was approved or reopened after it" {
+  local LEVEL other=mentat:crew:bbbbbbbb
+  other() { work_items reduce --project "$P" | jq -r --arg i "$other" '.items[] | select(.id == $i) | "\(.state) \(.builds | length)"'; }
+  back() { mkdir -p "$P/docs/tickets/pending"; git -C "$P" mv docs/tickets/complete/add-widget.md docs/tickets/pending/; }
+  for LEVEL in 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes
+    mkdir -p "$P/docs/tickets/complete"; git -C "$P" mv "$TICKET" docs/tickets/complete/; publish done; queue
+    [ "$(item .state)" = shipped ]
+    # The same trouble is approved again and takes up the same ticket. That has not landed yet.
+    work_items append --project "$P" --id "$other" --event approved; back
+    printf -- '- **Item**: `%s`\n' "$other" >>"$P/$TICKET"; git -C "$P" commit -qam "open again"; queue
+    [ "$(other)" = "blocked 0" ]
+    git -C "$P" push -q; queue
+    [ "$(other)" = "ticketed 1" ]
+
+    # Finished by hand after it was dropped, and then taken up again.
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; ledger; press drop
+    mkdir -p "$P/docs/tickets/complete"; git -C "$P" mv "$TICKET" docs/tickets/complete/; publish done
+    back; git -C "$P" commit -qm "open again"; press reopen; queue
+    [ "$(item '"\(.state) \(.reason)"')" = "blocked the remote trunk still has its ticket as finished; it has to be back in pending/ there" ]
+    git -C "$P" push -q; queue
+    [ "$(builds)" = "ticketed ok" ]
+
+    # Finished is finished, also for a checkout that is on a branch. Not when the ticket is taken up again there, be it
+    # while the remote is asked.
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; queue; merge build/add-widget
+    git -C "$P" switch -qc mine; git -C "$P" pull -q origin main; queue
+    [ "$(item .state)" = shipped ]
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'; finishes; queue; merge build/add-widget
+    git -C "$P" switch -qc mine; git -C "$P" pull -q origin main
+    meanwhile "cd '$P'; mkdir -p docs/tickets/pending; git mv docs/tickets/complete/add-widget.md docs/tickets/pending/; git commit -qm 'open again'"
+    queue; rm "$SHIM_BIN/git"
+    [ -e "$SHIM_LOG/once" ]
+    [ "$(builds)" = "ticketed ok" ]
+  done
+}
+
+@test "queue: a new ticket with the file name of an old finished one is built" {
+  local LEVEL
+  for LEVEL in 4 ""; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'
+    mkdir -p "$P/docs/tickets/complete"; printf '# Last year\n\n- **Status**: Complete\n' >"$P/docs/tickets/complete/add-widget.md"; publish "last year"
+    model 'echo 1 >src/widget.js; save'; queue
+    [ "$(builds)" = "ticketed ok" ]
+  done
+}
+
+@test "queue: an item goes on with its second ticket when the first one is finished or put away" {
+  local LEVEL folder
+  for LEVEL in 4 ""; do for folder in complete freezer; do
+    project "$LEVEL"; publish_config 'ticket_trigger = "approval"'
+    mkdir -p "$P/docs/tickets/$folder"; git -C "$P" mv "$TICKET" "docs/tickets/$folder/"; publish "$folder"; queue
+    [ "$folder" = freezer ] || press reopen
+    mkdir -p "$P/docs/tickets/pending"
+    printf '# 012: The second part\n\n- **Status**: Ready\n- **Item**: `mentat:crew:aaaaaaaa`\n' >"$P/docs/tickets/pending/012-second-part.md"
+    publish "second part"; model 'echo 1 >src/widget.js; save'; queue
+    [ "$(builds) $(item '"\(.ticket.number) \(.ticket.title)"')" = "ticketed ok 12 012: The second part" ]
+    # Both are finished. Taken up again, the first one is built only when somebody asks for that.
+    [ "$folder" = complete ] || continue
+    mkdir -p "$P/docs/tickets/complete"; git -C "$P" mv docs/tickets/pending/012-second-part.md docs/tickets/complete/; publish "second one done"; queue
+    days_ago 2; press reopen; mkdir -p "$P/docs/tickets/pending"; git -C "$P" mv docs/tickets/complete/add-widget.md docs/tickets/pending/; publish "first one again"; queue
+    [[ "$(builds) $(item .reason)" == "ticketed ok It was shipped before. "* ]]
+  done; done
+}
+
+@test "queue: approved with build now, a ticket whose pull request is open already is not built a second time" {
+  local LEVEL=4 other=mentat:crew:bbbbbbbb
+  project 4; publish_config 'ticket_trigger = "approval"'; finishes; queue
+  work_items append --project "$P" --id "$other" --event approved --data '{"build":"now"}'
+  printf -- '- **Item**: `%s`\n' "$other" >>"$P/$TICKET"; git -C "$P" commit -qam "the same trouble"
+  queue
+  [ "$(opened)" -eq 1 ]
+  # A press on the button after that asks for another one.
+  press build_now "$other"; queue
+  [ "$(opened)" -eq 2 ]
+}
+
+@test "queue: a build that outlived its queue counts as alive, whatever it did to its ticket, and gets no second one beside it" {
+  local LEVEL="" alive
+  project ""; publish_config 'ticket_trigger = "approval"'; ledger
+  work_items append --project "$P" --id mentat:crew:aaaaaaaa --event build_started --actor build --data '{"trigger":"approval"}'
+  model 'git switch -qC build/add-widget; mkdir -p docs/tickets/complete; git mv docs/tickets/pending/add-widget.md docs/tickets/complete/; save; git switch -q main
+echo $$ >"$SHIM_LOG/started"; git switch -q build/add-widget; while [ ! -e "$SHIM_LOG/go" ]; do sleep 0.1; done; git switch -q main'
+  cd "$P"; start_build --mode ticket --ticket-file "$TICKET" --upstream-work-id mentat:crew:aaaaaaaa
+  until [ "$(git -C "$P" branch --show-current)" = build/add-widget ]; do sleep 0.1; done
+  # Another item is ready. It waits: two builds in one checkout would mix.
+  work_items append --project "$P" --id mentat:crew:bbbbbbbb --event approved
+  work_items append --project "$P" --id mentat:crew:bbbbbbbb --event ticketed --data '{"path":"docs/tickets/pending/other.md","status":"Ready"}'
+  mkdir -p "$P/docs/tickets/pending"; printf '# Other\n\n- **Status**: Ready\n- **Item**: `mentat:crew:bbbbbbbb`\n' >"$P/docs/tickets/pending/other.md"
+  queue; alive="$(states)"; touch "$SHIM_LOG/go"; wait "$PID" || true
+  [ "$alive" = "building ticketed" ]
 }
 
 @test "queue: a reason cut in the middle of a character is still recorded and sent" {

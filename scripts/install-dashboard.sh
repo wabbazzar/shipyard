@@ -425,6 +425,7 @@ ExecStart=$q_python $q_source --events-dir $q_events --host $HOST --port $PORT$w
 Restart=on-failure
 RestartSec=2
 Environment="HOME=$(systemd_escape "$DASH_HOME")"
+Environment="PATH=$(systemd_escape "$DASH_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin")"
 Environment="PYTHONUNBUFFERED=1"
 Environment="QUARTET_EVENTS_DIR=$(systemd_escape "$EVENTS_DIR")"
 Environment="SHIPYARD_DASHBOARD_HOST=$HOST"
@@ -472,6 +473,7 @@ EOF
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key><string>$(xml_escape "$DASH_HOME")</string>
+    <key>PATH</key><string>$(xml_escape "$DASH_HOME/.local/bin:$DASH_HOME/.pyenv/shims:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin")</string>
     <key>PYTHONUNBUFFERED</key><string>1</string>
     <key>QUARTET_EVENTS_DIR</key><string>$(xml_escape "$EVENTS_DIR")</string>
     <key>SHIPYARD_DASHBOARD_HOST</key><string>$HOST</string>

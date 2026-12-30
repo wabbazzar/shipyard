@@ -10,19 +10,20 @@ history is the timeline and two writers cannot corrupt each other.
 
 Events and the state each one leaves the item in:
 
-    proposed        -> proposed      seen_again     (no state change)
-    approved        -> approved      denied         -> denied
-    superseded      -> superseded    ticketed       -> ticketed
-    queued          -> queued        build_started  -> building
+    proposed        -> proposed      approved       -> approved (ticketed, if it has a ticket)
+    denied          -> denied        superseded     -> superseded
+    ticketed        -> ticketed      build_started  -> building
     build_finished  -> ticketed (ok, until the ticket is seen in complete/)
                        or failed
     shipped         -> shipped       failed         -> failed
-    blocked         -> blocked       reopened       -> approved | ticketed
-    build_requested (no state change; the owner asked for this one now)
+    blocked         -> blocked       unblocked      -> as it was before, or as a build or a ticket has left it since
+    reopened        -> ticketed | approved | proposed
+    seen_again, ticket_attempted, ticket_seen and build_requested (the owner
+    asked for this one now) change no state
 
 `sync` is the reconciler: it derives proposed / approved / denied /
 superseded / ticketed / shipped from evidence already on disk (the design
-result file, data/decisions.jsonl, tickets that cite the id) and appends only
+result file, data/decisions.jsonl, tickets that name the id) and appends only
 what the ledger does not record yet. It is idempotent. Build events are
 written directly by the queue (agents/build/work-queue.py).
 
@@ -46,15 +47,18 @@ from datetime import datetime, timedelta, timezone
 LEDGER_REL = os.path.join("data", "work-items.jsonl")
 META_ID = "_meta"
 TERMINAL = {"shipped", "denied", "superseded"}
-IN_FLIGHT = {"approved", "ticketed", "queued", "building", "blocked", "failed"}
 # Hours an item may sit in a state before the board flags it.
-STUCK_HOURS = {"proposed": 72, "approved": 24, "ticketed": 48, "queued": 48,
+STUCK_HOURS = {"proposed": 72, "approved": 24, "ticketed": 48,
                "building": 3, "blocked": 24, "failed": 24}
 WAITING_ON = {"proposed": "owner", "blocked": "owner", "failed": "owner",
-              "approved": "crew", "ticketed": "crew", "queued": "crew",
-              "building": "crew"}
+              "approved": "crew", "ticketed": "crew", "building": "crew"}
 STALE_READY_DAYS = 14
+# So long the change of a build may take to merge before the board stops waiting for it.
+BUILT_UNMERGED_H = 72
+# So long an item rests after a build before the queue starts another one by itself: one attempt a day.
+REST_H = 20
 TICKET_DIRS = ("pending", "complete", "freezer", "archive")
+SEEN = ("path", "number", "title", "status")      # what the ledger knows about a ticket's file
 ID_RE = re.compile(r"mentat:[A-Za-z0-9_.-]+:[0-9a-f]{8}")
 STOP = set("a an and are as at be but by for from has have in into is it its of "
            "on or so than that the their then there this to was were when with "
@@ -81,21 +85,25 @@ def ledger_path(project_dir):
 
 
 def load_events(project_dir):
-    path = ledger_path(project_dir)
+    return read_events(ledger_path(project_dir))
+
+
+def read_events(path):
+    """The rows of a ledger. One that somebody wrote by hand must not take the boards of all projects down: a line that
+    is no event is left out, and what has the wrong type in one counts as not said."""
     events = []
     if not os.path.exists(path):
         return events
-    with open(path) as f:
+    with open(path, errors="replace") as f:
         for line in f:
-            line = line.strip()
-            if not line:
-                continue
             try:
                 row = json.loads(line)
-            except Exception:
+            except ValueError:
                 continue
-            if isinstance(row, dict) and row.get("id") and row.get("event"):
-                events.append(row)
+            if isinstance(row, dict) and all(row.get(k) and isinstance(row[k], str) for k in ("id", "event")):
+                data = row.get("data") if isinstance(row.get("data"), dict) else {}
+                events.append({**row, "ts": str(row.get("ts") or ""),
+                               "data": {k: v for k, v in data.items() if k not in ("path", "status") or isinstance(v, str)}})
     return events
 
 
@@ -118,23 +126,105 @@ def make_event(item_id, event, actor, data=None, ts=None):
             "actor": actor, "data": data or {}}
 
 
+def load_config(project_dir):
+    """The project's settings with its level applied, or {} when they are missing or cannot be read."""
+    cfg = os.path.join(project_dir, ".agents", "config.toml")
+    out = subprocess.run(["bash", "-c", 'source "$1/load-config.sh"; load_config_json "$2"', "_",
+                          os.path.dirname(os.path.abspath(__file__)), cfg], capture_output=True, text=True)
+    try:
+        found = json.loads(out.stdout)
+        tables = [found.get(name, {}) for name in ("install", "build", "write_ticket")]
+        usable = all(isinstance(table, dict) for table in tables) and isinstance(tables[2].get("archive_dir", ""), str)
+    except (ValueError, AttributeError):
+        return {}
+    return found if usable else {}
+
+
+def builds_tickets(cfg):
+    """Whether the work queue writes and builds tickets in this project."""
+    return cfg.get("build", {}).get("ticket_mode") is True and not cfg.get("install", {}).get("paused") \
+        and "build" in cfg.get("_shipyard_level", {"roles": ["build"]})["roles"]
+
+
+def trunk_of(project_dir, cfg):
+    """The project's trunk as in detect-trunk.sh, but without asking the remote: its `branch` setting, else what the
+    remote's default was when somebody last looked, else "" for unknown."""
+    return cfg.get("branch") or git(project_dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").partition("/")[2]
+
+
+def archive_of(cfg):
+    """The folder of finished tickets."""
+    return os.path.normpath(cfg.get("write_ticket", {}).get("archive_dir") or "docs/tickets/complete")
+
+
+def is_ready(ticket):
+    return (ticket.get("status") or "").lower().startswith("ready")
+
+
+def same_file(one, other):
+    """Whether two paths are of one ticket: it keeps its file name when it moves."""
+    return os.path.basename(one or "") == os.path.basename(other or "")
+
+
 # ---------------------------------------------------------------- reducer ---
-def waits_for_owner(item, cutover):
-    """Why the build queue leaves this ticket alone until the owner does something, or ""."""
-    ticket = item["ticket"] or {}
-    status = ticket.get("status") or "none"
-    if "/pending/" not in "/" + (ticket.get("path") or ""):
-        return "Only a ticket in pending/ gets built."
-    if not status.lower().startswith("ready"):
-        return "Only a Ready ticket gets built. The status of this one: %s" % status
+UNLANDED = "Its ticket is finished in the project's checkout, but not on the trunk. The item closes when it is."
+
+
+def next_move(item, now, cutover=None, cfg=None):
+    """Who moves this approved item on, "owner" or "crew", and why not now. The boards show it and the build queue obeys
+    it. Settings that cannot be read are {}; None means that the caller does not care about them."""
+    ticket, asked = item["ticket"] or {}, item["build_now"]
+    path = ticket.get("path") or ""
+    folder = "" if ticket.get("missing") else os.path.basename(os.path.dirname(path))
+    says = 'says "%s"' % ticket["status"] if ticket.get("status") else "has no status"
+    if cfg == {}:
+        return "owner", "The project's settings, .agents/config.toml, are missing or cannot be read."
+    if item["built"] and not asked:
+        held = bool(cfg) and cfg.get("_shipyard_level", {}).get("crew_prs") == "hold"
+        if folder == "pending" and not is_ready(ticket):
+            return "owner", "Built, but its ticket is still open and %s.%s" % (
+                says, " Its pull request may still be open." if held else "")
+        if now - (parse_ts(item["built"]) or now) > timedelta(hours=BUILT_UNMERGED_H):
+            return "owner", "Built on %s, but not finished on the trunk: the change has not merged, it left the ticket " \
+                            "open, or the remote cannot be asked." % item["built"][:10]
+        more = next_move({**item, "build_now": True}, now, cfg=cfg)[0] == "crew"        # is the button any good?
+        more = ' If it has merged, "Build now" goes on with the ticket.' if more else ""
+        return ("owner", "Built. Its pull request waits for you." + more) if held else \
+            ("crew", "Built. It closes when that change has merged." + more)
+    if folder and os.path.dirname(path) == archive_of(cfg or {}):
+        return "owner", UNLANDED if not item["reopened"] else \
+            "Its ticket is in %s/, but the trunk has no commit that moved it there since the item was reopened. Move it back " \
+            "to pending/ to go on, or drop the item." % folder
+    if cfg is not None and not builds_tickets(cfg):
+        return "owner", "No crew builds tickets here: see [install] level, agents and paused, and [build] ticket_mode."
+    if not ticket:
+        return "crew", None                     # the queue has it written
+    if not folder:
+        return "owner", "The project's checkout does not have its ticket, %s." % (path or "and the ledger does not name one")
+    if folder != "pending":
+        return "owner", "Only a ticket in pending/ gets built. This one is in %s/." % folder
+    if not is_ready(ticket):
+        return "owner", "Only a Ready ticket gets built. In the project's checkout this one %s." % says
+    if asked:
+        return "crew", None
+    if item["shipped_before"]:
+        return "owner", 'It was shipped before. Once the trunk has its ticket back in pending/, "Build now" builds it again.'
     # A Ready ticket from long before the queue existed may be out of date.
-    written = next((parse_ts(s["start"]) for s in item["spans"] if s["state"] == "ticketed"), None)
-    if cutover and written and written < cutover - timedelta(days=STALE_READY_DAYS) and not item["build_now"]:
-        return 'This ticket is much older than the build queue. "Build now" builds it anyway.'
-    return ""
+    written = parse_ts(item["written"])
+    if cutover and written and written < cutover - timedelta(days=STALE_READY_DAYS):
+        return "owner", 'This ticket is much older than the build queue. "Build now" builds it anyway.'
+    last = item["builds"] and parse_ts(item["builds"][-1]["start"])
+    if last and now - last < timedelta(hours=REST_H):
+        return "crew", 'Its last build began less than %d hours ago, so the next one waits. "Build now" starts it at once.' % REST_H
+    return "crew", None
 
 
-def reduce_events(events, project, now=None):
+def reduce_project(project_dir):
+    return reduce_events(load_events(project_dir), os.path.basename(os.path.abspath(project_dir)),
+                         cfg=load_config(project_dir))
+
+
+def reduce_events(events, project, now=None, cfg=None):
     now = now or datetime.now(timezone.utc)
     cutover = None
     by_id = {}
@@ -146,16 +236,29 @@ def reduce_events(events, project, now=None):
         by_id.setdefault(ev["id"], []).append(ev)
     cut_dt = parse_ts(cutover) if cutover else None
 
-    items = []
+    items, own = [], {}         # own: what each item's own builds say about its ticket
     for item_id, evs in by_id.items():
         evs.sort(key=lambda e: (e.get("ts") or "", 0))
         item = {"id": item_id, "project": project, "title": item_id, "type": "proposal",
                 "severity": "med", "source": "design", "key": None, "state": None,
                 "occurrences": 1, "last_seen": None, "ticket": None, "spans": [],
                 "builds": [], "shipped": None, "reason": None, "build_now": False,
+                "built": None,          # when the build of its ticket ended well, until that ships
+                "reopened": None,       # when the owner last did that to it after it had shipped
+                "written": None,        # when its ticket was
+                "ticket_run": False,    # one began since the last approval. Still "approved" then, it did not end
+                "to_build": False,      # the queue may build it, when its trigger allows that
+                "can_build": False,     # the owner may ask for a build of it now
                 "auto_blocked": False, "history": []}
         state = None
-        before_block = "approved"
+        before_block, failure = "approved", None
+        names = {}                      # file name of each of its tickets -> the first name that this ticket had
+        shipped_with = set()            # the first names of those that have closed it
+        merged = 0                      # so many of its builds are older than the last shipping
+
+        def first_name(path):
+            return names.get(os.path.basename(path or ""), os.path.basename(path or ""))
+
         for ev in evs:
             name, data, ts = ev["event"], ev.get("data") or {}, ev.get("ts")
             new_state = state
@@ -176,54 +279,61 @@ def reduce_events(events, project, now=None):
                 new_state, item["reason"] = "denied", data.get("reason") or None
             elif name == "superseded":
                 new_state, item["reason"] = "superseded", data.get("reason") or None
+            elif name == "ticket_attempted":
+                item["ticket_run"] = True
             elif name == "ticketed":
-                new_state = "ticketed"
-                item["ticket"] = {k: data.get(k) for k in
-                                  ("path", "number", "title", "status", "match", "commit")}
-            elif name == "ticket_seen":
-                if item["ticket"]:
-                    item["ticket"].update({k: data[k] for k in ("path", "status") if k in data})
-            elif name == "queued":
-                new_state = "queued"
-                item["reason"] = data.get("reason") or None
+                new_state = state if state in ("blocked", *TERMINAL) else "ticketed"        # only a person ends those
+                before_block = "ticketed" if before_block == "failed" else before_block
+                item["ticket"] = {k: data.get(k) for k in (*SEEN, "match", "commit")}
+                item["written"] = item["written"] or ts
+                names[os.path.basename(data.get("path") or "")] = first_name(data.get("path"))
+            elif name == "ticket_seen" and item["ticket"]:
+                item["written"] = data.get("written") or item["written"]
+                called = os.path.basename(data.get("path") or "")
+                names.setdefault(called, called if data.get("written") else first_name(item["ticket"]["path"]))
+                item["ticket"].update({k: data.get(k) for k in SEEN if k in data or k == "status"},
+                                      missing=bool(data.get("missing")))
             elif name == "build_requested":
                 item["build_now"] = True
             elif name == "build_started":
                 new_state = "building"
                 item["builds"].append({"run": data.get("run"), "start": ts, "end": None,
-                                       "outcome": None, "tokens": None,
-                                       "trigger": data.get("trigger")})
+                                       "outcome": None, "tokens": None, "trigger": data.get("trigger"),
+                                       "ticket": first_name(data.get("path") or (item["ticket"] or {}).get("path"))})
             elif name == "build_finished":
                 if item["builds"]:
                     item["builds"][-1].update(end=ts, outcome=data.get("outcome"),
                                               tokens=data.get("tokens"))
-                if data.get("outcome") == "ok":
-                    new_state = "ticketed"
-                else:
-                    new_state, item["reason"] = "failed", data.get("reason") or "build failed"
-                item["build_now"] = False
-            elif name == "shipped":
-                new_state = "shipped"
-                item["shipped"] = {"ts": ts, "commit": data.get("commit"), "pr": data.get("pr"),
-                                   "path": data.get("path")}
-                if item["ticket"] and data.get("path"):
-                    item["ticket"]["path"] = data["path"]
+                item["build_now"], ok = False, data.get("outcome") == "ok"
+                failure = None if ok else data.get("reason") or "build failed"
+                if state not in (*TERMINAL, "blocked"):         # closed while it was being built, or held by a person
+                    new_state, item["reason"] = "ticketed" if ok else "failed", failure
+                before_block = ("ticketed" if ok else "failed") if before_block == "building" else before_block
+            elif name == "shipped" and state != "superseded":       # dropped meanwhile, it stays that way
+                new_state, merged = "shipped", len(item["builds"])
+                item["shipped"] = {"ts": ts, **{k: data.get(k) for k in ("commit", "pr", "path")}}
+                shipped_with.add(first_name((item["ticket"] or {}).get("path")))
+                if item["ticket"]:
+                    item["ticket"].update(path=data.get("path") or item["ticket"]["path"], status=None)
             elif name == "failed":
                 new_state = "failed"
-                item["reason"] = data.get("reason") or data.get("step") or "failed"
+                item["reason"] = failure = data.get("reason") or data.get("step") or "failed"
             elif name == "blocked":
                 if state != "blocked":
                     before_block = state or "approved"
                 new_state, item["reason"] = "blocked", data.get("reason") or None
                 item["auto_blocked"] = bool(data.get("auto"))
             elif name == "unblocked":
-                new_state = before_block
+                new_state, item["reason"] = before_block, failure
             elif name == "reopened":
-                new_state = "ticketed" if item["ticket"] else "approved"
-                item["shipped"] = None
+                new_state = "approved" if item["ticket"] or any(s["state"] == "approved" for s in item["spans"]) else "proposed"
+                item["shipped"], item["ticket_run"] = None, False
+                item["reopened"] = ts if state == "shipped" else item["reopened"]
             item["history"].append({"ts": ts, "event": name, "actor": ev.get("actor"),
                                     "note": data.get("reason") or data.get("path")
                                     or data.get("outcome") or data.get("title") or ""})
+            if new_state == "approved" and item["ticket"]:
+                new_state = "ticketed"
             if new_state != state:
                 if new_state != "blocked":
                     item["auto_blocked"] = False
@@ -234,33 +344,57 @@ def reduce_events(events, project, now=None):
                 item["spans"].append({"state": new_state, "start": ts,
                                       "end": ts if terminal else None})
                 state = new_state
-                if state not in ("blocked", "failed", "denied", "superseded", "queued"):
+                if state not in ("blocked", "failed", "denied", "superseded"):
                     item["reason"] = None
         if state is None:
             continue
         item["state"] = state
+        called = first_name((item["ticket"] or {}).get("path"))
+        item["shipped_before"] = called in shipped_with
+        last = next((one for one in reversed(item["builds"][merged:]) if one["ticket"] == called), {})
+        item["built"] = last["end"] if last.get("outcome") == "ok" else None
+        own[item_id] = {"ticket": {called, (item["ticket"] or {}).get("path")}, "began": last.get("start") or "",
+                        "built": item["built"] or ""}
         item["opened"] = evs[0].get("ts")
         item["closed"] = item["spans"][-1]["start"] if state in TERMINAL else None
         since = parse_ts(item["spans"][-1]["start"]) or now
         age_h = max(0.0, (now - since).total_seconds() / 3600)
         item["age_in_state_h"] = round(age_h, 1)
         item["waiting_on"] = WAITING_ON.get(state, "nobody")
-        # A build that ended well has a change to merge: only a new request concerns its ticket.
-        built = item["builds"] and item["builds"][-1]["outcome"] == "ok"
-        why = waits_for_owner(item, cut_dt) if state in ("ticketed", "queued") and (item["build_now"] or not built) else ""
-        if why:
-            item.update(waiting_on="owner", reason=why, build_now=False)
         approved_at = next((parse_ts(s["start"]) for s in item["spans"]
                             if s["state"] == "approved"), None)
         # Approved before the ledger existed and never linked to a ticket: the
         # queue must not act on these; the owner clears them once.
-        item["legacy"] = bool(cut_dt and state == "approved" and approved_at
-                              and approved_at < cut_dt)
+        item["legacy"] = bool(cut_dt and state == "approved" and approved_at and approved_at < cut_dt)
         item["stuck"] = (state in STUCK_HOURS and age_h > STUCK_HOURS[state]
                          and not item["legacy"])
+        items.append(item)
+    for item in items:
+        path, open_item = (item["ticket"] or {}).get("path"), item["state"] in ("approved", "ticketed")
+        if path and not item["built"]:
+            # A build counts for every open item that its ticket answers, also for one that was approved after it, but not
+            # when the one that had it built was dropped before that, nor when this one has had a later build itself.
+            approved = max((h["ts"] or "" for h in item["history"] if h["event"] == "approved"), default="")
+            mine = own[item["id"]]
+            item["built"] = next((other["built"] for i in items for other in [own[i["id"]]]
+                                  if other["ticket"] & mine["ticket"] and other["built"] > mine["began"]
+                                  and (i["state"] in BUILDABLE or (i["closed"] or "") >= approved)), None)
+            if item["built"] and not any(h["event"] == "build_requested" for h in item["history"]):
+                item["build_now"] = False       # "build it at once" came with the approval, and it is built
+        item["can_build"] = bool(path) and item["state"] in BUILDABLE and \
+            next_move({**item, "build_now": True}, now, cfg=cfg)[0] == "crew"
         if item["legacy"]:
             item["waiting_on"] = "owner"
-        items.append(item)
+        elif open_item or item["auto_blocked"]:
+            who, why = next_move(item, now, cut_dt, cfg)
+            item["to_build"] = bool(path) and not why
+            if who == "owner":
+                why += " The build you asked for starts after that." if item["build_now"] and why != UNLANDED else ""
+                item.update(waiting_on="owner", reason=why, build_now=False)
+            elif open_item:
+                item["reason"] = why
+        else:
+            item["build_now"] = False           # the queue acts on it only once the owner has reopened the item
     items.sort(key=lambda i: i.get("opened") or "")
     return {"project": project, "cutover": cutover, "items": items}
 
@@ -296,7 +430,7 @@ def read_decisions(project_dir):
     path = os.path.join(project_dir, "data", "decisions.jsonl")
     out = {}
     if os.path.exists(path):
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             for line in f:
                 try:
                     row = json.loads(line)
@@ -312,39 +446,77 @@ def ticket_meta(path, text):
     num = re.match(r"(\d+)", name)
     title = next((line.lstrip("# ").strip() for line in text.splitlines()
                   if line.startswith("#")), name)
-    status = re.search(r"^\W*Status\W*:\W*([A-Za-z][A-Za-z -]*)", text, re.M)
+    found = re.search(r"^\W*Status\W*:\W*?(\**)([A-Za-z].*)", text, re.M)
+    status = found and (found[2].replace("**", "", 1) if found[1] else found[2]).strip(" *_")   # **bold** words
     return {"number": int(num.group(1)) if num else None, "title": title[:140],
-            "status": status.group(1).strip() if status else None}
+            "status": status[:119] + "…" if status and len(status) > 120 else status}
 
 
-def scan_tickets(project_dir, tickets_rel="docs/tickets"):
+def find_ticket(project_dir, item, tickets):
+    """The ticket that answers an item, wherever it is now. When several could, the first of these decides: it names the
+    item; it can still close it; it is the one that the ledger knows. Of two copies of one ticket the finished one
+    counts, of two tickets the open one."""
+    known = (item.get("ticket") or {}).get("path")
+
+    def order(ticket):
+        knows, finished = bool(known) and same_file(ticket["path"], known), ticket["dir"] == "complete"
+        closes = is_news(item, landing(project_dir, ticket["path"])) if finished else ticket["dir"] == "pending"
+        return item["id"] in ticket["ids"], closes, knows, finished == knows
+    return max((t for t in tickets if item["id"] in t["ids"] or known and same_file(t["path"], known)), key=order, default=None)
+
+
+def ticket_seen(project_dir, ticket, tickets, known):
+    """What a `ticket_seen` row says about an item's ticket. `known` is the one that the ledger has. With `written` this is
+    another one: that one is still there, or was gone before. Else it can only be that one under a new name."""
+    row = {k: ticket[k] for k in SEEN}
+    if not same_file(ticket["path"], known["path"]) and (
+            known.get("missing") or any(same_file(t["path"], known["path"]) for t in tickets)):
+        row["written"] = landing(project_dir, ticket["path"]).get("landed") or now_iso()
+    return row
+
+
+def is_news(item, done):
+    """Whether a finished ticket closes its item. Not when it was finished before the owner reopened the item: that would
+    be behind their back. The author's date tells, for it survives a rebase. A move without a commit is new."""
+    since, finished = parse_ts(item.get("reopened")), parse_ts(done.get("authored"))
+    return not since or not done or bool(finished and finished >= since)
+
+
+def scan_tickets(project_dir, cfg):
+    """Every ticket with the items that it answers: those that it names above its first section or under "Metadata".
+    Further down it can mention any item."""
+    folders = {**{os.path.join("docs/tickets", sub): sub for sub in TICKET_DIRS}, archive_of(cfg): "complete"}
     tickets = []
-    for sub in TICKET_DIRS:
-        for path in sorted(glob.glob(os.path.join(project_dir, tickets_rel, sub, "*.md"))):
+    for folder, sub in folders.items():
+        for path in sorted(glob.glob(os.path.join(project_dir, folder, "*.md"))):
             try:
-                with open(path) as f:
+                with open(path, errors="replace") as f:
                     text = f.read()
-            except Exception:
+            except OSError:
                 continue
-            rel = os.path.relpath(path, project_dir)
-            meta = ticket_meta(path, text)
-            tickets.append({"path": rel, "dir": sub, "ids": set(ID_RE.findall(text)), **meta})
+            top, *sections = re.split(r"^(?=## )", text, flags=re.M)
+            head = top + "".join(part for part in sections if re.match(r"## +metadata *$", part, re.I | re.M))
+            tickets.append({"path": os.path.relpath(path, project_dir), "dir": sub, "ids": set(ID_RE.findall(head)),
+                            **ticket_meta(path, text)})
     return tickets
 
 
-def file_dates(project_dir, rel):
-    """((commit, date) the file landed at this path, (commit, date) it first existed)."""
-    def parse(out, pick):
-        lines = [l for l in out.splitlines() if l.strip()]
-        if not lines:
-            return None
-        sha, when = lines[pick].split()[:2]
-        return sha[:9], iso(parse_ts(when))
-    # Without --follow a rename into this directory reads as the add it is here.
-    landed = parse(git(project_dir, "log", "--diff-filter=A", "--format=%H %cI", "--", rel), 0)
-    first = parse(git(project_dir, "log", "--diff-filter=A", "--follow", "--format=%H %cI",
-                      "--", rel), -1)
-    return landed or first, first or landed
+def landing(project_dir, path, ref="HEAD"):
+    """The commit that put a finished ticket where it is, as evidence, or {} if the commit `ref` does not have it there."""
+    if not git(project_dir, "ls-tree", "--name-only", ref, "--", path) and \
+            (ref != "HEAD" or git(project_dir, "status", "--porcelain", "--", path)):
+        return {}                               # moved in the checkout only; a file that git ignores is there all right
+    # Without rename detection a move reads as the add it is.
+    sha, authored, landed = (git(project_dir, "log", "-1", "--diff-filter=A", "--format=%H %aI %cI", ref, "--", path)
+                             .split() + [None] * 3)[:3]
+    return {"path": path, "commit": sha and sha[:9], "authored": authored, "landed": landed and iso(parse_ts(landed))}
+
+
+def first_commit(project_dir, path):
+    """(commit, date) a file first existed, under whatever name, or (None, None)."""
+    lines = git(project_dir, "log", "--diff-filter=A", "--follow", "--format=%H %cI", "--", path).splitlines()
+    sha, when = lines[-1].split() if lines else (None, None)
+    return sha and sha[:9], when and iso(parse_ts(when))
 
 
 def tokens(text):
@@ -396,9 +568,10 @@ def opened_dates(events_dir):
     return out
 
 
-def sync(project_dir, match_titles=False, events_dir=None, init=False, now=None, dry=False):
+def sync(project_dir, match_titles=False, events_dir=None, init=False, now=None, dry=False, cfg=None):
     """Append whatever the evidence on disk proves that the ledger lacks."""
     project = os.path.basename(os.path.abspath(project_dir))
+    cfg = load_config(project_dir) if cfg is None else cfg
     events = load_events(project_dir)
     seen = {}
     for ev in events:
@@ -415,11 +588,9 @@ def sync(project_dir, match_titles=False, events_dir=None, init=False, now=None,
     file_ts = (found[1].get("ts") if found else None) or now_iso()
     decisions = read_decisions(project_dir)
     opened = opened_dates(events_dir) if (init or events_dir) else {}
-    tickets = scan_tickets(project_dir)
-    by_id = {}
-    for ticket in tickets:
-        for cited in ticket["ids"]:
-            by_id.setdefault(cited, []).append(ticket)
+    tickets = scan_tickets(project_dir, cfg)
+    trunk = trunk_of(project_dir, cfg)
+    on_trunk = not trunk or git(project_dir, "branch", "--show-current") == trunk
 
     for prop in proposals:
         if not isinstance(prop, dict):
@@ -459,22 +630,23 @@ def sync(project_dir, match_titles=False, events_dir=None, init=False, now=None,
         if closed and not decision and not ({"superseded", "denied", "approved"} & have):
             add(pid, "superseded", "medic", {"reason": prop.get("status")}, file_ts)
 
-    # Tickets: a cited id proves `ticketed`; a ticket in complete/ proves `shipped`.
+    # Tickets: one that names the item proves `ticketed`; one that landed in complete/ on the trunk proves `shipped`.
     for pid in list(seen):
         if pid == META_ID:
             continue
         have = seen[pid]
         if "approved" not in have:
             continue
-        cur = state.get(pid, {})
-        cited = by_id.get(pid, [])
-        ticket, how = (cited[0], "id") if cited else (None, None)
+        cur = state.get(pid, {"id": pid})
+        if cur.get("state") in ("shipped", "superseded"):
+            continue
+        ticket, how = find_ticket(project_dir, cur, tickets), "id"
         if not ticket and match_titles and "ticketed" not in have:
             title = next((str(p.get("title", "")) for p in proposals if p.get("id") == pid), "")
             approved_dt = parse_ts(next((e["ts"] for e in events + new
                                          if e["id"] == pid and e["event"] == "approved"), None))
             for guess in title_matches(title, tickets):
-                born = parse_ts((file_dates(project_dir, guess["path"])[1] or (None, None))[1])
+                born = parse_ts(first_commit(project_dir, guess["path"])[1])
                 # Only a ticket written in the weeks after the approval can be its result.
                 early = timedelta(days=-30 if guess["ids"] else -1)
                 if approved_dt and born and early <= born - approved_dt <= timedelta(days=45):
@@ -486,37 +658,32 @@ def sync(project_dir, match_titles=False, events_dir=None, init=False, now=None,
                     else:
                         ticket, how = guess, "title"
                     break
-        if not ticket or "superseded" in seen[pid]:
-            continue
-        added, first = file_dates(project_dir, ticket["path"])
-        if "ticketed" not in have:
+        if ticket and "ticketed" not in have:
+            sha, ts = first_commit(project_dir, ticket["path"])
             approved_ts = next((e["ts"] for e in events + new
                                 if e["id"] == pid and e["event"] == "approved"), None)
-            ts = (first or (None, None))[1] or now_iso()
-            if approved_ts and ts < approved_ts:
+            if not ts or cur.get("state") == "failed":      # it turned up after the ticket run
+                ts = now_iso()
+            elif approved_ts and ts < approved_ts:
                 ts = approved_ts
-            add(pid, "ticketed", "ticket-writer", {
-                "path": ticket["path"], "number": ticket["number"], "title": ticket["title"],
-                "status": ticket["status"], "match": how,
-                "commit": (first or (None, None))[0]}, ts)
-            have = seen[pid]
-        elif cur.get("ticket") and (cur["ticket"].get("path") != ticket["path"]
-                                    or cur["ticket"].get("status") != ticket["status"]) \
-                and ticket["dir"] != "complete" and cur.get("state") != "shipped":  # merged, but not pulled here
-            add(pid, "ticket_seen", "sync", {"path": ticket["path"], "status": ticket["status"]},
-                now_iso())
-        if ticket["dir"] == "complete" and "shipped" not in have:
-            ts = (added or (None, None))[1] or now_iso()
-            prior = max((e["ts"] for e in events + new if e["id"] == pid), default=ts)
-            add(pid, "shipped", "sync", {"path": ticket["path"],
-                                         "commit": (added or (None, None))[0]}, max(ts, prior))
-        elif ticket["dir"] in ("freezer", "archive") and "superseded" not in have and re.search(
-                r"abandon|supersed|won.?t|closed|obsolete", ticket["status"] or "", re.I):
+            add(pid, "ticketed", "ticket-writer", {**{k: ticket[k] for k in SEEN}, "match": how, "commit": sha}, ts)
+        known = cur.get("ticket")
+        done = landing(project_dir, ticket["path"]) if ticket and ticket["dir"] == "complete" and on_trunk else None
+        if done and is_news(cur, done):
+            prior = max((e.get("ts") or "" for e in events + new if e["id"] == pid), default="")
+            when = max(done["landed"] or now_iso(), prior)
+            if known and not same_file(ticket["path"], known["path"]):      # then the ledger has to know which one that is
+                add(pid, "ticket_seen", "sync", ticket_seen(project_dir, ticket, tickets, known), when)
+            add(pid, "shipped", "sync", done, when)
+        elif ticket and ticket["dir"] in ("freezer", "archive") and "superseded" not in have and re.match(
+                r"[a-z -]*(abandon|supersed|won.?t|closed|obsolete)", ticket["status"] or "", re.I):
             add(pid, "superseded", "sync",
                 {"reason": "ticket %s" % (ticket["status"] or "closed").lower()}, now_iso())
-        elif ticket["dir"] == "freezer" and cur.get("state") not in ("blocked", "shipped") \
-                and "blocked" not in have:
-            add(pid, "blocked", "sync", {"reason": "ticket is in freezer/"}, now_iso())
+        elif known:
+            row = ticket_seen(project_dir, ticket, tickets, known) if ticket else \
+                {**{k: known.get(k) for k in SEEN}, "status": None, "missing": True}
+            if any(known.get(k) != row[k] for k in SEEN) or bool(known.get("missing")) != (not ticket):
+                add(pid, "ticket_seen", "sync", row, now_iso())
 
     if init and not any(e["id"] == META_ID for e in events):
         new.append(make_event(META_ID, "ledger_init", "sync", {"rows": len(proposals)}))
@@ -548,7 +715,7 @@ def fleet(root, out=None):
     for name in sorted(os.listdir(root)):
         pdir = os.path.join(root, name)
         if os.path.isfile(ledger_path(pdir)):
-            projects.append(reduce_events(load_events(pdir), name))
+            projects.append(reduce_project(pdir))
     payload = {"generated": now_iso(),
                "projects": [{"name": p["project"], "cutover": p["cutover"],
                              "count": len(p["items"]),
@@ -564,7 +731,7 @@ def fleet(root, out=None):
 # The validated writers. The dashboard and the command line both go through
 # these, so the rules live in one place.
 PROJECT_RE = re.compile(r"[A-Za-z0-9_.-]+")
-BUILDABLE = ("ticketed", "queued", "failed", "blocked")
+BUILDABLE = ("ticketed", "failed", "blocked")
 NOT_DROPPABLE = ("shipped", "denied", "superseded", "building")
 REOPENABLE = ("shipped", "superseded", "failed", "blocked")
 
@@ -599,11 +766,8 @@ def act(root, action, ids):
     if action not in ("build_now", "drop", "reopen"):
         raise ActionError("Unknown action.", 400)
     items = _targets(root, ids)
-    if action == "build_now":
-        if len(items) > 1:
-            raise ActionError("Builds are requested one at a time.", 400)
-        sync(os.path.join(root, items[0]["project"]))   # the ticket may have changed since the last pass
-        items = _targets(root, ids)
+    if action == "build_now" and len(items) > 1:
+        raise ActionError("Builds are requested one at a time.", 400)
     for item in items:  # check every item before changing any
         state = item.get("state")
         if action == "build_now":
@@ -611,8 +775,12 @@ def act(root, action, ids):
                 raise ActionError("This item has no ticket to build yet.", 409)
             if state not in BUILDABLE:
                 raise ActionError("A %s item cannot be built." % state, 409)
-            why = waits_for_owner({**item, "build_now": True}, None)
-            if why:
+            pdir = os.path.join(root, item["project"])
+            cfg = load_config(pdir)
+            tickets = scan_tickets(pdir, cfg)                       # as they are now, not as of the last pass
+            ticket = find_ticket(pdir, item, tickets) or {**item["ticket"], "missing": True}
+            who, why = next_move({**item, "ticket": ticket, "build_now": True}, datetime.now(timezone.utc), cfg=cfg)
+            if who == "owner":
                 raise ActionError(why, 409)
         elif action == "drop" and state in NOT_DROPPABLE:
             raise ActionError("A %s item cannot be dropped." % state, 409)
@@ -624,12 +792,20 @@ def act(root, action, ids):
             rows = []
             if item["state"] in ("failed", "blocked"):
                 rows.append(make_event(item["id"], "reopened", "owner", {"reason": "owner asked for a build"}))
+            if any(ticket[k] != item["ticket"].get(k) for k in SEEN):
+                rows.append(make_event(item["id"], "ticket_seen", "sync", ticket_seen(pdir, ticket, tickets, item["ticket"])))
             rows.append(make_event(item["id"], "build_requested", "owner", {}))
         elif action == "drop":
             rows = [make_event(item["id"], "superseded", "owner", {"reason": "dropped by owner"})]
         else:
             rows = [make_event(item["id"], "reopened", "owner", {"reason": "reopened by owner"})]
         append_events(pdir, rows)
+    if action == "reopen":      # the board says at once what an item waits for, so somebody has to look at its ticket
+        for project in {item["project"] for item in items}:
+            try:
+                sync(os.path.join(root, project))
+            except Exception as err:                    # reopened it is all the same, and the next pass looks again
+                print("%s: %r" % (project, err), file=sys.stderr)
     return len(items)
 
 
@@ -781,8 +957,7 @@ def main(argv=None):
                           "events": sorted({e["event"] for e in new})}))
         return 0
     if args.cmd == "reduce":
-        project = os.path.basename(os.path.abspath(args.project))
-        print(json.dumps(reduce_events(load_events(args.project), project), indent=1))
+        print(json.dumps(reduce_project(args.project), indent=1))
         return 0
     if args.cmd == "fleet":
         payload = fleet(args.root, args.out)

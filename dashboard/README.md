@@ -73,9 +73,11 @@ validator detail never enter public limitations.
 
 `metadata.source_revision` is captured when the server starts. The digest
 covers the dashboard producer and static assets, the inspector entry point and
-implementation, the delegation reporter, and the loaded topology data. Direct
+implementation, the delegation reporter, the rules of the work ledger
+(`agents/lib/work-items.py`), and the loaded topology data. Direct
 content checks detect producer drift across later inspection refreshes and
-report the changed digest with `source_state: modified`. Requests perform no
+report the changed digest with `source_state: modified`. The server goes on with
+the code that it read at its start, so restart it after an update. Requests perform no
 provenance Git, shell, or network work, and an observed after-start change is
 never relabeled clean until the server restarts.
 

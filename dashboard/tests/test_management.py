@@ -31,12 +31,17 @@ class ManagementTest(unittest.TestCase):
             encode(row("job.start", seconds_ago=3)))
         self.fleet = base / "fleet"
         self.project = self.fleet / "alpha"
-        (self.project / "data").mkdir(parents=True)
+        for folder in ("data", ".agents", "docs/tickets/pending"):
+            (self.project / folder).mkdir(parents=True)
+        (self.project / ".agents/config.toml").write_text("[build]\nticket_mode = true\n")
+        (self.project / "docs/tickets/pending/007.md").write_text(
+            f"# Fix the widget\n\n- **Status**: Ready\n- **Item**: `{TICKETED}`\n")
         wi.append_events(str(self.project), [
             wi.make_event(PROPOSED, "proposed", "design", {"title": "Trim the cache"}),
             wi.make_event(TICKETED, "proposed", "design", {"title": "Fix the widget"}),
             wi.make_event(TICKETED, "approved", "owner", {}),
-            wi.make_event(TICKETED, "ticketed", "build", {"path": "docs/tickets/pending/007.md", "status": "Ready"}),
+            wi.make_event(TICKETED, "ticketed", "build", {
+                "path": "docs/tickets/pending/007.md", "number": 7, "title": "Fix the widget", "status": "Ready"}),
             wi.make_event(SHIPPED, "proposed", "design", {"title": "Old work"}),
             wi.make_event(SHIPPED, "approved", "owner", {}),
             wi.make_event(SHIPPED, "shipped", "build", {}),

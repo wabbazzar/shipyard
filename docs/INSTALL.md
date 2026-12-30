@@ -55,6 +55,10 @@ the ones before it.
   into a local branch (`git fetch origin main:main`). People working in the same
   checkout and other repositories the run touches are not affected. This needs
   git 2.31 or newer; without it the run refuses to start.
+  What you approve at this level you build yourself, for example with
+  `/execute-ticket`. In a project with [a ledger](work-items.md#starting-a-project)
+  the work board says so. It closes the item when the finished ticket names it in
+  its metadata and the work queue, or `work-items.py sync`, has run since.
 - **That stops accidents, not a model working around it.** Git cannot refuse a
   switch to another branch, a commit on a detached HEAD, a stash, or a merge or
   `git rebase --no-verify` left unfinished. When the run does one of these and

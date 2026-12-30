@@ -88,6 +88,7 @@ MANAGEMENT_READS = {"/api/session": "session", "/api/work": "work", "/api/sessio
 MANAGEMENT_WRITES = {"/api/work/action": "act", "/api/decision": "decide"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _SOURCE_DIGEST_PATHS = (
+    "agents/lib/work-items.py",
     "dashboard/management.py",
     "dashboard/operator.py",
     "dashboard/reader.py",
