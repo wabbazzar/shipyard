@@ -14,7 +14,7 @@
 #      only the committed content paths move back, and they live on the
 #      branch now);
 #   3. opens a PR against trunk whose body carries the Acceptance /
-#      Verification evidence the fleet PR watcher looks for;
+#      Verification evidence;
 #   4. closes any OLDER open `scribe/*` PR, since each nightly run re-derives
 #      the full drift from the current trunk and supersedes the previous one.
 #
@@ -73,7 +73,7 @@ scribe_publish_pr() {
     "## Verification" \
     "- Runner lifecycle gate passed before the commit." \
     "- Branch \`$branch\` is one commit ahead of \`$base\` at the time of opening." \
-    "- CI on this PR is the merge gate; the fleet PR watcher merges when green.")"
+    "- CI on this PR is the merge gate.")"
 
   if ! url="$(cd "$dir" && gh pr create --base "$base" --head "$branch" \
         --title "$title" --body "$body" 2>>"$log")"; then

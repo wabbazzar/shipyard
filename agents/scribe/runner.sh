@@ -86,9 +86,9 @@ AUTO_COMMIT="$(jq_from_json "$CFG_JSON" -r '.scribe.auto_commit // true')"
 AUTO_PUSH="$(jq_from_json "$CFG_JSON" -r '.scribe.auto_push // false')"
 # publish: where a daily commit goes. local = stays on the trunk checkout;
 # push = pushed straight to trunk (legacy auto_push = true); pr = moved to a
-# scribe/<stamp> branch, pushed, opened as a PR, trunk checkout reset back —
-# the fleet PR watcher merges it when CI is green. Unset falls back to the
-# legacy auto_push boolean so existing configs keep their behavior.
+# scribe/<stamp> branch, pushed, opened as a PR, trunk checkout reset back.
+# Unset falls back to the legacy auto_push boolean so existing configs keep
+# their behavior.
 PUBLISH="$(jq_from_json "$CFG_JSON" -r '.scribe.publish // empty')"
 if [ -z "$PUBLISH" ]; then
   if [ "$AUTO_PUSH" = "true" ]; then PUBLISH="push"; else PUBLISH="local"; fi

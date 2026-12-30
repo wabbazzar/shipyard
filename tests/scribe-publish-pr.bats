@@ -72,7 +72,8 @@ publish() {
   grep -q "pr create --base main --head $br " "$SHIM_LOG/gh.argv"
   grep -q '^## Acceptance' "$SHIM_LOG/gh.body"
   grep -q '^## Verification' "$SHIM_LOG/gh.body"
-  ! grep -q '^- \[ \]' "$SHIM_LOG/gh.body"
+  ! grep -qi 'watcher\|merges when' "$SHIM_LOG/gh.body" || false # who merges depends on the project's level
+  ! grep -q '^- \[ \]' "$SHIM_LOG/gh.body" || false
   grep -q 'opened https://example.invalid/pull/42' "$LOG"
 }
 
@@ -96,7 +97,7 @@ publish() {
   run publish
   [ "$status" -eq 0 ]
   grep -q '^pr close 7 --delete-branch' "$SHIM_LOG/gh.argv"
-  ! grep -q '^pr close 8' "$SHIM_LOG/gh.argv"
+  ! grep -q '^pr close 8' "$SHIM_LOG/gh.argv" || false
 }
 
 @test "refuses when the checkout is not on trunk; commit stays put" {
