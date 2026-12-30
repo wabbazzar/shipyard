@@ -641,6 +641,16 @@ exec $(command -v cat) \"\$@\""
   [[ "$output" == *"install: incomplete"* ]]
 }
 
+@test "an ignore rule is not added where a broader one already covers it" {
+  bare_repo
+  printf 'data/\n.agents/\n' >"$P/.gitignore"
+  inst --level 0 --dry-run; ok
+  [[ "$output" == *"would gitignore: .worktrees/"* ]]
+  [[ "$output" != *"would gitignore: .agents/shoulder.env"* ]]
+  inst --level 0; ok
+  [ "$(cat "$P/.gitignore")" = "$(printf 'data/\n.agents/\n.worktrees/')" ]
+}
+
 @test "the last ignore rule survives a .gitignore that has no final newline" {
   bare_repo
   printf '.env' >"$P/.gitignore"
