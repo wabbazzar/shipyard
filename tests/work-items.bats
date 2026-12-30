@@ -598,6 +598,8 @@ rows() {
   # The one that had it built was dropped, and then the ticket got another name.
   rows "b approved" "b ticketed $one" "b build_started $one" "b build_finished $ok" "a approved" "a ticketed $one" "b superseded" "a ticket_seen $two"
   [ "$(field .built)" = 2026-01-02T00:04:00Z ]
+  # The ticket had another name already when the second item came to it.
+  rows "b approved" "b ticketed $one" "b build_started $one" "b build_finished $ok" "b ticket_seen $two" "a approved" "a ticketed $two"; [ "$(field .built)" = 2026-01-02T00:04:00Z ]
   # A later build of its own counts more, however it ended.
   rows "b approved" "b ticketed $one" "b build_started $one" "b build_finished $ok" "a approved" "a ticketed $one" "b superseded" \
     "a build_started $one" "a build_finished" "a reopened"
@@ -606,6 +608,7 @@ rows() {
   rows "a approved" "a ticketed $one" "a build_started $one" 'a blocked {"reason":"hold"}' 'a build_finished {"reason":"exit-1"}'; [ "$(field '"\(.state) \(.reason)"')" = "blocked hold" ]
   echo '{"ts":"2026-01-02T00:09:00Z","id":"mentat:proj:aaaaaaaa","event":"unblocked"}' >>"$PROJ/data/work-items.jsonl"
   [ "$(field '"\(.state) \(.reason)"')" = "failed exit-1" ]
+  rows "a approved" 'a failed {"reason":"no-ticket"}' 'a blocked {"reason":"hold"}' "a unblocked"; [ "$(field '"\(.state) \(.reason)"')" = "failed no-ticket" ]
 }
 
 @test "queue: what a person has blocked before it had a ticket stays blocked when one turns up" {
