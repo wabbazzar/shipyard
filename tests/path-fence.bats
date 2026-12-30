@@ -79,6 +79,18 @@ forbidden_paths = ["server/auth.py"]'; commit
   [ "$status" -eq 1 ]
 }
 
+@test "src/ in in_scope_paths is the folder at the top, not every folder called src" {
+  git -C "$R" checkout -q main; config 'in_scope_paths = ["src/"]'; commit
+  git -C "$R" checkout -q -B work
+  mkdir -p "$R/src/deep/src"; echo 2 >"$R/src/i.js"; echo 1 >"$R/src/deep/src/a.js"; commit
+  fence
+  [ "$status" -eq 0 ]
+  mkdir -p "$R/infra/src"; echo 1 >"$R/infra/src/new.tf"; commit
+  fence
+  [ "$status" -eq 1 ]
+  [[ "$output" == "infra/src/new.tf: not in in_scope_paths" ]]
+}
+
 @test "the fence itself is out of bounds with nothing configured, however it is changed" {
   local change
   for change in 'echo "# x" >>.agents/config.toml' 'git rm -q .agents/config.toml' \
@@ -119,6 +131,68 @@ forbidden_paths = ["server/auth.py"]'; commit
   [[ "$output" == *"conf/shipyard.toml"* ]]
 }
 
+@test "the gate script and its workflow are out of bounds with nothing configured, however they are changed" {
+  local change
+  git -C "$R" checkout -q main; config ''
+  mkdir -p "$R/scripts" "$R/.github/workflows"
+  echo 1 >"$R/scripts/shipyard-gates.py"; echo 1 >"$R/scripts/build.sh"
+  echo 1 >"$R/.github/workflows/shipyard-gates.yml"; echo 1 >"$R/.github/workflows/test.yml"; commit
+  for change in \
+    'echo 2 >scripts/shipyard-gates.py|scripts/shipyard-gates.py' \
+    'chmod +x scripts/shipyard-gates.py|scripts/shipyard-gates.py' \
+    'git mv scripts tools|scripts/shipyard-gates.py' \
+    'git rm -rq scripts; ln -s /elsewhere scripts|scripts' \
+    'echo 2 >.github/workflows/shipyard-gates.yml|.github/workflows/shipyard-gates.yml' \
+    'git rm -q .github/workflows/shipyard-gates.yml|.github/workflows/shipyard-gates.yml' \
+    'git rm -rq .github; echo x >.github|.github'; do
+    git -C "$R" checkout -q -f -B work main
+    (cd "$R" && eval "${change%|*}"); commit
+    fence --config - <<<'{"build":{"in_scope_paths":["**"]}}'
+    [ "$status" -eq 1 ]
+    grep -F "${change##*|}: " <<<"$output"
+  done
+  # What lies beside them may change.
+  git -C "$R" checkout -q -f -B work main
+  echo 2 >"$R/scripts/build.sh"; echo 2 >"$R/.github/workflows/test.yml"; echo 1 >"$R/scripts/shipyard-gates.md"; commit
+  fence
+  [ "$status" -eq 0 ]
+  run python3 "$FENCE" --repo "$R" --explain
+  [[ "$output" == *"scripts/shipyard-gates.py"* && "$output" == *".github/workflows/shipyard-gates.yml"* ]]
+  # A project that has neither yet does not get a home-made one from a build.
+  git -C "$R" checkout -q -f -B work main~1
+  mkdir -p "$R/scripts"; echo 'print("fine")' >"$R/scripts/shipyard-gates.py"; commit
+  fence
+  [ "$status" -eq 1 ]
+}
+
+@test "a link, a submodule or a file in place of a folder is caught behind a wildcard, and ordinary files are not" {
+  local change
+  git -C "$R" checkout -q main
+  config 'forbidden_paths = ["server/*/build/**", "apps/**/keys/**", "*.db", "**/vault/**"]'
+  mkdir -p "$R/server/app" "$R/apps/one/two" "$R/lib"
+  echo 1 >"$R/server/app/main.py"; echo 1 >"$R/apps/one/two/a"; echo 1 >"$R/apps/one/b"; echo 1 >"$R/README.md"; ln -s README.md "$R/lib/link"; commit
+  for change in \
+    'git rm -rq server/app; ln -s /tmp server/app|server/app: forbidden_paths has server/*/build/**' \
+    'git rm -rq server/app; echo x >server/app|server/app: forbidden_paths has server/*/build/**' \
+    'git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),server/sub"|server/sub: forbidden_paths has server/*/build/**' \
+    'git rm -rq apps/one/two; ln -s /tmp apps/one/two|apps/one/two: forbidden_paths has apps/**/keys/**' \
+    'git rm -rq server; ln -s /tmp server|server: forbidden_paths has server/*/build/**'; do
+    git -C "$R" checkout -q -f -B work main
+    (cd "$R" && eval "${change%|*}")
+    if [[ "$change" == *cacheinfo* ]]; then git -C "$R" commit -qm submodule; else commit; fi
+    fence
+    [ "$status" -eq 1 ]
+    grep -xF "${change##*|}" <<<"$output"
+  done
+  # None of these can hold a build/ folder, and none of them is one.
+  git -C "$R" checkout -q -f -B work main
+  echo 2 >"$R/server/app.py"; echo 1 >"$R/server/new.py"; echo 2 >"$R/server/app/main.py"; echo 2 >"$R/apps/one/two/a"
+  echo 1 >"$R/apps/top"; echo 2 >"$R/README.md"; echo 1 >"$R/new-at-the-top"; ln -sf ../docs/a.md "$R/lib/link"
+  git -C "$R" rm -q docs/a.md; mkdir -p "$R/docs/a.md"; echo 1 >"$R/docs/a.md/now-a-folder"; commit
+  fence
+  [ "$status" -eq 0 ]
+}
+
 @test "patterns mean what the prompt says they mean" {
   run python3 - "$FENCE" <<'PY'
 import importlib.util, sys
@@ -132,6 +206,7 @@ table = [
     ("*.db", "a.db", True), ("*.db", "a/b/c.db", True), ("*.db", "a.dbx", False),
     ("data/**", "data/a/b", True), ("data/**", "data", True), ("data/**", "xdata/a", False),
     ("data/**", "src/data/a", False), ("data", "src/data/a", True), ("data/", "data/a", True),
+    ("data/", "src/data/a", False), ("src/lib/", "src/lib/a", True), ("src/lib/", "x/src/lib/a", False),
     ("aws", "aws/x/y", True), ("server/data", "server/data/live.sqlite", True),
     ("src/*.js", "src/a.js", True), ("src/*.js", "src/lib/a.js", False),
     ("src/**/*.js", "src/a.js", True), ("src/**/*.js", "src/x/y/a.js", True),

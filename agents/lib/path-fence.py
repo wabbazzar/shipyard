@@ -3,8 +3,8 @@
 
 Lists every file the branch changes since it left the base and compares it with
 [build] forbidden_paths and in_scope_paths. A rename counts under its old and
-its new name, and a deletion counts. A change to .agents/config.toml is always
-outside, because the fence itself lives there.
+its new name, and a deletion counts. Always outside are .agents/config.toml, where
+the fence itself lives, and the gate script and workflow that judge the branch.
 
 Usage:
   path-fence.py --base REF --head REF [--repo DIR] [--config FILE] [--allow PATH]...
@@ -29,6 +29,7 @@ import subprocess
 import sys
 
 CONFIG = ".agents/config.toml"
+GATES = ("scripts/shipyard-gates.py", ".github/workflows/shipyard-gates.yml")
 HOW_TO_READ = (
     "A pattern without a slash means that name in any folder; one with a slash starts at the top "
     "of the repository. * and ? stay inside one name, ** crosses folders, everything else is "
@@ -45,7 +46,7 @@ def names(pattern: object) -> list[str]:
     if re.search(r"[\\{}]|^!", pattern) or any("**" in part and part != "**" for part in parts):
         raise ValueError(f"{pattern!r} uses {{}}, !, \\ or ** inside a name; write one plain pattern "
                          "per line, such as src/lib/** or src/**/*.js")
-    return parts if "/" in pattern.rstrip("/") else ["**", *parts]
+    return parts if "/" in pattern else ["**", *parts]
 
 
 def covers(pattern: list[str], path: list[str]) -> bool:
@@ -62,10 +63,17 @@ def matches(pattern: str, path: str) -> bool:
     return covers(names(pattern), path.split("/"))
 
 
-def replaces_folder(pattern: str, path: str) -> bool:
-    """True for a file where the pattern needs a folder, such as `server` for server/data/**."""
-    parts = path.split("/")
-    return names(pattern)[:len(parts)] == parts
+def replaces_folder(pattern: str, path: str, hides: bool) -> bool:
+    """True for a file where the pattern needs a folder, such as `server` for server/data/**.
+
+    A wildcard fits any name, so there the file must also hide what a folder could hold (a
+    link does): server/app.py is an ordinary file, whatever server/*/build/** forbids."""
+    parts, folder = path.split("/"), names(pattern)
+    if folder[:len(parts)] == parts:
+        return True
+    if "**" in folder:
+        folder = folder[:folder.index("**")]  # from there on any folder fits
+    return hides and bool(folder) and all(covers([name], [part]) for name, part in zip(folder, parts))
 
 
 def rules(config: object, where: str) -> tuple[list[str], list[str]]:
@@ -118,27 +126,29 @@ def fences(args: argparse.Namespace) -> list[tuple[list[str], list[str]]]:
     return found
 
 
-def fence_files(repo: str) -> list[str]:
-    """The config, and the file behind it when it is a link."""
-    real = os.path.relpath(os.path.realpath(os.path.join(repo, CONFIG)), os.path.realpath(repo))
-    return ["/" + CONFIG] + (["/" + real] if real != CONFIG and not real.startswith("..") else [])
+def protected_files(repo: str) -> list[str]:
+    """The config and the gate files, and the files behind them when they are links."""
+    top, files = os.path.realpath(repo), (CONFIG, *GATES)
+    real = [os.path.relpath(os.path.realpath(os.path.join(repo, file)), top) for file in files]
+    return ["/" + file for file in dict.fromkeys([*files, *real]) if not file.startswith("..")]
 
 
 def explain(limits: list[tuple[list[str], list[str]]], allow: list[str]) -> str:
-    lines = ["Never change:", f"  {CONFIG} (these rules live there)"]
+    lines = ["Never change:", f"  {CONFIG} (these rules live there)", *(f"  {file} (it checks your work)" for file in GATES)]
     lines += [f"  {pattern}" for pattern in dict.fromkeys(p for forbidden, _ in limits for p in forbidden)]
     for scope in dict.fromkeys(tuple(scope) for _, scope in limits if scope):
         lines += ["Change nothing outside:", *(f"  {pattern}" for pattern in (*scope, *allow))]
     return "\n".join([*lines, HOW_TO_READ])
 
 
-def outside(path: str, limits: list[tuple[list[str], list[str]]], protected: list[str], allow: list[str]) -> str:
+def outside(path: str, hides: bool, limits: list[tuple[list[str], list[str]]], protected: list[str],
+            allow: list[str]) -> str:
     """Why this path may not change, or "" when it may."""
-    if any(matches(p, path) or replaces_folder(p, path) for p in protected):
-        return "the fence itself"
+    if any(matches(p, path) or replaces_folder(p, path, hides) for p in protected):
+        return "no build may change this"
     for forbidden, scope in limits:
         for pattern in forbidden:
-            if matches(pattern, path) or replaces_folder(pattern, path):
+            if matches(pattern, path) or replaces_folder(pattern, path, hides):
                 return f"forbidden_paths has {pattern}"
         if scope and path not in allow and not any(matches(pattern, path) for pattern in scope):
             return "not in in_scope_paths"
@@ -154,11 +164,17 @@ def run(args: argparse.Namespace) -> int:
         return 0
     base, head = commit(args.repo, args.base), commit(args.repo, args.head)
     fork = git(args.repo, "merge-base", base, head).decode().strip()
-    changed = git(args.repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames",
-                  "--ignore-submodules=none", fork, head)
-    paths = [os.fsdecode(path) for path in changed.split(b"\0") if path]
-    protected = fence_files(args.repo)
-    found = [(path, why) for path in paths if (why := outside(path, limits, protected, args.allow))]
+    # ":<old mode> <new mode> <old id> <new id> <kind>", then the path
+    changed = git(args.repo, "diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", fork, head).split(b"\0")
+    paths = {os.fsdecode(path): fields.split()[1] for fields, path in zip(changed[::2], changed[1::2])}
+    folders = {path[:i] for path in paths for i, char in enumerate(path) if char == "/"}
+    protected = protected_files(args.repo)
+    found = []
+    for path, mode in paths.items():
+        # A link, a submodule, or a file where a folder was.
+        hides = mode in (b"120000", b"160000") or (path in folders and mode != b"000000")
+        if why := outside(path, hides, limits, protected, args.allow):
+            found.append((path, why))
     for path, why in found:
         print(f"{path if path.isprintable() else ascii(path)[1:-1]}: {why}")
     if not found:

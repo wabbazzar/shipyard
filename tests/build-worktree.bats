@@ -156,6 +156,8 @@ forbidden_edits=(
   'git mv server/auth.py src/login.py; save|server/auth.py'
   'mkdir secret; echo 1 >secret/key.txt|secret/key.txt'
   'echo "# looser" >>.agents/config.toml; save|.agents/config.toml'
+  'mkdir scripts; echo "print(0)" >scripts/shipyard-gates.py; save|scripts/shipyard-gates.py'
+  'mkdir -p .github/workflows; echo "on: push" >.github/workflows/shipyard-gates.yml|.github/workflows/shipyard-gates.yml'
 )
 
 @test "ticket build: a forbidden edit, rename or fence change never gets a pull request" {
