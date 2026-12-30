@@ -255,15 +255,16 @@ PY
 import json
 
 signatures = [
-    "+1" + "3125550199",
+    "+1" + "3125551299",
     "/home/" + "alice",
     "person" + "@" + "gmail" + ".com",
     "private-host" + ".ts" + ".net",
-    "sk-ant-" + "A" * 8,
-    "sk-" + "A" * 32,
-    "ghp_" + "A" * 20,
-    "AKIA" + "A" * 16,
-    "xoxb-" + "A" * 10,
+    "sk-ant-" + "a1B2" * 2,
+    "sk-" + "a1B2" * 8,
+    "ghp_" + "a1B2" * 5,
+    "AKIA" + "Q7" * 8,
+    "glpat-" + "a1B2" * 6,
+    "xoxb-" + "a1B2" * 3,
     "-----BEGIN " + "PRIVATE KEY-----",
     "sourceUuid=" +
     "12345678-1234-1234-1234-123456789abc",
@@ -288,7 +289,17 @@ for index, signature in enumerate(signatures):
 PY
   run run_shipyard memory validate --project "$P"
   [ "$status" -eq 2 ]
-  run python3 -c 'import json,sys; d=json.load(sys.stdin); errors=[e for e in d["errors"] if e["code"]=="secret_shaped_content"]; assert len(errors)==11, errors' <<<"$output"
+  run python3 -c 'import json,sys; d=json.load(sys.stdin); errors=[e for e in d["errors"] if e["code"]=="secret_shaped_content"]; assert len(errors)==12, errors' <<<"$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "ledger content that the gate script accepts is accepted: container users, import aliases, reserved numbers" {
+  P="$(make_fixture_project memory-harmless)"
+  enable_memory "$P"
+  valid_record LT-600 | jq -c --arg home /ho""me --arg phone "+1""8005550100" \
+    '.summary = "Runs in \($home)/node/app, imports \"@\($home)/hero\", calls \($phone)."' >"$P/.agents/rules-ledger.jsonl"
+  run run_shipyard memory validate --project "$P"
+  echo "$output"
   [ "$status" -eq 0 ]
 }
 

@@ -14,12 +14,14 @@ import datetime as dt
 import errno
 import fcntl
 import fnmatch
+import functools
 import hashlib
 import json
 import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import sqlite3
 import stat
 import sys
@@ -111,22 +113,7 @@ PROSE_FIELDS = (
     "required_evidence",
     "remediation",
 )
-# A copy of the first rules of the gate kit's scanner, kit/gates/shipyard-gates.py.
-# That one reads Git content and cannot be asked about a single ledger record. It
-# has more rules than these; change a rule that both have in both places.
-SECRET_PATTERNS = (
-    re.compile(r"\+1(?!555)[0-9]{9}"),
-    re.compile(r"/home/(?!user\b|\.local)[a-z][a-z0-9_-]+"),
-    re.compile(r"[a-zA-Z0-9._%+-]+@(gmail|yahoo|outlook|icloud|proton|hotmail)\.[a-z]+"),
-    re.compile(r"[a-z0-9-]+\.ts\.net"),
-    re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"sk-[A-Za-z0-9]{32,}"),
-    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"-----BEGIN[ A-Z]*PRIVATE KEY-----"),
-    re.compile(r"sourceUuid.{0,40}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
-)
+GATE_SCRIPT = Path(__file__).resolve().parents[2] / "kit/gates/shipyard-gates.py"
 
 
 class Diagnostics:
@@ -303,8 +290,17 @@ def valid_utc_timestamp(value: Any) -> bool:
     return parsed.utcoffset() == dt.timedelta(0)
 
 
+@functools.cache
+def secret_rules() -> tuple[Any, list[re.Pattern[bytes]]]:
+    """The content rules of the gate script, those of its public profile included."""
+    gates = runpy.run_path(str(GATE_SCRIPT))
+    return gates["finds"], [re.compile(pattern) for rule, _, pattern, _ in gates["RULES"] if rule != "private-file"]
+
+
 def has_secret_shape(value: str) -> bool:
-    return any(pattern.search(value) for pattern in SECRET_PATTERNS)
+    finds, rules = secret_rules()
+    data = value.encode()
+    return any(finds(rule, data) for rule in rules)
 
 
 def validate_record(
