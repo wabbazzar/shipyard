@@ -529,7 +529,7 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   grep -qE 'playwright@[0-9]+\.[0-9]+\.[0-9]+' <<<"$job"
   grep -q '^ *bats tests/browser-kit.bats$' <<<"$job"
   # Run the command that picks the files for the other job.
-  rest="$(sed -n 's/^ *\(ls -S tests.*\) |$/\1/p' .github/workflows/checks.yml)"
+  rest="$(sed -n 's/^ *run: bash scripts\/run-tests.sh $(\(ls -S tests.*\))$/\1/p' .github/workflows/checks.yml)"
   diff <( (bash -c "$rest"; echo tests/browser-kit.bats) | sort) <(ls tests/*.bats | sort)
 }
 

@@ -65,7 +65,7 @@ docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
 ## Gates — run these before claiming anything works
 
 ```bash
-bats tests/                      # full suite, ~80s, no network/LLM (PATH shims)
+bash scripts/run-tests.sh        # full suite, ~4 min, no network/LLM (PATH shims); one file: bats tests/x.bats
 bash scripts/leak-check.sh       # no owner/machine-specific data (also a pre-commit hook)
 bash scripts/check-deck-fresh.sh # docs/shipyard-data.json regenerates byte-identical
 bash scripts/check-syntax.sh     # every tracked shell and Python file parses
@@ -142,7 +142,7 @@ repoint the fleet (a clone did, 2026-12-06). The live-tree reason below still
 stands.
 
 So: **commit to `main`, in this checkout, in small verified steps.** Every gate
-still applies per commit (`bats tests/`, leak-check, deck-fresh, check-syntax);
+still applies per commit (the suite, leak-check, deck-fresh, check-syntax);
 "no branches" is not "no gates", and a red gate still never gets committed.
 
 **The build crew is the exception.** From level 4 up its runner gives every build

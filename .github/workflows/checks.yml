@@ -63,11 +63,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: install bats
         run: sudo apt-get update && sudo apt-get install -y bats
-      - name: bats tests, four files at a time (the browser cases have their own job)
-        run: |
-          ls -S tests/*.bats | grep -v browser-kit.bats |
-            xargs -P 4 -I{} sh -c 'log="$RUNNER_TEMP/$(basename "{}").log"; bats --tap "{}" >"$log" 2>&1 && rm "$log" && echo "ok {}"' ||
-            { grep -v '^ok ' "$RUNNER_TEMP"/*.bats.log /dev/null; exit 1; }
+      - name: bats tests (the browser cases have their own job)
+        run: bash scripts/run-tests.sh $(ls -S tests/*.bats | grep -v browser-kit.bats)
 
   browser:
     runs-on: ubuntu-24.04 # pinned like the rest of this job: a Playwright release knows the systems of its day
