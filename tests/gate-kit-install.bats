@@ -303,6 +303,43 @@ d="$(dirname "$(readlink -f "$0")")"; [ -f "$d/../config" ] || { echo "guard los
   doctor_says "pre-push"
 }
 
+@test "a project with simple-git-hooks manages its own hooks, however that is configured" {
+  commands
+  put package.json '{"name": "app", "simple-git-hooks": {"pre-commit": "npm test"}}'
+  hook "$P/.git/hooks/pre-commit" 'npm test'
+  inst; ok
+  [ -z "$(git -C "$P" config core.hooksPath)" ]
+  [ ! -e "$HOOKS" ]
+  [[ "$output" == *"manages its own hooks"*"pre-commit: python3 scripts/shipyard-gates.py commit"* ]]
+  doctor_says "pre-commit"
+  # What simple-git-hooks writes once the lines are in its settings.
+  hook "$P/.git/hooks/pre-commit" $'if [ "$SKIP_SIMPLE_GIT_HOOKS" = "1" ]; then exit 0; fi\n\npython3 scripts/shipyard-gates.py commit || exit $?'
+  hook "$P/.git/hooks/pre-push" $'python3 scripts/shipyard-gates.py push "$@" || exit $?'
+  inst --doctor; ok
+
+  # The dependency alone, or the word somewhere else, is not a configuration.
+  put package.json '{"name": "app", "devDependencies": {"simple-git-hooks": "2.14.0"}, "scripts": {"prepare": "simple-git-hooks"}}'
+  inst; ok
+  [ "$(git -C "$P" config core.hooksPath)" = "$HOOKS" ]
+  # Added after the install: it would write into Shipyard's folder, so that goes away.
+  local name
+  for name in .simple-git-hooks.cjs simple-git-hooks.json; do
+    put "$name" '{}'
+    inst; ok
+    [ -z "$(git -C "$P" config core.hooksPath)" ]
+    [ ! -e "$HOOKS" ]
+    rm "$P/$name"
+    inst; ok
+    [ "$(git -C "$P" config core.hooksPath)" = "$HOOKS" ]
+  done
+  # The setting still has the last word, and a broken package.json is not a reason to stop.
+  put .simple-git-hooks.js 'module.exports = {}'
+  put package.json '{"name": '
+  put .agents/config.toml "$(cat "$P/.agents/config.toml")"$'\n\n[gates]\nhooks = "managed"'
+  inst; ok
+  [ "$(git -C "$P" config core.hooksPath)" = "$HOOKS" ]
+}
+
 @test "husky is left alone, before and after npm install has set it up" {
   commands
   put .husky/pre-commit 'npm test'
@@ -418,6 +455,21 @@ d="$(dirname "$(readlink -f "$0")")"; [ -f "$d/../config" ] || { echo "guard los
   tail -1 "$P/.github/workflows/shipyard-gates.yml" | grep -qx '# mine'
   rm "$P/.github/workflows/shipyard-gates.yml"
   doctor_says "no workflow"
+}
+
+@test "the workflow names the trunk: by its usual name from a topic branch, and before the first commit" {
+  commands
+  git -C "$P" switch -q -c topic
+  inst; ok
+  grep -qF 'branches: ["main"]' "$P/.github/workflows/shipyard-gates.yml"
+  rm -rf "$P/.git" "$P/.github"
+  git -C "$P" init -q -b master
+  inst; ok
+  grep -qF 'branches: ["master"]' "$P/.github/workflows/shipyard-gates.yml"
+  rm -r "$P/.github"
+  put .agents/config.toml "$(printf 'branch = "release/1"\n'; cat "$P/.agents/config.toml")"
+  inst; ok
+  grep -qF 'branches: ["release/1"]' "$P/.github/workflows/shipyard-gates.yml"
 }
 
 @test "the workflow runs the real command line" {
@@ -542,7 +594,48 @@ d="$(dirname "$(readlink -f "$0")")"; [ -f "$d/../config" ] || { echo "guard los
   for dir in ${PATH//:/ }; do for tool in "$dir"/*; do
     [ "${tool##*/}" = "gh" ] || [ -e "$tools/${tool##*/}" ] || ln -s "$tool" "$tools/" 2>/dev/null || true; done; done
   PATH="$tools" inst; ok
-  [[ "$output" == *"NOTE: that needs gh"* ]]
+  [[ "$output" == *"NOTE: that needs gh 2.40"* ]]
+}
+
+@test "the installer and the gate script agree on what is GitHub" {
+  commands
+  make_stub_script ssh 'case "$*" in "-G -- github-work") echo "hostname github.com" ;; "-G -- "*) echo "hostname $3" ;; *) exit 255 ;; esac'
+  local address
+  for address in git@github.com:owner/app.git https://GitHub.com/owner/app git@github-work:owner/app.git ssh://git@ssh.github.com:443/owner/app.git; do
+    git -C "$P" remote set-url origin "$address"
+    inst; ok
+    [[ "$output" == *"shipyard-gates.py land"* ]]
+  done
+  for address in git@gitlab.com:owner/app.git https://example.org/github.com/app.git /srv/github.com/owner/app.git; do
+    git -C "$P" remote set-url origin "$address"
+    inst; ok
+    [[ "$output" != *"shipyard-gates.py land"* ]]
+  done
+}
+
+@test "settings that git ignores are named by the installer and by doctor, because CI has none" {
+  commands
+  put .gitignore '.agents/'
+  inst; ok
+  [[ "$output" == *"git ignores .agents/config.toml (.gitignore:1:.agents/)"*"git add -f .agents/config.toml"* ]]
+  doctor_says "git ignores .agents/config.toml (.gitignore:1:.agents/)"
+  # Tracked all the same: then CI has it.
+  git -C "$P" add -f .agents/config.toml
+  inst; ok
+  [[ "$output" != *"git ignores"* ]]
+  inst --doctor; ok
+  # The folder is ignored, this file is not.
+  git -C "$P" rm -q --cached .agents/config.toml
+  put .gitignore $'.agents/*\n!.agents/config.toml'
+  inst; ok
+  [[ "$output" != *"git ignores"* && "$output" == *"CI needs"*".agents/config.toml"* ]]
+  inst --doctor; ok
+  # No gates, no CI that could miss them.
+  put .gitignore '.agents/'
+  put .agents/config.toml $'project_name = "app"\n\n[install]\nlevel = 0'
+  inst; ok
+  [[ "$output" != *"git ignores"* ]]
+  inst --doctor; ok
 }
 
 @test "missing commands are named at install time" {

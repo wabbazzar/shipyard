@@ -1717,7 +1717,7 @@ gate_other_hooks() { # the names of the project's own hooks that are not one of 
 # manages its own. [gates] hooks decides. Unset, a project that has chosen a
 # hooks folder of its own manages it.
 gate_hooks_mode() {
-  local mode path
+  local mode path file
   mode="$(jq_from_json "$CFG_JSON" -r '.gates.hooks // empty')"
   path="$(gate_hooks_path --local --includes --type=path)"
   if [ -z "$mode" ]; then
@@ -1727,6 +1727,9 @@ gate_hooks_mode() {
       "") if [ -d "$PROJECT_DIR/.githooks" ] || [ -d "$PROJECT_DIR/.husky" ]; then mode=project; fi ;;
       *) [ "$(gate_folder "$path")" = "$(gate_folder "$(gate_git rev-parse --git-common-dir)/hooks")" ] || mode=project ;;
     esac
+    # simple-git-hooks writes over the hooks in any folder that core.hooksPath names, also in Shipyard's.
+    if jq -e 'has("simple-git-hooks")' "$PROJECT_DIR/package.json" >/dev/null 2>&1; then mode=project; fi
+    for file in "$PROJECT_DIR"/{.,}simple-git-hooks.{cjs,js,mjs,json}; do [ ! -e "$file" ] || mode=project; done
   fi
   printf '%s\n' "$mode"
 }
@@ -1829,16 +1832,19 @@ remove_gate_hooks() { # give git back the hooks folder it had, then remove ours
   done
 }
 
+# gate_origin — the name of the trunk, then owner/name when origin is on GitHub,
+# one a line. The gate script answers, so that the two cannot disagree.
+gate_origin() { (cd "$PROJECT_DIR" && "$(toml_python_bin)" "$GATE_KIT/shipyard-gates.py" origin 2>/dev/null); }
+
+gate_ignored() { # the "<file>:<line>:<pattern>" that makes git ignore the project's settings, if one does
+  gate_git check-ignore -v .agents/config.toml | cut -f1 | grep -v ':!'
+}
+
 write_gate_workflow() {
-  local file="$PROJECT_DIR/$GATE_WORKFLOW" trunk name
+  local file="$PROJECT_DIR/$GATE_WORKFLOW" trunk
   if gate_runs "$PROJECT_DIR"/.github/workflows/*.y*ml; then return 0; fi
   if [ -e "$file" ]; then echo "  left alone: $GATE_WORKFLOW, which no longer runs the gates (delete it to get a new one)"; return 0; fi
-  trunk="$(jq_from_json "$CFG_JSON" -r '.branch // empty')"
-  [ -n "$trunk" ] || trunk="$(gate_git symbolic-ref --short refs/remotes/origin/HEAD)"
-  trunk="${trunk#origin/}"
-  for name in main master "$(gate_git symbolic-ref --short HEAD)"; do
-    if [ -z "$trunk" ] && gate_git show-ref -q --verify "refs/heads/$name"; then trunk="$name"; fi
-  done
+  trunk="$(gate_origin | sed -n 1p)"
   [[ "$trunk" =~ ^[A-Za-z0-9._/-]+$ ]] || trunk=main
   if [ "$DRY_RUN" = "1" ]; then echo "  would write: $file"; return 0; fi
   if mkdir -p "${file%/*}" && sed "s|__TRUNK__|$trunk|" "$GATE_KIT/ci.yml" >"$file.new" && mv -f "$file.new" "$file"; then
@@ -1851,7 +1857,7 @@ write_gate_workflow() {
 # write_gates — at level 1 and up install the gates; at level 0 remove them;
 # with no level set, nothing.
 write_gates() {
-  local changed missing
+  local changed missing ignored
   [ -n "$LEVEL" ] || return 0
   gates_on || { remove_gates; return 0; }
   echo ""
@@ -1871,18 +1877,22 @@ write_gates() {
   write_gate_workflow
   changed="$(gate_git status --porcelain -uall -- "$GATE_SCRIPT" "$GATE_WORKFLOW" .agents/config.toml | cut -c4- | tr '\n' ' ')"
   if [ -n "$changed" ]; then echo "  commit these, CI needs them: $changed"; fi
+  ignored="$(gate_ignored)"
+  if [ -n "$ignored" ]; then
+    echo "  NOTE: git ignores .agents/config.toml ($ignored), so CI has no settings and stays red."
+    echo "        Commit it all the same: git add -f .agents/config.toml"
+  fi
   missing="$(jq_from_json "$CFG_JSON" -r '
     . as $c | ["test_cmd", "typecheck"] | map(select(($c.gates[.] // $c.release[.] // "") == "")) | join(" or ")')"
   if [ -n "$missing" ]; then
     echo "  NOTE: $CFG has no $missing, so every push is blocked."
     echo "        Add them under [gates]. If there is nothing to run, use \"true\"."
   fi
-  case "$(jq_from_json "$CFG_JSON" -r '.gates.landing // "pr"') $(gate_git config remote.origin.url)" in
-    "pr "*github.com*)
-      echo "  commits reach the trunk with: python3 $GATE_SCRIPT land"
-      command -v gh >/dev/null ||
-        echo "  NOTE: that needs gh, the GitHub CLI, signed in. Without it, set landing = \"push\" under [gates]." ;;
-  esac
+  if [ "$(jq_from_json "$CFG_JSON" -r '.gates.landing // "pr"')" = "pr" ] && [ -n "$(gate_origin | sed -n 2p)" ]; then
+    echo "  commits reach the trunk with: python3 $GATE_SCRIPT land"
+    command -v gh >/dev/null ||
+      echo "  NOTE: that needs gh 2.40 or newer, the GitHub CLI, signed in. Without it, set landing = \"push\" under [gates]."
+  fi
 }
 
 remove_gates() { # what write_gates put in, except what the project changed or still calls
@@ -1914,7 +1924,7 @@ verify_gates() { # after an install: whether git now uses the hooks that went in
 }
 
 doctor_gate_kit() { # findings for run_doctor
-  local dir name own
+  local dir name own ignored
   [ -n "$LEVEL" ] || return 0
   if ! gate_git rev-parse --git-dir >/dev/null; then
     ! gates_on || emit "gate kit: $PROJECT_DIR has no Git repository, so nothing checks its commits (run git init, then install.sh)"
@@ -1952,6 +1962,9 @@ doctor_gate_kit() { # findings for run_doctor
   fi
   gate_runs "$PROJECT_DIR"/.github/workflows/*.y*ml ||
     emit "gate kit: no workflow runs $GATE_SCRIPT (run install.sh)"
+  ignored="$(gate_ignored)"
+  [ -z "$ignored" ] ||
+    emit "gate kit: git ignores .agents/config.toml ($ignored), so CI has no settings and stays red (run git add -f .agents/config.toml, then commit it)"
 }
 
 # run_relink — repair installer-owned skill links in both the Claude/Hermes and

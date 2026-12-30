@@ -144,11 +144,14 @@ edit it, and leave it out of your formatter and linter.
   arguments and input. Git reads hooks from one folder only, so the installer
   points `core.hooksPath` at `shipyard-hooks` inside the Git folder, and the
   hooks there call yours. Level 0 and uninstall put the setting back. Git does
-  not copy hooks to a new clone: run the installer there too.
+  not copy hooks to a new clone: run the installer there too. Run it again after
+  you move the project folder, because until then Git finds no hooks at all.
+  `pre-commit install` and `lefthook install` refuse while `core.hooksPath` is set:
+  run `git config --unset core.hooksPath`, then theirs, then Shipyard's installer.
 - **A project that manages its own hooks** is left alone: `core.hooksPath` names
-  another folder, or there is a `.githooks` or `.husky`. Add these lines to them.
-  Doctor looks for the first and the last, in the hooks and in the `.sh` and
-  `.py` files that they name.
+  another folder, there is a `.githooks` or `.husky`, or simple-git-hooks has
+  settings. Add these lines to them. Doctor looks for the first and the last, in
+  the hooks and in the `.sh` and `.py` files that they name.
 
   ```sh
   python3 scripts/shipyard-gates.py commit || exit $?        # pre-commit
@@ -158,7 +161,9 @@ edit it, and leave it out of your formatter and linter.
 
 - **CI** is `.github/workflows/shipyard-gates.yml`. The installer writes it only
   when no workflow runs the script, and never changes it afterwards. Add what
-  your tests need. It is also what catches a commit made with `--no-verify`.
+  your tests need. It is also what catches a commit made with `--no-verify`. It
+  reads `.agents/config.toml` from the repository, so commit that file too, with
+  `git add -f` if Git ignores it.
 - **A push connects twice**, because the script asks the remote what it has. Git
   also keeps the connection open while the tests run, so keep `[gates] test_cmd`
   to a few minutes.
@@ -523,7 +528,7 @@ word prefix, not a letter — the prefixes actually emitted are:
 | `shoulder` | (opt-in only — flagged only once a project has enabled shoulder mode) the capture hook not wired into the authoring harness's native config, the delivery env or watcher unit/plist missing or stale, or a Linux watcher whose configured reviewer cannot be found on its process PATH; refresh generated wiring with `install.sh --wire-shoulder` |
 | `memory` | (opt-in only) invalid ledger/config, unavailable embedding backend, absent/stale/corrupt derived index for active rules, or a degraded/stale/invalid latest exact-diff receipt; fix with the emitted validate/query/review action |
 | `lifecycle` | a ticket sitting in a folder its own `Status:` line contradicts — delegated to `scripts/ticket-lifecycle.sh --check` (a flat project with no lifecycle layout is not a finding) |
-| `gate kit` | (level 1 and up) `scripts/shipyard-gates.py` is missing or differs from Shipyard's; Git does not use the installed hooks, or the project's own do not run the scan; no workflow runs the script |
+| `gate kit` | (level 1 and up) `scripts/shipyard-gates.py` is missing or differs from Shipyard's; Git does not use the installed hooks, or the project's own do not run the scan; no workflow runs the script; Git ignores `.agents/config.toml`, so CI has no settings |
 | `hygiene` | `CLAUDE.md` or `AGENTS.md` lacks the current worktree hygiene section (`agents/lib/hygiene-section.md`); a git worktree whose directory is gone, or whose branch is already in trunk and which has sat clean and untouched for a day; any leftover stash. Work in progress in the main tree is not a finding |
 | `principles` | (only with a level) the project's copy of the engineering principles is missing or differs from `agents/lib/principles-section.md`, there is no `CLAUDE.md`, or one of the files cannot be read |
 | `fence` | a `[build] forbidden_paths` or `in_scope_paths` pattern that names a place where git tracks no file, usually because the code moved. Patterns for files that may turn up anywhere (`*.db`) and paths git ignores are not judged |
