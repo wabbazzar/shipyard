@@ -19,6 +19,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QUARTET_DIR="${QUARTET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+export QUARTET_DIR   # the gate file's commands use it
 LOG_EVENT="$QUARTET_DIR/agents/lib/log_event.sh"
 
 export QUARTET_SOURCE="${QUARTET_SOURCE:-system}"

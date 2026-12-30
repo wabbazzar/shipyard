@@ -83,4 +83,4 @@ jobs:
           PLAYWRIGHT_MODULE_DIR: ${{ runner.temp }}/playwright/node_modules
         run: |
           bats tests/browser-kit.bats
-          bats -f 'rendered deck' tests/deck-render.bats
+          node scripts/check-deck-render.mjs

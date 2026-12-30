@@ -60,12 +60,13 @@ stated probe. Never wait for the scheduled cadence.
   errors, and zero request origins outside the loopback server. A plausible
   screenshot alone is not proof. Phone/PWA surfaces must include a mobile
   viewport; desktop-width "looks fine" is not evidence.
-- **Layout audit:** with the app running, run
-  `node "$QUARTET_DIR/kit/browser/layout-audit.mjs" --base http://127.0.0.1:<PORT> --routes /,/<route>`
-  on every route the ticket touches. It opens each one at phone and desktop
-  sizes and reports content off screen, covered or unreachable controls and
-  squashed icons. Exit 1 is a list of findings to fix. Exit 3 means it found no
-  browser: RED, never a pass. `--help` lists the rules and the settings file.
+- **Layout audit:** with the app running, run in the project's folder
+  `node "${QUARTET_DIR:-$(readlink -f .claude/skills/execute-ticket)/../..}/kit/browser/layout-audit.mjs" --base http://127.0.0.1:<PORT> --routes /,/<route>`
+  on every route the ticket touches; the part before `/kit` is the Shipyard
+  checkout. The audit opens each route at phone and desktop sizes and reports
+  content off screen, covered or unreachable controls and squashed icons.
+  Exit 1 is a list of findings to fix. Exit 3 means it found no browser: RED,
+  never a pass. `--help` lists the rules and the settings file.
   It measures boxes only, so it comes on top of the screenshots.
 - **Kill the proof browser and development server afterward and verify with
   `ps` that both are gone** (a forgotten browser can poll an endpoint for

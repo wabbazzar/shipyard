@@ -428,6 +428,11 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   grep -qE 'node-version: [0-9]+\.[0-9]+\.[0-9]+' <<<"$job"
   grep -qE 'playwright@[0-9]+\.[0-9]+\.[0-9]+' <<<"$job"
   grep -q '^ *bats tests/browser-kit.bats$' <<<"$job"
+  # It runs the deck's check itself, which fails the step when it finds no browser.
+  grep -q '^ *node scripts/check-deck-render.mjs$' <<<"$job"
+  cp scripts/check-deck-render.mjs "$BATS_TEST_TMPDIR"
+  run env -u NODE_PATH -u PLAYWRIGHT_MODULE_DIR node "$BATS_TEST_TMPDIR/check-deck-render.mjs"
+  [ "$status" -ne 0 ]
   # Run the command that picks the files for the other job.
   rest="$(sed -n 's/^ *run: bash scripts\/run-tests.sh $(\(ls -S tests.*\))$/\1/p' .github/workflows/checks.yml)"
   diff <( (bash -c "$rest"; echo tests/browser-kit.bats) | sort) <(ls tests/*.bats | sort)
@@ -440,7 +445,50 @@ fake_playwright() { # <node_modules folder> <what its launch says>
   for rule in $(node --input-type=module -e 'console.log(Object.keys((await import(process.argv[1])).RULES).join(" "))' "$KIT/audit.mjs") page-error failed-request redirect; do
     grep -q "^  $rule " <<<"$output"
   done
-  # The command an agent copies from the gate file must exist, and "no browser" must not read as a pass.
-  grep -q 'QUARTET_DIR/kit/browser/layout-audit.mjs' "$BATS_TEST_DIRNAME/../skills/gates.md.template"
+  # "No browser" must not read as a pass.
   tr '\n' ' ' <"$BATS_TEST_DIRNAME/../skills/gates.md.template" | grep -qE 'Exit 3[^.]*RED'
+}
+
+@test "the audit command in an installed gate file works as it stands" {
+  needs_browser
+  local browser_home="$HOME" command
+  load helpers
+  quartet_setup
+  quartet_memory_cache_setup
+  make_stub systemctl 0
+  P="$BATS_TEST_TMPDIR/project"
+  mkdir "$P"
+  echo '# Shop' >"$P/README.md"
+  _git_init_repo "$P"
+  run env -u QUARTET_DIR bash "$QUARTET_ROOT/install.sh" --project "$P" --level 1
+  [ "$status" -eq 0 ]
+  command="$(sed -n 's/^ *`\(node .*layout-audit.*\)`$/\1/p' "$P/.agents/gates.md" | sed "s/<PORT>/${BASE##*:}/; s/<route>/docs/")"
+  cd "$P"
+  # In a person's session nothing sets QUARTET_DIR. A crew's session has it, but its own checkout has no .claude/skills.
+  run env -u QUARTET_DIR HOME="$browser_home" bash -c "$command"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"0 findings in 12 page views"* ]]
+  rm -r .claude
+  run env QUARTET_DIR="$QUARTET_ROOT" HOME="$browser_home" bash -c "$command"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "the build and the release crew tell their session where the gate file's commands are" {
+  local crew
+  load helpers
+  quartet_setup
+  make_stub systemctl 0
+  make_stub gh 0
+  make_stub_script claude 'echo "${QUARTET_DIR:-unset}" >>"$SHIM_LOG/told"; printf "{}"'
+  for crew in "build can-merge-false.toml live" "release can-merge-true.toml daily"; do
+    # shellcheck disable=SC2086
+    set -- $crew
+    P="$(make_fixture_project "$1-told" "$2")"
+    run env -u QUARTET_DIR QUARTET_EVENTS_DIR="$EVENTS_DIR" bash "$QUARTET_ROOT/agents/$1/runner.sh" --project "$P" --mode "$3"
+    echo "$output"
+    [ "$(sort -u "$SHIM_LOG/told")" = "$QUARTET_ROOT" ]
+    rm "$SHIM_LOG/told"
+  done
 }

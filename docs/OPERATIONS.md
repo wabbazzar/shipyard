@@ -268,7 +268,8 @@ export default {
   list.
 
 No Shipyard job runs the audit by itself. The project's gate file tells the
-agents when to.
+agents when to. The installer never changes a gate file that exists, so add the
+"Layout audit" paragraph from `skills/gates.md.template` to an older one by hand.
 
 ## Notifications and environment variables
 
