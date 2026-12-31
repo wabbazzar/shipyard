@@ -7,11 +7,13 @@ site.py ROOT CONTROL PORTFILE [CERTIFICATE]
 With a certificate (its key in the same file) it speaks HTTPS and answers only when it is asked for
 localhost, in the handshake and in the Host header.
 CONTROL is read on every request. Empty means behave. Otherwise it is JSON:
-  {"path": "/sw.js", "mode": "stale" | "404" | "401" | "hang" | "no slash" | "fallback", "while": "<commit>"}
+  {"path": "/sw.js", "mode": "stale" | "404" | "401" | "hang" | "no slash" | "fallback" | "shell" |
+   "crumbs", "while": "<commit>"}
 A path that ends in * matches a prefix. With "while" the server misbehaves only
 when ROOT/version.json names that commit, so one release fails and another passes.
 "no slash" sends those who ask for a folder with a slash at the end to the address without it, "fallback" has a page
-for every address that it does not know. Requests that do not say what sends them are refused, as some servers do.
+for every address that it does not know, "shell" gives the first page although there is a file, and "crumbs" sends a
+file in small pieces, as they come over https. Requests that do not say what sends them are refused, as some servers do.
 """
 import json
 import mimetypes
@@ -45,6 +47,8 @@ def trouble(path):
 
 
 class Site(BaseHTTPRequestHandler):
+    crumbs = 0
+
     def do_GET(self):
         path = unquote(urlsplit(self.path).path)
         mode = trouble(path)
@@ -61,7 +65,8 @@ class Site(BaseHTTPRequestHandler):
             return self.answer(401, b"who are you?")
         if mode == "stale":
             return self.answer(200, b"bytes of an older release")
-        name = path.strip("/") or "index.html"
+        name = "index.html" if mode == "shell" else path.strip("/") or "index.html"
+        self.crumbs = 2048 if mode == "crumbs" else 0
         if mode == "no slash" and path != "/" and path.endswith("/"):
             return self.answer(301, b"")
         if (root / name).is_dir() and not path.endswith("/") and mode != "no slash":
@@ -79,6 +84,13 @@ class Site(BaseHTTPRequestHandler):
     def answer(self, status, body, kind=None):
         self.send_response(status)
         self.send_header("Content-Type", kind or "application/octet-stream")
+        if self.crumbs:
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for start in range(0, len(body), self.crumbs):
+                piece = body[start:start + self.crumbs]
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+            return self.wfile.write(b"0\r\n\r\n")
         self.send_header("Content-Length", str(len(body)))
         if status == 401:
             self.send_header("WWW-Authenticate", "Basic")

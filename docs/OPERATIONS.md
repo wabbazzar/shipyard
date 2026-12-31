@@ -379,16 +379,18 @@ live_404 = ["/.env"]
 | **`[deploy.verify]`** `hashed_dir` | `"_app/immutable"` | the build folder whose file names change with their content. A build that has no script or style there is refused. `""` when your build has no such folder |
 | `sw_files` | `[]` | service workers. They go out after the pages |
 | `allow_missing` | `[]` | scripts and styles that your pages load but the build does not have, such as `/stats/script.js` from another program, or that a script only shows as a code sample. `*` stands for any text. Any other missing one stops the deploy |
-| `smoke` | `true` | opens `live_paths` in Playwright's Chromium before publishing. Without a browser the deploy stops. Errors do not count when the pages that are live now have some too; you are told so. `false` skips this |
+| `smoke` | `true` | opens the pages in `live_paths` in Playwright's Chromium before publishing. Without a browser the deploy stops. Errors do not count when the pages that are live now have some too; you are told so. `false` skips this |
 | `smoke_cmd` | none | your own check instead. The new release is at `http://127.0.0.1:$DEPLOY_PORT` |
-| `live_paths` | `["/"]` | pages that the live site must answer with their own file or the first page |
+| `live_paths` | `["/"]` | what the live site must give besides scripts and styles. An address of a file in the build, such as a recording or a download, must give this file. Any other is a page, for which the first page will do too. Name one file of each kind that you publish, because web servers have rules for kinds of files. The build must have every address with a dot in its last part. Write them plainly: `/über uns`, not `/%C3%BCber%20uns` |
 | `live_404` | `[]` | addresses that must not be served, with everything below them. What is there is deleted. A build with a `.env` file or a `.git` folder is always refused |
 | **`[deploy.server]`** `paths`, `unit` | none | you are told to restart `unit` when a release changes a file in `paths` |
 
 The branch is the top-level `branch` of the config, or `main`. A setting that is
 not in this table is an error. Settings are read from the checkout, committed or
-not. The commands also get `CI=true`, `DEPLOY_SHA`, `DEPLOY_PREV_SHA` and
-`DEPLOY_OUT_DIR`.
+not. So a commit from somewhere else that changes them still goes out with the
+old ones. You are told then. Once the checkout has moved up to that commit,
+`--ref <sha>` publishes it again with its own. The commands also get `CI=true`,
+`DEPLOY_SHA`, `DEPLOY_PREV_SHA` and `DEPLOY_OUT_DIR`.
 
 ```bash
 deploy() { python3 <shipyard_dir>/kit/deploy/static-deploy.py --project <project_dir> "$@"; }
@@ -402,27 +404,41 @@ deploy --check      # is the newest commit live, or less than half an hour old?
 
 - **A commit that fails** is tried twice. Then it is on hold until there is a
   newer one, or `--retry`. You are told once for each step that fails, and once
-  if the second try works.
+  if the second try works. `failed.log`, next to the record, names the commit of
+  the last failed run and has what its commands printed.
 - **A run that is killed** while it publishes leaves a mixed site until the next
   run, at most a minute later. That run first puts the previous release back.
 - **What no deploy brought stays**, such as a `.htaccess` or an upload, and you
   are told of it once. If a release has a file of the same name, the old one is
-  kept and comes back with a rollback, even over a newer edit. So the first
-  deploy can be undone too. Two things do go: files at a `live_404` address, and
-  compressed copies (`.gz`, `.br`, `.zst`) of a release's files, which a web
-  server might send instead.
+  kept as long as that release is one of the last three, and comes back with a
+  rollback, even over a newer edit. So the first deploy can be undone too. Two
+  things do go: files at a `live_404` address, and compressed copies (`.gz`,
+  `.br`, `.zst`) of a release's files, which a web server might send instead.
 - **What a deploy brought goes** when a release no longer has it, unless somebody
   has changed the file since. Files in `hashed_dir` stay 14 days longer, because
   an open page may still ask for them. If a release has fewer of the others than
   the live one, by more than ten and more than 30%, none of them go: the build
   has probably lost some.
 - **Something in the way**, such as a link where the release has a folder, stops
-  a deploy or a rollback before it changes anything.
+  a deploy or a rollback before it changes anything. A rollback also stops at a
+  file of yours that it would replace, because nobody has a copy of it.
 - **Your checkout** moves up to the new commit after a deploy, because a server
   often runs from it. That needs the branch checked out and no work of yours in
   the way.
+- **A rollback** goes to the last release of another commit with other files,
+  `version.json` and source maps aside. If your builds contain the time, that may
+  look the same: run it again, or name a commit with `--ref`. Only the newest
+  commit is on hold then. The next one, even if it changes only a note, brings
+  back what you took out, so revert what was wrong first.
 - **A rollback is about files only.** It does not undo a change to a server or a
-  database, and a deploy never restarts anything.
+  database, and a deploy never restarts anything. The same goes for a database in
+  the visitor's browser: a page that asks IndexedDB for an older version than is
+  there gets an error.
+- **Browser caches:** unless your web server sends `Cache-Control`, a browser may
+  show its own copy of a file for a tenth of the file's age without asking. Every
+  release gives its files outside `hashed_dir` a new date, so that is at most a
+  tenth of the time since the release before. `Cache-Control: no-cache` for them
+  ends it.
 - **The record**, the log and the last three releases are in
   `~/.local/state/shipyard/deploy/<project>/`. `beside.txt` there names every
   file in the web root that is not from a deploy. The log shows what your

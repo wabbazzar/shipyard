@@ -170,9 +170,10 @@ copy of the runners.
 
 All crews use `--theme spacetime`, so `ls
 ~/.config/systemd/user/*-{mentat,helldiver,proctor,suk,chronicler}.timer` lists
-them. Shipyard itself is at level 4 and `quizly` at level 1, which has no crew;
-the other projects have no level yet. Config for each is
-`<project>/.agents/config.toml`.
+them. Shipyard itself is at level 4 and `quizly` at level 2: it has no crew, and
+`quizly-deploy.timer` looks for a new commit every minute and publishes it with
+`kit/deploy/static-deploy.py` from this checkout. The other projects have no
+level yet. Config for each is `<project>/.agents/config.toml`.
 
 Every unit is generated with the same env block pointing back at the ice repo:
 `QUARTET_NOTIFY_CMD=~/code/wabbazzar-ice/scripts/notify.sh`,

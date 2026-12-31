@@ -43,6 +43,7 @@ navigator.serviceWorker?.register('/service-worker.js').then((r) => r.addEventLi
     echo "self.word = '$word'" >build/service-worker.js
     echo "$word" >"build/only in $word.txt"
     echo "icon" >build/favicon.ico
+    echo "a download" >build/docs/tool.skill
     echo "built with $(cat node_modules/lock)" >build/docs/lock.txt
     echo "api=${PUBLIC_API:-none} secret=${SECRET_KEY:-none}" >build/docs/env.txt
     [ ! -e .gitmodules ] || cat articles/* photos/* >build/docs/parts.txt
@@ -53,7 +54,11 @@ navigator.serviceWorker?.register('/service-worker.js').then((r) => r.addEventLi
       done
     fi
     if [ -e odd-root ]; then for n in $(seq 14); do echo "// $word $n" >"build/chunk-$n-$word.js"; done; fi
+    [ ! -d public ] || cp -R public/. build/
     [ ! -e odd-never ] || echo "<script async src=\"$NEVER\"></script>" >>build/index.html
+    [ ! -e odd-long ] || head -c 20000000 /dev/zero >build/song.mp3
+    # A source map names the folder of the build, and that is another one each time.
+    [ ! -e odd-map ] || echo "$PWD" >build/docs/app.js.map
     [ ! -e odd-throw ] || echo "throw new Error('boom')" >>"$app/entry/app.$word.js"
     [ ! -e odd-missing-chunk ] || rm "$app/chunks/page.$word.js"
     [ ! -e odd-lost-file ] || echo "cache.addAll(['/_app/immutable/chunks/gone.js'])" >>build/service-worker.js

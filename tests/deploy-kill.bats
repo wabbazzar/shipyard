@@ -21,12 +21,16 @@ all_kill_points() { # <options of kill_points.py>
 }
 
 @test "killed at any step of a deploy, the next run leaves one complete release, and the owner hears of the restart" {
-  setting deploy.server paths '["server"]'
+  cp -r "$P/.agents" "$AUTHOR/"
+  commit A2
+  git -C "$P" clean -qfd .agents
+  git -C "$P" pull -q
   quick
+  setting deploy.server paths '["server"]' # not committed, which is one more thing to tell the owner
   mkdir "$AUTHOR/server"
   echo one >"$AUTHOR/server/api.py"
   commit B
-  all_kill_points --allow B --told "Now restart the server"
+  all_kill_points --allow B --told "Now restart the server" --told "went out with the"
 }
 
 @test "killed at any step of the first deploy, the next run leaves one complete release or an empty web root" {
@@ -47,6 +51,38 @@ all_kill_points() { # <options of kill_points.py>
   quick
   commit B
   all_kill_points --repair --until checkout --allow B
+}
+
+@test "a disk that is full for a moment at the end of a release costs nobody the only copy of a file" {
+  quick
+  mkdir "$WEB/levels"
+  echo "made by hand" >"$WEB/levels/mine.txt"
+  also levels/mine.txt "of a release" # which sets the other one aside
+  commit B
+  quick
+  note C # shows the same, so it takes the place of B and what B had set aside
+  run python3 "$FIX/kill_points.py" "$SCRIPT" "$BOX" "$P" "$WEB" "$URL" "$BUILDS" --full --from verify --allow C \
+    --holds "made by hand"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "killed at any step at the end of a release, the next run leaves what people have put there since" {
+  local own="_app/immutable/own.js.map"
+  quick
+  echo "an old one" >"$WEB/$own"
+  also "$own" "of a release"
+  commit B
+  quick
+  rm "$AUTHOR/public/$own"
+  note C # shows the same, and has the old one in its keeping now
+  quick
+  echo "a newer one" >"$WEB/$own"
+  note D
+  run python3 "$FIX/kill_points.py" "$SCRIPT" "$BOX" "$P" "$WEB" "$URL" "$BUILDS" --from verify --allow D \
+    --holds "a newer one"
+  echo "$output"
+  [ "$status" -eq 0 ]
 }
 
 @test "in random lives of a web root nothing that people put there is lost and no release leaves anything behind" {

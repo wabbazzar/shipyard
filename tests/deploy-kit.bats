@@ -32,7 +32,7 @@ teardown() { deploy_teardown; }
   echo "<!doctype html>old" >"$WEB/index.html"
   echo "// old" >"$WEB/_app/immutable/old.js"
   # A page is its own file, a folder with an index (which a web server asks for with a slash), or the first page.
-  setting deploy.verify live_paths '["/", "/about", "/help/", "/help", "/some/page"]'
+  setting deploy.verify live_paths '["/", "/about", "/help/", "/help", "/some/page", "/docs/tool.skill"]'
   deploy
   [ "$status" -eq 0 ]
   site_is A
@@ -146,6 +146,17 @@ assert "delete" not in steps[steps.index("ask", stamped):], steps
 PY
 }
 
+@test "files that a release leaves as they are get a new date too, because a browser goes by it" {
+  quick
+  echo "by hand" >"$WEB/mine.txt"
+  fixture_set_mtime_ago $((60 * 86400)) "$WEB"/{favicon.ico,mine.txt,_app/immutable/chunks/shared.js}
+  commit B
+  quick
+  [ -n "$(find "$WEB/favicon.ico" -mmin -5)" ]
+  # The name of a hashed file changes with its content, and the third one is not ours.
+  [ -z "$(find "$WEB"/{mine.txt,_app/immutable/chunks/shared.js} -mmin -5)" ]
+}
+
 @test "files that no release brought stay, and the owner hears of each place once" {
   mkdir -p "$WEB/.well-known" "$WEB/uploads"
   mkdir -m 000 "$WEB/private" # a folder that nobody here can read is not ours either
@@ -245,6 +256,7 @@ PY
   fixture_set_mtime_ago $((15 * 86400)) "$STATE"/past/*.json
   quick --rollback
   says "serves what was there before the first deploy"
+  says "would bring back what this takes out"
   diff -r "$BATS_TEST_TMPDIR/first" "$WEB"
   [ "$(find "$WEB" -perm 604)" = "$WEB/index.html" ]
 }
@@ -327,6 +339,24 @@ PY
   commit M odd-stats
   quick
   says "serves $(short M)"
+}
+
+@test "a file that live_paths names must be in the build, while a page may be one that only the app knows" {
+  setting deploy.verify live_paths '["/song.mp3", "/docs/v1.2", "/docs/v2.0", "/version.json", "/some/page"]'
+  also song.mp3 la
+  also docs/v1.2.html "<!doctype html>a page with a dot in its address"
+  also docs/v2.0/index.html "<!doctype html>a folder with a dot in its name"
+  commit B
+  quick
+  [ "$status" -eq 0 ]
+  site_is B
+  rm "$AUTHOR/public/song.mp3"
+  commit C
+  quick
+  [ "$status" -eq 1 ]
+  says "the build has no /song.mp3, which [deploy.verify] live_paths names. With a dot in its last part"
+  says "Log: $STATE/failed.log" # in which the build may say why
+  site_is B
 }
 
 @test "a build without a folder of hashed files goes out when hashed_dir is empty, and its old scripts go" {
@@ -413,6 +443,53 @@ SH
   site_is C
 }
 
+@test "the staged release gives a part of a file, which a player needs to jump within a recording" {
+  cat >"$BATS_TEST_TMPDIR/smoke.py" <<'PY'
+import sys, urllib.error, urllib.request
+for part in ("1-2", "4-4", "3-", "-2", "-9", "0-99", "5-", f"{10 ** 20}-", "2-1", "-", "0-1,3-4"):
+    try:
+        answer = urllib.request.urlopen(urllib.request.Request(sys.argv[1], headers={"Range": f"bytes={part}"}))
+    except urllib.error.HTTPError as error:
+        answer = error
+    print(part, answer.status, answer.headers["Content-Range"], answer.headers["Content-Length"], answer.read())
+try:
+    urllib.request.urlopen(urllib.request.Request(sys.argv[1] + ".mp3", headers={"Range": "bytes=0-"}))
+except urllib.error.HTTPError as error:
+    print("no such file", error.status)
+PY
+  setting deploy.verify smoke_cmd \
+    "'python3 \"$BATS_TEST_TMPDIR/smoke.py\" http://127.0.0.1:\$DEPLOY_PORT/favicon.ico >\"$BATS_TEST_TMPDIR/parts\"'"
+  quick
+  site_is A
+  [[ "$output" != *Traceback* ]]
+  diff - "$BATS_TEST_TMPDIR/parts" <<'TXT'
+1-2 206 bytes 1-2/5 2 b'co'
+4-4 206 bytes 4-4/5 1 b'\n'
+3- 206 bytes 3-4/5 2 b'n\n'
+-2 206 bytes 3-4/5 2 b'n\n'
+-9 206 bytes 0-4/5 5 b'icon\n'
+0-99 206 bytes 0-4/5 5 b'icon\n'
+5- 416 bytes */5 0 b''
+100000000000000000000- 416 bytes */5 0 b''
+2-1 200 None 5 b'icon\n'
+- 200 None 5 b'icon\n'
+0-1,3-4 200 None 5 b'icon\n'
+no such file 404
+TXT
+  # A player that has enough hangs up, which is no error to report.
+  cat >"$BATS_TEST_TMPDIR/smoke.py" <<'PY'
+import socket, sys
+for part in (b"", b"Range: bytes=0-\r\n"):
+    with socket.create_connection(("127.0.0.1", int(sys.argv[1].split(":")[2].split("/")[0]))) as player:
+        player.sendall(b"GET /song.mp3 HTTP/1.1\r\nHost: x\r\n" + part + b"\r\n")
+        assert b" 20" in player.recv(20)
+PY
+  commit B odd-long
+  quick
+  [ "$status" -eq 0 ]
+  [[ "$output" != *Traceback* ]]
+}
+
 @test "no browser and no smoke_cmd: refused until the config says smoke = false" {
   setting deploy.verify smoke true
   make_stub_script node 'if [ "$1" = --version ]; then echo v20.1.0; else exit 3; fi'
@@ -487,6 +564,11 @@ rolls_back() { # <what the server does while B is live>
   rolls_back '{path: "/about", mode: "404"}'
 }
 
+@test "a live site that serves something else gets the previous release back: the first page in place of a file" {
+  setting deploy.verify live_paths '["/docs/tool.skill"]' # as from a web server with a list of the kinds it knows
+  rolls_back '{path: "/docs/tool.skill", mode: "shell"}'
+}
+
 @test "a live site that serves something else gets the previous release back: no answer at all" {
   rolls_back '{path: "/", mode: "hang"}'
 }
@@ -512,7 +594,20 @@ rolls_back() { # <what the server does while B is live>
   commit B
   quick
   [ "$status" -eq 0 ]
+  misbehave '{"path": "/about", "mode": "shell"}' # which then shows this page
+  commit C
+  quick
+  [ "$status" -eq 0 ]
   misbehave ""
+  site_is C
+}
+
+@test "a long recording in live_paths is no trouble, in however small pieces it comes" {
+  setting deploy.verify live_paths '["/song.mp3"]'
+  misbehave '{"path": "/song.mp3", "mode": "crumbs"}'
+  commit B odd-long
+  quick
+  [ "$status" -eq 0 ]
   site_is B
 }
 
@@ -554,16 +649,15 @@ rolls_back() { # <what the server does while B is live>
 @test "a release that nobody can confirm does not stop a newer commit or --retry" {
   quick
   commit B
-  misbehave '{"path": "/_app/immutable/entry/app.A.js", "mode": "404"}'
-  setting deploy.verify live_paths '["/", "/nope.txt"]' # so B fails, and A cannot be confirmed any more
+  misbehave '{"path": "/_app/immutable/entry/*", "mode": "404"}' # so B fails, and A cannot be confirmed any more
   quick --timer
   [ "$status" -eq 1 ]
   says "may be broken"
   quick --timer
   [ "$status" -eq 1 ]
-  says "/nope.txt" # the reason, not a guess that the run was stopped
+  says "app.B.js" # the reason, not a guess that the run was stopped
   [ "$(runs_of 'run build')" -eq 2 ] # B was tried and is not to blame, so it is not built again and again
-  setting deploy.verify live_paths '["/"]'
+  misbehave '{"path": "/_app/immutable/entry/app.A.js", "mode": "404"}'
   quick --retry
   [ "$status" -eq 0 ]
   site_is B
@@ -651,7 +745,7 @@ rolls_back() { # <what the server does while B is live>
   [ "$status" -eq 1 ]
   [ "$(notified)" -eq 1 ]
   notify_log | grep -q "expected B to pass"
-  notify_log | grep -q "Log: $STATE/deploy.log"
+  notify_log | grep -q "Log: $STATE/failed.log"
   quick --timer
   [ "$status" -eq 1 ]
   for _ in 1 2 3; do
@@ -671,6 +765,39 @@ rolls_back() { # <what the server does while B is live>
   commit C
   quick --timer
   site_is C
+}
+
+@test "what the commands of a failed run printed is still there after the next one" {
+  quick
+  setting deploy.build test_cmd "'echo \"the whole story of \$DEPLOY_SHA\"; test -e \"$BATS_TEST_TMPDIR/fine\"'"
+  commit B
+  quick --timer
+  [ "$status" -eq 1 ]
+  notify_log | grep -q "Log: $STATE/failed.log"
+  touch "$BATS_TEST_TMPDIR/fine"
+  quick --timer
+  site_is B
+  grep -q "the whole story of $(sha B)" "$STATE/failed.log"
+  [[ "$(head -1 "$STATE/failed.log")" == "$(sha B) of box, "* ]]
+  commit C
+  rm "$BATS_TEST_TMPDIR/fine"
+  quick --dry-run # which records nothing
+  [ "$status" -eq 1 ]
+  says "Log: $STATE/deploy.log"
+  ! grep -q "$(sha C)" "$STATE/failed.log" || false
+  touch "$BATS_TEST_TMPDIR/fine"
+  misbehave '{"path": "/_app/immutable/entry/*", "mode": "404"}'
+  quick --timer
+  says "may be broken"
+  grep -q "the whole story of $(sha C)" "$STATE/failed.log"
+  misbehave ""
+  # Where no copy can be made, the message still comes, and names what there is.
+  rm "$BATS_TEST_TMPDIR/fine" "$STATE/failed.log"
+  mkdir "$STATE/failed.log"
+  commit D
+  quick --timer
+  notify_log | grep -q "Log: $STATE/deploy.log"
+  [ ! -e "$STATE/failed.log" ]
 }
 
 @test "a message that could not be sent waits for the next run" {
@@ -771,8 +898,16 @@ slow_run() { # start a run in the background; returns when its tests are running
   [ "$status" -eq 0 ]
   [ "$(notified)" -eq 1 ]
   notify_log | grep -q "stopped during its test step"
+  notify_log | grep -q "Log: $STATE/failed.log"
   site_is A
   nothing_left_behind
+  commit C slow-test
+  slow_run
+  kill -9 "$RUN_PID" "$(cat "$NPM_LOG.slow")"
+  wait "$RUN_PID" 2>/dev/null || true
+  quick --ref "$(sha A)"
+  says "$(short C) of box is not live. The last run stopped during its test step"
+  [[ "$output" != *"once more"* ]] # because it is on hold now
 }
 
 @test "a stop request during the tests ends them, clears up and leaves the site alone" {
@@ -982,6 +1117,7 @@ slow_run() { # start a run in the background; returns when its tests are running
   quick --rollback
   [ "$status" -eq 1 ]
   says "may be broken"
+  says "would bring back what this takes out"
   commit C
   quick --timer
   [ "$status" -eq 1 ]
@@ -1010,7 +1146,54 @@ slow_run() { # start a run in the background; returns when its tests are running
   site_is A
   quick --rollback
   site_is B
+  [[ "$output" != *"next commit"* ]] # it would bring nothing back: B is the newest one
   quick --rollback
+  site_is A
+}
+
+@test "--rollback goes past releases that show the same, as after commits that only change a note" {
+  quick
+  commit B odd-map
+  quick
+  for number in one two three; do
+    note "note $number"
+    quick --timer
+    [ "$status" -eq 0 ]
+  done
+  [ "$(marker)" = "$(sha "note three")" ]
+  quick --rollback
+  [ "$status" -eq 0 ]
+  site_is A
+  says "would bring back what this takes out"
+  # Only the maps of scripts and styles count for nothing.
+  also levels/one.map "a good level"
+  commit C
+  quick
+  also levels/one.map "a broken level"
+  note "another level"
+  quick
+  [ "$(cat "$WEB/levels/one.map")" = "a broken level" ]
+  quick --rollback
+  site_is C
+}
+
+@test "--rollback after a run that was killed while it published leaves the release before it" {
+  quick
+  commit B
+  misbehave "$(jq -cn --arg b "$(sha B)" '{path: "/version.json", mode: "hang", while: $b}')"
+  python3 "$FIX/drive.py" "$SCRIPT" --project "$P" --timer >/dev/null 2>&1 3>&- &
+  for _ in $(seq 1200); do grep -q "$(sha B)" "$WEB/version.json" && break; sleep 0.05; done
+  kill -9 $!
+  wait $! || true
+  misbehave ""
+  quick --rollback
+  [ "$status" -eq 0 ]
+  site_is A
+  says "would bring back what this takes out"
+  notify_log | grep -q "stopped during its verify step"
+  [[ "$(notify_log)" != *"once more"* ]] # because it is on hold now
+  quick --timer
+  quiet
   site_is A
 }
 
@@ -1024,6 +1207,9 @@ slow_run() { # start a run in the background; returns when its tests are running
   quick --ref "$(sha B)"
   site_is B
   gzip -k "$WEB/only in B.txt"
+  note "only a note"
+  quick
+  gzip -k "$WEB/only in B.txt"
   quick --rollback
   site_is A
   [ ! -e "$WEB/only in B.txt.gz" ]
@@ -1032,6 +1218,11 @@ slow_run() { # start a run in the background; returns when its tests are running
   quick
   site_is C
   [ ! -e "$WEB/only in A.txt.gz" ]
+  # The first version of this script did set such a copy aside.
+  gzip -c "$WEB/index.html" >"$(ls -d "$STATE"/releases/*"$(short C)"*/before)/index.html.gz"
+  quick --rollback
+  site_is A
+  [ ! -e "$WEB/index.html.gz" ]
 }
 
 @test "a rollback that cannot work stops before it touches the site" {
@@ -1051,6 +1242,71 @@ slow_run() { # start a run in the background; returns when its tests are running
   says "damaged"
   site_is B
   [ "$(state .pending)" = null ]
+}
+
+@test "a rollback stops where the older release has a file that somebody has put there since, as nobody has a copy" {
+  also prices.txt "of B"
+  commit B
+  quick
+  rm "$AUTHOR/public/prices.txt"
+  commit C
+  quick
+  echo "by hand" >"$WEB/prices.txt"
+  commit D
+  quick
+  quick --rollback # C has no such file, so nothing happens to it
+  [ "$status" -eq 0 ]
+  quick --rollback
+  [ "$status" -eq 1 ]
+  says "Nothing was changed: $WEB/prices.txt is not from a deploy"
+  [ "$(cat "$WEB/prices.txt")" = "by hand" ]
+  [ "$(jq -r .commit "$WEB/version.json")" = "$(sha C)" ]
+  [ "$(state .pending)" = null ]
+  ln -sf /nowhere "$WEB/prices.txt"
+  quick --rollback
+  [ "$status" -eq 1 ]
+  says "$WEB/prices.txt is not from a deploy"
+  rm "$WEB/prices.txt"
+  quick --rollback
+  site_is B
+}
+
+@test "a release that shows the same takes over what the one before it had set aside, and the older copy counts" {
+  quick
+  mkdir "$WEB/notes"
+  echo first >"$WEB/notes/own.js.map"
+  also notes/own.js.map "of a release"
+  commit B
+  quick
+  rm "$AUTHOR/public/notes/own.js.map"
+  note C
+  quick
+  mkdir -p "$WEB/notes"
+  echo second | tee "$WEB/notes/own.js.map" >"$WEB/notes/other.js.map"
+  also notes/own.js.map "of a release"
+  also notes/other.js.map "of a release"
+  note D
+  quick
+  quick --rollback
+  [ "$(jq -r .commit "$WEB/version.json")" = "$(sha A)" ]
+  [ "$(cat "$WEB/notes/own.js.map" "$WEB/notes/other.js.map")" = "$(printf 'first\nsecond')" ]
+}
+
+@test "a file that is renamed from Logo to logo stays on a disk that does not tell them apart" {
+  also img/Logo.png picture
+  commit B
+  quick
+  ln "$WEB/img/Logo.png" "$WEB/img/logo.png" # as if both names were one file
+  rm "$AUTHOR/public/img/Logo.png"
+  also img/logo.png picture
+  commit C
+  quick
+  [ "$(cat "$WEB/img/Logo.png")" = picture ]
+  [ "$(notified)" -eq 0 ] # nor is anybody told to delete it
+  rm "$AUTHOR/public/img/logo.png"
+  commit D
+  quick
+  [ ! -e "$WEB/img/logo.png" ]
 }
 
 @test "a damaged record or live copy is reported with what to do, and nothing is guessed" {
@@ -1137,6 +1393,12 @@ slow_run() { # start a run in the background; returns when its tests are running
   [[ "$output" != *"once more"* && "$output" != *"--retry"* ]]
   setting deploy.build test_cmd '"npm test"'
   quick --retry
+  site_is C
+  setting deploy.build test_cmd '"false"'
+  quick --ref "$(sha C)"
+  [ "$status" -eq 1 ]
+  says "$(short C) of box is live, but the run failed. The test step failed"
+  [[ "$output" != *"once more"* ]]
   site_is C
 }
 
@@ -1346,6 +1608,54 @@ slow_run() { # start a run in the background; returns when its tests are running
   quick --ref "$(sha A2)" # an older commit has older settings
   says "The test step failed"
   [[ "$output" != *"settings differ"* ]]
+}
+
+@test "a commit that goes live with other [deploy] settings than its own says so once" {
+  cp -r "$P/.agents" "$AUTHOR/"
+  commit A2
+  git -C "$P" clean -qfd .agents
+  git -C "$P" pull -q
+  quick
+  setting deploy.build test_cmd '"true"' # tried out in the checkout, and forgotten
+  for word in B C; do
+    commit "$word" fail-test
+    quick --timer
+    site_is "$word"
+    [ "$(notified)" -eq 1 ]
+  done
+  notify_log | grep -q "$(short B) is live, but went out with the \[deploy\] settings in $P/.agents/config.toml"
+  notify_log | grep -q "bring it up to date, then publish it again: --ref $(short B)"
+  setting deploy.build test_cmd '"echo tried out"' # which is news again
+  commit C2 fail-test
+  quick --timer
+  site_is C2
+  [ "$(notified)" -eq 2 ]
+  fixture_replace_in_place "$AUTHOR/.agents/config.toml" '^smoke = false$' 'smoke = false\nlive_404 = ["/old"]'
+  commit D
+  quick --timer # git leaves the file alone, because it has a change of the owner's
+  site_is D
+  [ "$(notified)" -eq 3 ]
+  git -C "$P" checkout -q .agents/config.toml
+  git -C "$P" pull -q
+  commit E
+  quick --timer
+  site_is E
+  [ "$(notified)" -eq 3 ]
+  # A commit goes out before the checkout, which has the settings that count, moves up to it.
+  fixture_replace_in_place "$AUTHOR/.agents/config.toml" '^smoke = false$' 'smoke = false\nlive_paths = ["/about"]'
+  commit F
+  quick --timer
+  site_is F
+  grep -q live_paths "$P/.agents/config.toml"
+  [ "$(notified)" -eq 4 ]
+  notify_log | tail -1 | grep -q "$(short F) is live, but went out with the \[deploy\] settings from before it"
+  notify_log | tail -1 | grep -q "publish it again with them, if nothing newer is live: --ref $(short F)"
+  quick --ref "$(short F)"
+  [ "$status" -eq 0 ]
+  says "$URL serves $(short F)"
+  quick --ref "$(sha A2)" # an older commit has older settings
+  site_is A2
+  [ "$(notified)" -eq 4 ]
 }
 
 @test "settings that cannot work are refused with exit 2 and reported once" {

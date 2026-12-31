@@ -62,20 +62,33 @@ stop_site() {
 # commit <word> [file...]: a commit pushed to main from somewhere else. Its build
 # carries the word; the files (see the npm stub) are created in it.
 commit() {
-  local word="$1" file clean="$BATS_TEST_TMPDIR/clean"
+  local word="$1" file
   shift
   git -C "$AUTHOR" rm -q --ignore-unmatch 'fail-*' 'odd-*' 'slow-*' >/dev/null
   echo "$word" >"$AUTHOR/release"
   for file in "$@"; do echo yes >"$AUTHOR/$file"; done
+  send "$word"
+}
+# note <word>: a commit that changes only a note, and on the site nothing but what `also` did.
+note() {
+  echo "$1" >"$AUTHOR/NOTES.md"
+  send "$1"
+}
+# also <file> <text>: from the next commit on, the site has this file too.
+also() {
+  mkdir -p "$(dirname "$AUTHOR/public/$1")"
+  echo "$2" >"$AUTHOR/public/$1"
+}
+send() { # <word>: commit and push, and keep what a clean build of it gives, to compare the site with
+  local word="$1" file clean="$BATS_TEST_TMPDIR/clean"
   git -C "$AUTHOR" add -A
   git -C "$AUTHOR" commit -q -m "$word"
   git -C "$AUTHOR" push -q -f origin HEAD:main
   sha "$word" >"$BUILDS/$word.commit"
-  # What a clean build of this release gives, to compare the site with.
   rm -rf "$clean"
   mkdir "$clean"
-  for file in release package-lock.json odd-base odd-never odd-root odd-songs; do
-    [ ! -e "$AUTHOR/$file" ] || cp "$AUTHOR/$file" "$clean/"
+  for file in release package-lock.json public odd-base odd-long odd-never odd-root odd-songs; do
+    [ ! -e "$AUTHOR/$file" ] || cp -R "$AUTHOR/$file" "$clean/"
   done
   (cd "$clean" && NPM_LOG=/dev/null "$FIX/npm" ci && NPM_LOG=/dev/null "$FIX/npm" run build)
   mv "$clean/build" "$BUILDS/$word"

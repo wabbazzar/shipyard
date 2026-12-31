@@ -82,6 +82,8 @@ ASSET = r"[^\"'`\s()<>?#]+\.(?:m?js|css)(?![\w.-])"
 IMPORTS = re.compile(rf"\b(?:from|import)\s*\(?\s*[\"'`]({ASSET})")
 VITE_LISTS = re.compile(r"__vite__mapDeps=[^\[]*\[([^\]]*)\]")
 CODE = (".js", ".mjs", ".css")
+MAPS = tuple(f"{kind}.map" for kind in CODE)
+PAGES = (".html", ".htm")
 PRIVATE = re.compile(r"(^|/)(\.env(\.[^/]+)?|\.git/.+)$")  # never part of a site
 
 SMOKE = r"""
@@ -233,6 +235,12 @@ def listing(root, strict=True):
     return found
 
 
+def same_file(one, other):
+    with contextlib.suppress(OSError):
+        return os.path.samefile(one, other)
+    return False
+
+
 def in_the_way(names, files):
     """Those names that are a file where these files need a folder, or lie in a folder where they need a file."""
     folders = {str(folder) for name in files for folder in Path(name).parents}
@@ -269,8 +277,46 @@ def squeezed(name):
     return stem if kind in PACKED else ""
 
 
+def shown(files):
+    """Those files of a release that a visitor can tell from others: not the stamp, and not the source maps, which name
+    the folder of the build."""
+    return {name: digest for name, digest in files.items() if name != STAMP and not name.endswith(MAPS)}
+
+
+def meant(address, there):
+    """The file that an address in live_paths means: the one of that name, with .html, or the first page of that folder,
+    whichever is `there`. Else the first page of the site, or "" when a dot in the last part promises a file."""
+    plain = address.strip("/")
+    for name in (plain, plain + ".html", os.path.join(plain, SHELL)):
+        if there(name):
+            return name
+    return "" if "." in os.path.basename(plain) else SHELL
+
+
 class Preview(http.server.SimpleHTTPRequestHandler):
     """Serves a staged release the way single-page apps are served: its files, and the shell for page addresses."""
+
+    def do_GET(self):
+        """A player asks for a part of a recording to jump within it, and hangs up when it has enough."""
+        path, part = self.translate_path(self.path), re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        first, last = part.groups() if part and os.path.isfile(path) else ("", "")
+        with contextlib.suppress(ConnectionError):
+            if not first and not last or first and last and int(first) > int(last):
+                return super().do_GET()
+            with open(path, "rb") as file:
+                size = os.fstat(file.fileno()).st_size
+                start = int(first) if first else max(0, size - int(last))
+                end = min(int(last), size - 1) if first and last else size - 1
+                there = start <= end
+                self.send_response(206 if there else 416)
+                self.send_header("Content-Type", self.guess_type(path))
+                self.send_header("Content-Range", f"bytes {f'{start}-{end}' if there else '*'}/{size}")
+                self.send_header("Content-Length", str(end - start + 1 if there else 0))
+                self.end_headers()
+                file.seek(min(start, size))
+                while start <= end and (block := file.read(min(1 << 16, end - start + 1))):
+                    self.wfile.write(block)
+                    start += len(block)
 
     def translate_path(self, path):
         plain = super().translate_path(path).rstrip("/")
@@ -540,11 +586,15 @@ class Site:
                 self.state["unsent"].remove(message)
                 self.save()
 
-    def notify(self, level, words):
+    def queue(self, level, words):
+        """Note this for the owner. It goes out after the next write of the record."""
         say(words)
+        if self.tells and not self.args.dry_run:
+            self.state["unsent"] = [*self.state["unsent"], [level, words]][-20:]
+
+    def notify(self, level, words):
+        self.queue(level, words)
         if not self.args.dry_run:
-            if self.tells:
-                self.state["unsent"] = [*self.state["unsent"], [level, words]][-20:]
             self.save()
             self.send_all()
 
@@ -578,9 +628,10 @@ class Site:
         facts = (facts or words) if words else ""
         if self.state["told"].get(about, "") != facts:
             self.state["told"].pop(about, None)
-            self.save()
             if words:
                 self.tell_once(about, "actionable", words, facts)
+            else:
+                self.save()
 
     def step(self, name):
         say(f"[{name}]")
@@ -772,6 +823,10 @@ class Site:
         if self.conf.hashed_dir and not any(self.hashed(name) and name.endswith(CODE) for name in files):
             raise Failed(f"the build has no script or style in {self.conf.hashed_dir}. Is [deploy.verify] hashed_dir "
                          "the folder with the hashed files?")
+        for address in self.conf.live_paths:
+            if not meant(address, {*files, STAMP}.__contains__):
+                raise Failed(f"the build has no {address}, which [deploy.verify] live_paths names. With a dot in its "
+                             "last part it must be a file or a page of the build")
         allowed = self.conf.allow_missing
         missing = [f"/{name}" for name in self.missing_files(out, files)
                    if not any(fnmatch.fnmatchcase(name, pattern.replace("[", "[[]")) for pattern in allowed)]
@@ -845,11 +900,20 @@ class Site:
         if blocked:
             raise Failed(f"{self.webroot / min(blocked)} is in the way of this release, and nothing could put it back "
                          "after a rollback. Move it away first")
+        for name in self.theirs({name: True for name in replaced if squeezed(name) not in earlier}):
+            (before / name).parent.mkdir(parents=True, exist_ok=True)
+            copy_file(self.webroot / name, before / name)
+
+    def theirs(self, names):
+        """Which of these {name in the web root: is it a plain file} are not from an earlier release?"""
         gone = {file for names in self.gone().values() for file in names.items()}
-        for name in replaced:
-            if (name, checksum(self.webroot / name)) not in gone:  # else it is from an earlier release
-                (before / name).parent.mkdir(parents=True, exist_ok=True)
-                copy_file(self.webroot / name, before / name)
+        return [name for name, plain in names.items() if not plain or (name, checksum(self.webroot / name)) not in gone]
+
+    def aside(self, release, back_to=""):
+        """The folder with what this release has taken the place of. If finish() has joined it with that of the release
+        before, whose id is in the folder's name, that counts from the moment in which the record drops the other."""
+        joined = [folder for folder in (self.releases / release).glob("before.*") if folder.suffix != f".{back_to}"]
+        return joined[0] if joined else self.releases / release / "before"
 
     def manifest(self, release):
         """{file: sha256} of a kept release, without anything that must never be served."""
@@ -864,7 +928,7 @@ class Site:
     def copies(self, release, undone=""):
         """{file: (its kept copy, sha256)} of a release, and of what the undone one had taken the place of. Not of
         compressed copies of its files: they may be from another time."""
-        before, files = self.releases / undone / "before", self.releases / release / "files"
+        before, files = self.aside(undone, back_to=release), self.releases / release / "files"
         found = {name: (files / name, digest) for name, digest in self.manifest(release).items()}
         aside = {name for name in (listing(before) if undone else ())
                  if name not in found and squeezed(name) not in found and not self.forbidden(name)}
@@ -890,11 +954,14 @@ class Site:
                     "[deploy.verify] smoke_cmd, or set smoke = false." or "")
 
     def open_pages(self, files):
-        """Open live_paths of these files in a real browser. (0 fine, 1 trouble or 3 no browser; what it said)"""
+        """Open the pages in live_paths of these files in a real browser. (0 fine, 1 trouble or 3 no browser; what it
+        said)"""
+        pages = [address for address in self.conf.live_paths
+                 if meant(address, lambda name: (files / name).is_file()).endswith(PAGES)]
         places = [str(self.tree), str(self.project), self.env.get("PLAYWRIGHT_MODULE_DIR", "")]  # and NODE_PATH
         with preview(files) as port:
             return self.command("(built-in smoke check)", "node", "-e", SMOKE, "--", f"http://127.0.0.1:{port}",
-                                str(self.dir / "smoke.png"), json.dumps(self.conf.live_paths), *filter(None, places))
+                                str(self.dir / "smoke.png"), json.dumps(pages or ["/"]), *filter(None, places))
 
     # --- the live site -----------------------------------------------------
 
@@ -911,7 +978,7 @@ class Site:
                 connection.sock = context.wrap_socket(connection.sock, server_hostname=url.hostname)
             connection.request("GET", quote(address, errors="surrogateescape"),
                                headers={"Host": url.netloc, "User-Agent": "shipyard-deploy"})
-            answer, body = connection.getresponse(), b""
+            answer, body = connection.getresponse(), bytearray()  # bytes would be copied for each small block
             while block := answer.read1(1 << 20):
                 body += block
                 if time.monotonic() > end:
@@ -953,7 +1020,7 @@ class Site:
         pages = [address for address in dict.fromkeys(["/", *(self.conf.live_paths if new else [])]) if SHELL in files]
         for address in pages:
             page = address.strip("/")
-            names = (page, page + ".html", os.path.join(page, SHELL), SHELL)
+            names = (page,) if page in files else (page + ".html", os.path.join(page, SHELL), SHELL)
             wanted.append((address, {files[name] for name in names if name in files}))
         wanted += [("/" + name, {files[name]}) for name in sorted(files) if name.endswith(CODE)]
         end = time.monotonic() + LOOK_LIMIT
@@ -1024,12 +1091,19 @@ class Site:
             moves.append((copy, target))
         return moves
 
+    def besides(self, files):
+        """What else is in the web root. Not one of these files under its older name, which is there too on a disk that
+        does not tell upper from lower case."""
+        spelled = {name.casefold(): name for name in files}
+        return [name for name in listing(self.webroot, strict=False) if name not in files
+                and not same_file(self.webroot / name, self.webroot / spelled.get(name.casefold(), ""))]
+
     def surplus(self, wanted, brought):
         """What has to go when these files are live: others that a release `brought` and nobody has changed since, what
         must never be served, and compressed copies of all these files, which a web server might send instead.
         Everything else is not ours."""
-        return [name for name in listing(self.webroot, strict=False) if name not in wanted
-                and (name in brought and not self.hashed(name) and self.holds(name, brought[name])
+        return [name for name in self.besides(wanted)
+                if (name in brought and not self.hashed(name) and self.holds(name, brought[name])
                      or squeezed(name) in brought or squeezed(name) in wanted or self.forbidden(name))]
 
     def switch(self, moves, surplus):
@@ -1059,6 +1133,15 @@ class Site:
                         os.rmdir(folder)
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+
+    def renew(self, files):
+        """Give the files that stayed a new date too, as a copy of the whole build would. Unless the web server says
+        otherwise, a browser takes its own copy for a tenth of a file's age without asking, so it would miss the next
+        change of an old file for days. The name of a hashed file changes instead."""
+        for name in files:
+            if not self.hashed(name):
+                with contextlib.suppress(OSError):  # somebody else's file, which has the right content all the same
+                    os.utime(self.webroot / name)
 
     def undo(self, release):
         """Take a release out of the web root again: back come the files of the live one, and those that nobody had
@@ -1091,6 +1174,7 @@ class Site:
         lost = before - now > max(10, 0.3 * before)  # So many fewer? Then the build has more likely lost them.
         try:
             self.switch(moves, self.surplus(new, {} if lost else live))
+            self.renew(new)
             self.step("verify")
             problem = self.verify(new, new=True)
         except OSError as error:
@@ -1099,7 +1183,7 @@ class Site:
             self.put_back(problem)
             raise Failed(f"{problem}. The site serves {self.serving()} again, and that is confirmed",
                          status="rolled_back")
-        self.finish(release)
+        self.finish(release, same=shown(live) == shown(new))
 
     def put_back(self, problem):
         """Undo the release that the journal names, and confirm the one before it."""
@@ -1132,21 +1216,23 @@ class Site:
         self.save()
         self.settle()
 
-    def finish(self, release):
+    def finish(self, release, same):
         """The new release is live and confirmed. One write to the record makes that official."""
         before, releases, live, back = self.baseline(), self.state["releases"], self.live(), ()
         if not releases:
             self.state["marker"] = self.marked()  # an older deployer's
         kept = [*releases, release][-KEEP_RELEASES:]
-        if live["commit"] == self.commit:
-            # The same commit once more. It takes the place of its release, because --rollback must reach another
-            # commit, and inherits what that one had set aside. As links, which fit on a full disk. The older copy wins.
-            kept = [*releases[:-1], release]
-            old, new = (self.releases / one["id"] / "before" for one in (live, release))
-            with contextlib.suppress(OSError):  # a file cannot go where a folder is
-                shutil.copytree(old, new, dirs_exist_ok=True,
-                                copy_function=lambda old, new: Path(new).unlink(True) or os.link(old, new))
-            back = listing(new, strict=False)
+        if same or live["commit"] == self.commit:
+            # The same commit once more, or one that shows visitors the same. It takes the place of that release,
+            # because --rollback must reach another site, and inherits what that one had set aside. As links, which need
+            # little room. The older copy wins. Where a file cannot go because of a folder or a full disk, both stay.
+            folder = self.releases / release["id"]
+            with contextlib.suppress(OSError):
+                for one in (folder / "before", self.aside(live["id"])):
+                    shutil.copytree(one, folder / "joining", dirs_exist_ok=True,
+                                    copy_function=lambda old, new: Path(new).unlink(True) or os.link(old, new))
+                joined = (folder / "joining").rename(folder / f"before.{live['id']}")
+                kept, back = [*releases[:-1], release], listing(joined, strict=False)
         for one in releases:
             if one not in kept:
                 with contextlib.suppress(OSError):  # a damaged copy matters only to those who want it back
@@ -1204,8 +1290,7 @@ class Site:
                         with contextlib.suppress(OSError):
                             (self.webroot / one).unlink()
             file.unlink()
-        beside = sorted(name for name in listing(self.webroot, strict=False)
-                        if releases and name not in ours and not name.startswith(HOLDING))
+        beside = sorted(name for name in self.besides(ours) if releases and not name.startswith(HOLDING))
         (self.dir / "beside.txt").write_text("".join(f"{name}\n" for name in beside), errors="surrogateescape")
         # Old scripts need nothing, so they are only in the list. The owner hears of each other place once, by its new
         # files.
@@ -1248,6 +1333,7 @@ class Site:
         except Broken as error:
             tried, self.state["running"] = self.state["running"], None
             if tried:  # one more commit that did not work is news
+                self.keep_log()
                 self.state["tries"].setdefault(tried, {"step": "publish"})["reason"] = str(error)
                 self.state["told"].pop("broken", "")
                 self.state["told"][f"{tried} broken"] = "yes"
@@ -1326,12 +1412,12 @@ class Site:
         if self.args.ref is None:
             tries = self.state["tries"] = {commit: tries.get(commit, {})}  # older commits do not matter any more
         attempt = tries.setdefault(commit, {})
-        attempt.update(count=attempt.get("count", 0) + 1, reason="under way")
+        attempt.update(count=attempt.get("count", 0) + 1, step="checkout", reason="under way")
         self.state["running"] = commit
-        self.log.write_bytes(b"")
         self.deadline = time.monotonic() + WORK_LIMIT
         say(f"Deploying {short(commit)} of {self.name}. Log: {self.log}")
         try:
+            self.log.write_bytes(f"{commit} of {self.name}, {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
             release = self.build()
             if self.args.dry_run:
                 raise Stop(0, f"{short(commit)} passed every step up to publishing. This was a dry run: nothing was "
@@ -1357,13 +1443,43 @@ class Site:
         if changed:
             same = self.git("diff", "--quiet", self.commit, "--", *self.conf.server_paths)[0] == 0
             first = "" if same else f"bring {self.project} to that commit, then "
-            self.notify("actionable", f"{short(self.commit)} is live and also changes the server "
-                                      f"({changed.splitlines()[0]}). Now {first}restart "
-                                      f"{self.conf.server_unit or 'the server'}: a deploy never does that.")
+            self.queue("actionable", f"{short(self.commit)} is live and also changes the server "
+                                     f"({changed.splitlines()[0]}). Now {first}restart "
+                                     f"{self.conf.server_unit or 'the server'}: a deploy never does that.")
         elif failed:
-            self.notify("actionable", f"It did work in the end: {serves}")
+            self.queue("actionable", f"It did work in the end: {serves}")
         else:
             say(serves)
+        if self.commit == self.head():
+            self.compare_settings()  # last, because a reminder writes the record, and that must have the rest by then
+
+    def own_settings(self):
+        """The [deploy] tables that self.commit has of its own, or those of this run."""
+        toml = level_rules().parsed(self.git("show", f"{self.commit}:.agents/config.toml")[1])
+        return (toml or {}).get("deploy", self.toml["deploy"])
+
+    def compare_settings(self):
+        """Tell the owner once when the newest commit went out by other [deploy] settings than its own."""
+        path, used, own, now = self.project / ".agents/config.toml", self.toml["deploy"], self.own_settings(), None
+        with contextlib.suppress(OSError, ValueError):  # which the next run reports
+            now = level_rules().load(str(path)).get("deploy")  # the checkout may have moved up to the commit since
+        words, again = "", f"--ref {short(self.commit)}"
+        if own != used:
+            words = f"{short(self.commit)} is live, but went out with the [deploy] settings "
+            words += ("from before it. Its own count from now on. To publish it again with them, if nothing newer is "
+                      f"live: {again}" if now == own else
+                      f"in {path}, which differ from its own. If that folder is behind, bring it up to date, then "
+                      f"publish it again: {again}. If the change there is yours, commit and push it, or undo it.")
+        self.remind("settings", words, facts=json.dumps([used, own], sort_keys=True, default=str))
+
+    def keep_log(self):
+        """Copy the log of a run that failed, because the next one empties it. Returns the file to name."""
+        kept = self.dir / "failed.log"
+        try:
+            return shutil.copyfile(self.log, kept)
+        except OSError:
+            remove(kept)  # half a copy may have taken the last room on the disk
+            return self.log
 
     def report(self, error, died=False):
         """Record why self.commit is not live. The owner hears of each commit and step once. Returns the exit code."""
@@ -1377,20 +1493,23 @@ class Site:
         about = f"{self.commit} {step}"
         if self.args.timer and not tried and about in self.state["told"]:
             return 0  # like a commit on hold
-        words = f"{short(self.commit)} of {self.name} is not live. "
+        live = self.commit == self.live()["commit"]
+        words = f"{short(self.commit)} of {self.name} is {'live, but the run failed' if live else 'not live'}. "
         if tried:
             words += f"The last run stopped during its {step} step. " if died else f"The {step} step failed: "
         words += str(error)
-        if tried and newest and not self.args.dry_run and self.contains(self.commit, self.baseline() or self.commit):
+        if (tried and newest and not (live or self.args.dry_run or self.args.rollback or died and self.args.ref)
+                and self.contains(self.commit, self.baseline() or self.commit)):
             words += ("\nIt is tried once more, then held until a new commit or --retry."
                       if attempt.get("count", 0) < ATTEMPTS else
                       "\nIt is on hold now. Push a fix, or run again with --retry.")
-        theirs = level_rules().parsed(self.git("show", f"{self.commit}:.agents/config.toml")[1]) if newest else None
-        if theirs and theirs.get("deploy", self.toml["deploy"]) != self.toml["deploy"]:
+        if newest and self.own_settings() != self.toml["deploy"]:
             words += (f"\nIts [deploy] settings differ from those in {self.project}, which are the ones that count. "
                       "If that folder is behind, bring it up to date and try again.")
+        if tried:
+            words += f"\nLog: {self.log if self.args.dry_run else self.keep_log()}"
         if error.tail:
-            words += f"\nLog: {self.log}\n\n{error.tail}"
+            words += f"\n\n{error.tail}"
         self.tell_once(about, "actionable", words)
         self.event(error.status, step=step, reason=str(error)[:500], previous=self.baseline())
         return 1
@@ -1400,11 +1519,18 @@ class Site:
         releases, head = self.state["releases"], self.head()
         if not repaired:
             *older, taken = releases or [NOTHING]
-            if not older and not (self.releases / taken["id"] / "before" / SHELL).is_file():
+            if not older and not (self.aside(taken["id"]) / SHELL).is_file():
                 raise Stop(1, "There is no older release to go back to.")
+            back = older[-1]["id"] if older else ""
             try:
-                self.prepare(self.copies(older[-1]["id"] if older else "", undone=taken["id"]),
-                             brought=self.manifest(taken["id"]))
+                files, brought = self.manifest(back), self.manifest(taken["id"])
+                self.prepare(self.copies(back, undone=taken["id"]), brought)
+                here = listing(self.webroot, strict=False).items()
+                theirs = self.theirs({name: plain for name, plain in here if name in files and name not in brought
+                                      and not self.holds(name, files[name])})
+                if theirs:
+                    raise OSError(f"{self.webroot / min(theirs)} is not from a deploy, and the release that would come "
+                                  "back has a file of that name. Move it away first")
             except OSError as error:
                 raise Stop(1, f"Nothing was changed: {error}") from None
             # From here on the live one counts as gone, so the next run finishes what this one cannot.
@@ -1412,9 +1538,11 @@ class Site:
         if head:
             self.hold(head, "the previous release was put back by hand")
         self.save()
+        self.commit = self.live()["commit"]
+        if self.commit != head:
+            say("The next commit would bring back what this takes out, so revert what was wrong first.")
         if not repaired:
             self.put_back("A rollback was asked for")
-            self.commit = self.live()["commit"]
             self.event("rolled_back", step="by hand", previous=taken["commit"])
         raise Stop(0, f"{self.address} serves {self.serving()} again. The timer leaves it there until a new commit or "
                       "--retry.")
