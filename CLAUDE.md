@@ -48,7 +48,7 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           work-items.py
                           explain.py explain.sh explain-guide.md
                           release-cpu.py level.py crew-policy.sh
-                          report-only-hooks/ own-skill.sh
+                          report-only-hooks/ own-skill.sh gate-audit.py
 agents/build/work-queue.py  approved work items → tickets → builds (docs/work-items.md)
 agents/release/critic-*   shoulder mode (queue → watch → cold critique)
 skills/                   the shared skills + install skill + gates template
@@ -57,6 +57,7 @@ kit/browser/              layout audit: audit.mjs (rules), layout-audit.mjs (run
 kit/gates/                what level 1 copies into a project: the gate script,
                           one shim for every Git hook, the CI workflow
 kit/deploy/               static-deploy.py: publish a static site, verify, roll back
+dashboard/                private operator dashboard; its own tests and README
 install.sh                per-project installer / --doctor / --uninstall
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite
@@ -74,8 +75,10 @@ node scripts/check-deck-render.mjs   # optional; exit 3 = playwright absent, not
 ```
 
 CI (`.github/workflows/checks.yml`) runs git-identity, leak-check,
-check-syntax, deck-fresh (+ deck-complete), ticket-lifecycle, and bats on push
-to main and every PR. `core.hooksPath=.githooks`
+check-syntax, deck-fresh (+ deck-complete), ticket-lifecycle, bats (which runs
+the dashboard's unit tests), and a browser job (`tests/browser-kit.bats`,
+`tests/deploy-smoke.bats`, the deck render and the dashboard's browser proofs) on
+push to main and every PR. `core.hooksPath=.githooks`
 is set locally, so leak-check blocks commits with a home path, private email,
 or key-shaped string. If you need a literal example of a forbidden pattern, end
 the line with the `leak-allow` marker rather than weakening the regex.
