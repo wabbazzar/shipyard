@@ -476,7 +476,7 @@ history as a competing source of operator meaning. To keep the service bounded,
 the in-memory index skips canonical daily files older than the largest
 supported 30-day window; the files remain untouched on disk.
 
-The installer writes exactly one service:
+Without `--work-queue`, the installer writes exactly one service:
 
 | Platform | Definition | Event fallback | Logs |
 |---|---|---|---|
@@ -494,16 +494,16 @@ Moving old history remains a separate manual owner decision.
 
 `--doctor` is read-only and detects an absent/stopped service, a wrong host,
 port, or event directory, and source/asset version drift. Reinstall is
-byte-stable. Uninstall removes only the dashboard service and deliberately
-leaves events and logs:
+byte-stable. Uninstall removes only the dashboard service and the work-queue
+units that this installer wrote, and deliberately leaves events and logs:
 
 ```bash
 scripts/install-dashboard.sh --uninstall --dry-run
 scripts/install-dashboard.sh --uninstall
 ```
 
-The server accepts only loopback/localhost `Host`, emits no CORS allowance,
-and exposes read-only health, summary, event, and live-stream endpoints. It is
+The server accepts only loopback/localhost `Host` and emits no CORS allowance.
+Its only write endpoints are the ones `--actions` switches on (above). It is
 not an authenticated LAN, tailnet, or public service. Notification Center
 remains the actionable/urgent attention path. A future Slack or BopBop adapter
 may sit downstream of classified notifications; it must not replace the local

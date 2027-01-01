@@ -44,6 +44,7 @@ agents/lib/               load-config.sh naming.sh post-run.sh log_event.sh
                           job-fail-streak.sh scribe-publish.sh
                           build-worktree.sh path-fence.py
                           proposal_dedup.py incident-recovery.sh
+                          gate-audit.py
                           hygiene-section.md principles-section.md
                           work-items.py
                           explain.py explain.sh explain-guide.md
@@ -58,6 +59,7 @@ kit/gates/                what level 1 copies into a project: the gate script,
                           one shim for every Git hook, the CI workflow
 kit/deploy/               static-deploy.py: publish a static site, verify, roll back
 install.sh                per-project installer / --doctor / --uninstall
+dashboard/                private loopback operations view (dashboard/README.md)
 scripts/                  leak-check, deck generator + freshness/render gates
 tests/                    bats suite
 docs/                     INSTALL.md, ADAPTING.md, shoulder-mode.md, the deck
@@ -74,7 +76,8 @@ node scripts/check-deck-render.mjs   # optional; exit 3 = playwright absent, not
 ```
 
 CI (`.github/workflows/checks.yml`) runs git-identity, leak-check,
-check-syntax, deck-fresh (+ deck-complete), ticket-lifecycle, and bats on push
+check-syntax, deck-fresh (+ deck-complete), ticket-lifecycle, bats, and a
+browser job (layout audit, deploy smoke check, deck render, dashboard) on push
 to main and every PR. `core.hooksPath=.githooks`
 is set locally, so leak-check blocks commits with a home path, private email,
 or key-shaped string. If you need a literal example of a forbidden pattern, end
